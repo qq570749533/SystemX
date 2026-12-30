@@ -90,3 +90,61 @@
 - (NSUInteger)tapCount;
 @end
 
+@interface _UIScrollViewScrollIndicator : UIView @end
+@interface NSObject (SystemBoxCompat2)
+- (id)_systemBoxBringIconAccessoryToFront;
+- (id)_systemBoxFinalizeFolderIconScaleAfterContextMenu;
+- (id)_systemBoxHideFolderIconBackgroundIfNeeded;
+- (id)_systemBoxUpdateFirstAppOverlay;
+- (id)_systemBoxUpdateHomeIconScale;
+- (id)_titleTextField;
+- (id)accessoryIconView;
+- (BOOL)adjustsFontSizeToFitWidth;
+- (id)alwaysOnHomeAffordance;
+- (id)backgroundView;
+- (id)centralAnimationSettings;
+- (id)controlCenterGlyphContainerView;
+- (id)controlCenterGrabberContainerView;
+- (id)controlCenterGrabberView;
+- (id)controlCenterTutorsContainerView;
+- (id)currentData;
+- (id)delegate;
+- (id)displayItems;
+- (id)dynamicHomeAffordance;
+- (id)focusName;
+- (id)formatter;
+- (BOOL)hasPearlSupport;
+- (id)icon;
+- (id)iconLocation;
+- (id)indirectPresentGestureRecognizer;
+- (id)indirectStatusBarPullGestureRecognizer;
+- (BOOL)isAnySwitcherVisible;
+- (id)layoutPageControl;
+- (id)masterList;
+- (id)networkIconView;
+- (id)networkTypeView;
+- (NSInteger)numberOfLines;
+- (id)pageControl;
+- (void)postNotification:(id)a0;
+- (id)presentGestureRecognizer;
+- (id)recentIconListView;
+- (void)resetAnimated:(id)a0;
+- (void)setPageControlAlpha:(id)a0;
+- (void)setPageControlHidden:(id)a0;
+- (void)setPowered:(id)a0;
+- (void)setShadowLayer:(id)a0;
+- (void)setTextColor:(id)a0;
+- (id)setUpShadow;
+- (id)shadowLayer;
+- (id)shadowView;
+- (id)staticHomeAffordance;
+- (id)statusBarPullGestureRecognizer;
+- (id)subtitleLabel;
+- (id)targetIconView;
+- (id)text;
+- (id)textLabel;
+- (id)titleLabel;
+- (id)userIconListView;
+- (id)view;
+- (id)widthConstraint;
+@end

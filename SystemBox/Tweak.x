@@ -7162,7 +7162,7 @@ void SBXLRegisterMaterialHost(long hostType, BOOL (^matcher)(UIView *), UIEdgeIn
 - (BOOL)gestureRecognizerShouldBegin:(id)arg1 {
     if (sb_disableLockScreenLongPress) {
         Ivar ivar = class_getInstanceVariable(object_getClass(self), "_posterSwitcherGestureRecognizer");
-        id poster = ivar ? *(id __unsafe_unretained *)((char *)(__bridge void *)self + ivar_getOffset(ivar)) : nil;
+        id poster = nil; if (ivar) { void *raw = NULL; memcpy(&raw, (char *)(__bridge void *)self + ivar_getOffset(ivar), sizeof(raw)); poster = (__bridge id)raw; }
         if (poster == arg1) return NO;
     }
     return %orig(arg1);
