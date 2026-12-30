@@ -162,4 +162,4 @@
 @interface SBFLockScreenDateSubtitleDateView : UIView @end
 @interface SBFLockScreenDateView : UIView @end
 @interface SBUILegibilityLabel : UIView @end
-@interface _UIAnimatingLabel : UIView @end
+@interface _UIAnimatingLabel : UILabel @end
