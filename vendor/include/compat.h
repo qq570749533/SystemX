@@ -163,3 +163,8 @@
 @interface SBFLockScreenDateView : UIView @end
 @interface SBUILegibilityLabel : UIView @end
 @interface _UIAnimatingLabel : UILabel @end
+#import <objc/message.h>
+#import <math.h>
+@interface UIImage (SystemBoxCompat)
++ (id)_applicationIconImageForBundleIdentifier:(id)bid format:(NSInteger)format scale:(CGFloat)scale;
+@end
