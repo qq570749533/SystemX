@@ -168,3 +168,4 @@
 @interface UIImage (SystemBoxCompat)
 + (id)_applicationIconImageForBundleIdentifier:(id)bid format:(NSInteger)format scale:(CGFloat)scale;
 @end
+float exp10f(float);
