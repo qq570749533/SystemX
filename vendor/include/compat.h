@@ -128,10 +128,10 @@
 - (void)postNotification:(id)a0;
 - (id)presentGestureRecognizer;
 - (id)recentIconListView;
-- (void)resetAnimated:(id)a0;
-- (void)setPageControlAlpha:(id)a0;
-- (void)setPageControlHidden:(id)a0;
-- (void)setPowered:(id)a0;
+- (void)resetAnimated:(BOOL)a0;
+- (void)setPageControlAlpha:(CGFloat)a0;
+- (void)setPageControlHidden:(BOOL)a0;
+- (void)setPowered:(BOOL)a0;
 - (void)setShadowLayer:(id)a0;
 - (void)setTextColor:(id)a0;
 - (id)setUpShadow;
@@ -141,10 +141,10 @@
 - (id)statusBarPullGestureRecognizer;
 - (id)subtitleLabel;
 - (id)targetIconView;
-- (id)text;
+- (NSString *)text;
 - (id)textLabel;
 - (id)titleLabel;
 - (id)userIconListView;
-- (id)view;
+- (UIView *)view;
 - (id)widthConstraint;
 @end
