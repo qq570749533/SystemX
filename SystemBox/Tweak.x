@@ -5644,10 +5644,10 @@ void SBXLRegisterMaterialHost(long hostType, BOOL (^matcher)(UIView *), UIEdgeIn
     UIImage *image = nil;
     if (![imageView isHidden] && [imageView alpha] >= SBConst_0x5b110 && // __const 0x5b110=0.01
         CGRectGetWidth([imageView bounds]) > 0 && CGRectGetHeight([imageView bounds]) > 0) {
-        image = [imageView image];
+        image = [(UIImageView *)imageView image];
         if (![image isKindOfClass:[UIImage class]]) {
             id contents = [[imageView layer] contents];
-            image = [contents isKindOfClass:[UIImage class]] ? contents : nil;
+            image = [contents isKindOfClass:[UIImage class]] ? (UIImage *)contents : nil;
         }
     }
     UIImage *blurred = (gaussian && image)
@@ -7162,7 +7162,7 @@ void SBXLRegisterMaterialHost(long hostType, BOOL (^matcher)(UIView *), UIEdgeIn
 - (BOOL)gestureRecognizerShouldBegin:(id)arg1 {
     if (sb_disableLockScreenLongPress) {
         Ivar ivar = class_getInstanceVariable(object_getClass(self), "_posterSwitcherGestureRecognizer");
-        id poster = ivar ? *(id *)((char *)(__bridge void *)self + ivar_getOffset(ivar)) : nil;
+        id poster = ivar ? *(id __unsafe_unretained *)((char *)(__bridge void *)self + ivar_getOffset(ivar)) : nil;
         if (poster == arg1) return NO;
     }
     return %orig(arg1);
@@ -7309,9 +7309,9 @@ void SBXLRegisterMaterialHost(long hostType, BOOL (^matcher)(UIView *), UIEdgeIn
     sbx_clearButtonTapped_75858 = YES;                 // 0x75858
     SBXSetClearButtonVisible_37ccc(NO);                // helper 0x37ccc
     if ([arg1 isKindOfClass:[UIView class]]) {
-        [arg1 setTransform:CGAffineTransformMakeScale(SBXConst_5b188, SBXConst_5b188)]; // 0.94
+        [(UIView *)arg1 setTransform:CGAffineTransformMakeScale(SBXConst_5b188, SBXConst_5b188)]; // 0.94
         [UIView animateWithDuration:SBXConst_5b178 animations:^{ // 0.18
-            [arg1 setTransform:CGAffineTransformIdentity]; // block invoke 0x471e0 本体
+            [(UIView *)arg1 setTransform:CGAffineTransformIdentity]; // block invoke 0x471e0 本体
         }];
     }
     NSArray *killed = SBXKillBackgroundApps_2f990(sb_switcherClearButtonPreserveNowPlaying,
@@ -8478,7 +8478,7 @@ void SBXLRegisterMaterialHost(long hostType, BOOL (^matcher)(UIView *), UIEdgeIn
 // IMP 0x29b14 (reconstructed, see analysis/reconstruction/)
 - (id)activationStyleForClickPresentationInteraction:(id)arg1 {
     if (sb_touch3DAcceleration && [[self view] isKindOfClass:objc_getClass("SBIconView")])
-        return (id)2; // 立即激活样式(枚举值 2)
+        return (__bridge id)(void *)(uintptr_t)2; // 立即激活样式(枚举值 2)
     return %orig(arg1);
 }
 // IMP 0x29bf0 (reconstructed, see analysis/reconstruction/)
@@ -8949,7 +8949,7 @@ void SBXLRegisterMaterialHost(long hostType, BOOL (^matcher)(UIView *), UIEdgeIn
 // IMP 0x2bfb0 (reconstructed, see analysis/reconstruction/)
 - (void)openFolderIcon:(id)arg1 location:(long)arg2 animated:(BOOL)arg3 withCompletion:(id)arg4 {
     sb_openFolderIconFlag = YES; // 0x7d933
-    id location = (id)arg2; // 实际为 NSString* location
+    id location = (__bridge id)(void *)(uintptr_t)arg2; // 实际为 NSString* location
     BOOL allowed;
     if ([location isKindOfClass:[NSString class]] && SBHelper_0x4a974(location)) {
         allowed = YES;
