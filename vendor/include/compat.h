@@ -148,3 +148,18 @@
 - (UIView *)view;
 - (id)widthConstraint;
 @end
+@interface CSProminentTimeView : UIView @end
+@interface MRUArtworkView : UIView @end
+@interface NCNotificationListHeaderTitleView : UIView @end
+@interface NCNotificationListSectionHeaderView : UIView @end
+@interface NCNotificationListSectionRevealHintView : UIView @end
+@interface NCNotificationListView : UIView @end
+@interface NCNotificationLongLookView : UIView @end
+@interface NCNotificationShortLookView : UIView @end
+@interface NCToggleControl : UIView @end
+@interface PLGlyphControl : UIView @end
+@interface PLPlatterView : UIView @end
+@interface SBFLockScreenDateSubtitleDateView : UIView @end
+@interface SBFLockScreenDateView : UIView @end
+@interface SBUILegibilityLabel : UIView @end
+@interface _UIAnimatingLabel : UIView @end
