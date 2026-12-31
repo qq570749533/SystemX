@@ -6,9 +6,10 @@ iOS 16 越狱插件（RootHide arm64e），逆向重构并持续精简/合并扩
 
 ## 结构
 - `SystemBox/Tweak.x` 主插件：SpringBoard/Preferences/相册核心功能、
-  亮度三滑条、PiP、5Gᴀ、内部存储、第三方输入法优先等
+  亮度三滑条、PiP、5Gᴀ、内部存储等
 - `SystemBox/RingVolume.m` + `RingVolumeRingerSliderView.m` 铃声音量
-- `SystemBox/OledKeyboard.m` OLED 纯黑键盘
+- `SystemBox/KBDefault.m` / `SystemBox/OledKeyboard.m` 独立 dylib
+  （各自 plist 只滤 UIKit，与原版同注入范围）第三方输入法优先 / OLED 纯黑键盘
 - `SystemBox/SafariDownloadClear.m` Safari 下载清除
 - `SystemBox/AutoLockSchedule.m` 定时自动锁定（只走 ManagedConfiguration，
   绝不写 `SBDontLockEver=YES`）

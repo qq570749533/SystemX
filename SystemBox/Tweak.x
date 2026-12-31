@@ -391,7 +391,7 @@ static void SBXPublishGateMask(NSDictionary *d) {
             notify_register_check(name.UTF8String, &gateTokens[i]) != NOTIFY_STATUS_OK)
             gateTokens[i] = -1;
         if (gateTokens[i] != -1) {
-            notify_set_state(gateTokens[i], SBBool(d, gateKeys[i]) ? 2 : 1);
+            notify_set_state(gateTokens[i], (i < 2 ? (d[gateKeys[i]] ? SBBool(d, gateKeys[i]) : YES) : SBBool(d, gateKeys[i])) ? 2 : 1); // kb/oled 缺键默认开,防误发显式关
             notify_post(name.UTF8String);
         }
     }
@@ -481,7 +481,11 @@ static void SBMirrorPrefsToDomain(NSDictionary *d) {
     }
 }
 static void SBLoadPrefs(void) {
-    NSDictionary *d = SBLoadPrefsDict();
+    // kb/oled 原版常开、设置默认开:缺键种子 @YES 再镜像/发布,
+    // 否则发布端缺键误发显式关 gate=1,读者默认开永不触发(双双失效根因)
+    NSMutableDictionary *d = [SBLoadPrefsDict() mutableCopy];
+    if (!d[@"kbDefaultEnabled"]) d[@"kbDefaultEnabled"] = @YES;
+    if (!d[@"oledKeyboardEnabled"]) d[@"oledKeyboardEnabled"] = @YES;
     SBMirrorPrefsToDomain(d);
     sb_allowSelectAll = SBBool(d, @"allowSelectAll");
     sb_controlCenterPercentEnabled = SBBool(d, @"controlCenterPercentEnabled");
@@ -4736,7 +4740,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             if (!bundleID.length || (![bundlePath hasSuffix:@".app"] &&
                 ![bundlePath hasSuffix:@".appex"])) return;
             SBLoadPrefs();
-            SBXInstallKBDefault(); // 画中画背景在 SpringBoard 侧处理,应用进程不装
+            // KBDefault/OledKeyboard 为独立 dylib(只滤 UIKit,同原版),主 dylib 不再装
             CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                 SBPreferencesPrefsChanged,
                 CFSTR("com.wkk.systembox.prefschanged"), NULL,
@@ -4797,7 +4801,6 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             if (!valid && isSpringBoard) return; // Photos/Preferences 沙盒可能读不到 dpkg status,不能整段失效
         }
         SBLoadPrefs();
-        SBXInstallKBDefault();
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
             isPreferences ? SBPreferencesPrefsChanged : SBPrefsChanged,
             CFSTR("com.wkk.systembox.prefschanged"), NULL,

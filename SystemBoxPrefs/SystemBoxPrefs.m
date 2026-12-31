@@ -152,6 +152,9 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
     NSMutableDictionary *filtered = [NSMutableDictionary dictionary];
     for (NSString *key in prefs)
         if ([whitelist containsObject:key]) filtered[key] = prefs[key];
+    // kb/oled 缺键种子默认开:与 UI default/读者默认一致,防发布显式关
+    if (!filtered[@"kbDefaultEnabled"]) filtered[@"kbDefaultEnabled"] = @YES;
+    if (!filtered[@"oledKeyboardEnabled"]) filtered[@"oledKeyboardEnabled"] = @YES;
     prefs = filtered;
     NSString *path = jbroot(kSBPrefsPath);
     [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
@@ -223,8 +226,9 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
         for (NSUInteger i = 0; i < singleKeys.count; i++) {
             NSString *name = [@"com.wkk.systembox.gate." stringByAppendingString:singleKeys[i]];
             id v = prefs[singleKeys[i]];
-            BOOL on = ([v isKindOfClass:[NSNumber class]] ||
-                       [v isKindOfClass:[NSString class]]) && [v boolValue];
+            BOOL on = v ? (([v isKindOfClass:[NSNumber class]] ||
+                       [v isKindOfClass:[NSString class]]) && [v boolValue])
+                        : (i < 2); // kb/oled 缺键默认开,防误发显式关
             if (gateTokens[i] == -1 &&
                 notify_register_check(name.UTF8String, &gateTokens[i]) != NOTIFY_STATUS_OK)
                 gateTokens[i] = -1;

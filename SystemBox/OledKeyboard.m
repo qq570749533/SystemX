@@ -22,28 +22,16 @@
 // 系统军刀开关门控:读 com.wkk.systembox 域 oledKeyboardEnabled,通知更新
 static BOOL SBXFeatureEnabled = YES; // 原 OledKeyboard 无开关常开;沙盒读不到门控时默认开,显式关才关
 static void SBXFeatureReload(void) {
-    // 沙盒进程域读被拒,notify 状态优先(设置页/SpringBoard 发布)
-    {
-        static int gateToken = -1;
-        if (gateToken == -1 &&
-                notify_register_check("com.wkk.systembox.gate.oledKeyboardEnabled", &gateToken) != NOTIFY_STATUS_OK)
-                gateToken = -1;
-        uint64_t gateState = 0;
-        if (gateToken != -1 &&
-            notify_get_state(gateToken, &gateState) == NOTIFY_STATUS_OK &&
-            (gateState == 1 || gateState == 2)) {
-            SBXFeatureEnabled = gateState == 2;
-            return;
-        }
-    }
-    CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
-    CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("oledKeyboardEnabled"), CFSTR("com.wkk.systembox"));
-    id value = (__bridge id)v;
-    if ([value isKindOfClass:[NSNumber class]] ||
-        [value isKindOfClass:[NSString class]])
-        SBXFeatureEnabled = [value boolValue];
-    // 域/门控都读不到(沙盒)时保持默认开,与原版常开一致,不恒关
-    if (v) CFRelease(v);
+    // 独立 dylib 同原版常开:只有读到显式关(gate=1)才关;
+    // 域里残留 false/沙盒读不到都保持开,防开关显示开却恒关
+    static int gateToken = -1;
+    if (gateToken == -1 &&
+            notify_register_check("com.wkk.systembox.gate.oledKeyboardEnabled", &gateToken) != NOTIFY_STATUS_OK)
+            gateToken = -1;
+    uint64_t gateState = 0;
+    SBXFeatureEnabled = !(gateToken != -1 &&
+        notify_get_state(gateToken, &gateState) == NOTIFY_STATUS_OK &&
+        gateState == 1);
 }
 static void SBXFeaturePrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef u) {
     SBXFeatureReload();
@@ -432,12 +420,7 @@ static void OKInstallHooks(void) {
 }
 
 __attribute__((constructor)) static void OKEntry(void) {
-    // 原版只滤 UIKit,含 SpringBoard/设置/应用;守护进程无 bundleID 不装
-    NSString *bundlePath = [NSBundle mainBundle].bundlePath;
-    NSString *bundleID = [NSBundle mainBundle].bundleIdentifier;
-    if (!bundleID.length ||
-        (![bundlePath hasSuffix:@".app"] && ![bundlePath hasSuffix:@".appex"] &&
-         ![bundleID isEqualToString:@"com.apple.springboard"])) return;
+    // 独立 dylib 只滤 UIKit,与原版同注入范围,不做进程门控
     SBXFeatureWatch();
     // 键盘类晚加载:每次键盘将出现时补装(幂等,已装跳过)
     [[NSNotificationCenter defaultCenter] addObserverForName:

@@ -16,16 +16,28 @@ build_tweak() {
   # shellcheck disable=SC2086
   clang++ $CFLAGS -dynamiclib "build/gen/$name.mm" $LDFLAGS "$@" \
     -o "build/root/Library/MobileSubstrate/DynamicLibraries/$name.dylib"
-  codesign -f -s - "build/root/Library/MobileSubstrate/DynamicLibraries/$name.dylib"
+  codesign -f -s - --digest-algorithm sha256 -i "$name.dylib" "build/root/Library/MobileSubstrate/DynamicLibraries/$name.dylib"
 }
 
 clang -arch arm64e -isysroot "$SDK" -miphoneos-version-min=16.0 -O2 -Ivendor -c vendor/fishhook/fishhook.c -o build/gen/fishhook.o
-build_tweak SystemBox SystemBox/Tweak.x build/gen/fishhook.o -x objective-c++ SystemBox/RingVolume.m SystemBox/RingVolumeRingerSliderView.m SystemBox/OledKeyboard.m SystemBox/SafariDownloadClear.m SystemBox/AutoLockSchedule.m \
+build_tweak SystemBox SystemBox/Tweak.x build/gen/fishhook.o -x objective-c++ SystemBox/RingVolume.m SystemBox/RingVolumeRingerSliderView.m SystemBox/SafariDownloadClear.m SystemBox/AutoLockSchedule.m \
   -framework UIKit -framework QuartzCore -framework CoreGraphics \
-  -framework CoreImage -framework CoreMotion -framework Photos \
-  -framework PhotosUI -framework AudioToolbox
+  -weak_framework CoreImage -weak_framework CoreMotion -weak_framework Photos \
+  -weak_framework PhotosUI -weak_framework AudioToolbox
 cp SystemBox/SystemBox.plist \
    build/root/Library/MobileSubstrate/DynamicLibraries/
+
+# KBDefault/OledKeyboard 独立 dylib:与原版同注入范围(plist 只滤 UIKit)、
+# 只链 UIKit。并入主 dylib 时沙盒 App 里主 dylib 依赖/ctor/多 bundle
+# 过滤任一环节出问题两功能整段失效,拆开后与原版单独装完全一致。
+for pair in "KBDefault SystemBox/KBDefault.m" "OledKeyboard SystemBox/OledKeyboard.m"; do
+  set -- $pair
+  # shellcheck disable=SC2086
+  clang $CFLAGS -dynamiclib "$2" $LDFLAGS -framework UIKit \
+    -o "build/root/Library/MobileSubstrate/DynamicLibraries/$1.dylib"
+  codesign -f -s - --digest-algorithm sha256 -i "$1.dylib" "build/root/Library/MobileSubstrate/DynamicLibraries/$1.dylib"
+  cp "SystemBox/$1.plist" build/root/Library/MobileSubstrate/DynamicLibraries/
+done
 
 # shellcheck disable=SC2086
 clang $CFLAGS -bundle SystemBoxPrefs/SystemBoxPrefs.m $LDFLAGS \
@@ -58,6 +70,8 @@ python3 - <<'PYEOF'
 import glob, struct
 expect = {
     'build/root/Library/MobileSubstrate/DynamicLibraries/SystemBox.dylib': 6,
+    'build/root/Library/MobileSubstrate/DynamicLibraries/KBDefault.dylib': 6,
+    'build/root/Library/MobileSubstrate/DynamicLibraries/OledKeyboard.dylib': 6,
     'build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs': 8,
 }
 paths = sorted(glob.glob('build/root/**/*.dylib', recursive=True)) + \
@@ -79,6 +93,12 @@ for bin in build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib \
            build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs; do
   undef=$(nm -u "$bin" 2>/dev/null | grep -E '(__Z[0-9]+(SB|LG)|_OBJC_CLASS_\$_(LG|SBX|SB[A-Z]))' || true)
   if [ -n "$undef" ]; then echo "undefined internal symbols in $bin:"; echo "$undef"; exit 1; fi
+done
+
+for bin in build/root/Library/MobileSubstrate/DynamicLibraries/KBDefault.dylib \
+           build/root/Library/MobileSubstrate/DynamicLibraries/OledKeyboard.dylib; do
+  priv=$(nm -u "$bin" 2>/dev/null | grep -E '_OBJC_CLASS_\$_(CS|NC|SB|WG|CC|ST|MT|PX|PU|PH)' || true)
+  if [ -n "$priv" ]; then echo "private classrefs in $bin (dlopen fails in apps):"; echo "$priv"; exit 1; fi
 done
 
 DEB="com.wkk.systembox_${VER}_iphoneos-arm64e.deb"
