@@ -169,6 +169,7 @@ static BOOL sb_hideSearchTab; // hideSearchTab default=NO global=0x75845
 static BOOL sb_hideZoomLevelControl; // hideZoomLevelControl default=NO global=0x7584b
 static double sb_lockScreenBottomCornerRadius; // lockScreenBottomCornerRadius default=60 global=0x74228
 static BOOL sb_lockScreenBottomCornersEnabled; // lockScreenBottomCornersEnabled default=NO global=0x757ce
+static BOOL sb_noLockAfterRespring; // noLockAfterRespring default=NO
 static BOOL sb_markAlbumsAsNotUserCreated; // markAlbumsAsNotUserCreated default=NO global=0x75842
 static BOOL sb_saveIconLayout; // saveIconLayout default=NO global=0x75568
 static BOOL sb_screenRecordingDND; // screenRecordingDND default=NO global=0x74720
@@ -266,6 +267,7 @@ static void SBLoadPrefs(void) {
     sb_hideZoomLevelControl = SBBool(d, @"hideZoomLevelControl");
     sb_lockScreenBottomCornerRadius = MAX(0, MIN(200, SBDouble(d, @"lockScreenBottomCornerRadius", 60)));
     sb_lockScreenBottomCornersEnabled = SBBool(d, @"lockScreenBottomCornersEnabled");
+    sb_noLockAfterRespring = SBBool(d, @"noLockAfterRespring");
     sb_markAlbumsAsNotUserCreated = SBBool(d, @"markAlbumsAsNotUserCreated");
     sb_saveIconLayout = SBBool(d, @"saveIconLayout");
     sb_screenRecordingDND = SBBool(d, @"screenRecordingDND");
@@ -1926,6 +1928,21 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
 %end
 %end
 
+// 注销不锁屏(原版 SBBootDefaults dontLockAfterCrash):系统只在 SpringBoard
+// 启动/崩溃恢复时查询此值决定是否进锁屏;仅按开关返回 YES,不写
+// SBDontLockEver 等任何持久键,手动电源键/辅助触控/自动锁屏不查此值、
+// 不受影响,关开关或卸插件即完全恢复,无残留。
+@interface SBBootDefaults : NSObject
+@end
+%group G148c_SBBootDefaults
+%hook SBBootDefaults
+- (BOOL)dontLockAfterCrash {
+    if (sb_noLockAfterRespring) return YES;
+    return %orig;
+}
+%end
+%end
+
 // segment=SpringBoard gate=(常驻)
 %group G149_CSPasscodeViewController
 %hook CSPasscodeViewController
@@ -2500,6 +2517,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             %init(G147_NCNotificationStructuredListViewController);
             %init(G148_CSCoverSheetViewController);
             %init(G148b_SBCoverSheetPrimarySlidingViewController);
+            %init(G148c_SBBootDefaults);
             %init(G149_CSPasscodeViewController);
             %init(G189_UIContextMenuInteraction); // gate touch3DAcceleration
             %init(G190_CCUIContinuousSliderView);

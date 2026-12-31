@@ -128,6 +128,26 @@
 			<key>systemImage</key>
 			<string>ruler</string>
 		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>开启此功能后，注销和重启SpringBoard直接进入桌面。不写系统锁屏标记，手动锁屏不受影响。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<string>0</string>
+			<key>defaults</key>
+			<string>com.wkk.systembox</string>
+			<key>key</key>
+			<string>noLockAfterRespring</string>
+			<key>label</key>
+			<string>注销不锁屏</string>
+			<key>systemImage</key>
+			<string>lock.open.fill</string>
+		</dict>
 	</array>
 </dict>
 </plist>
