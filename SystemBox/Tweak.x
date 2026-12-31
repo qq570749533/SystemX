@@ -215,7 +215,6 @@ static BOOL sb_brightnessEnhanceEnabled; // brightnessEnhanceEnabled default=NO
 static BOOL sbx_springBoardLaunched; // applicationDidFinishLaunching 后才置真,ctor 早期禁止触碰 UIKit 显示模块
 static void SBXRefreshBrightnessEnhance(void);
 static BOOL sb_pipHookEnabled; // pipHookEnabled default=NO
-static BOOL sb_internalStorageEnabled; // internalStorageEnabled default=NO
 static BOOL sb_fiveGAEnabled; // fiveGAEnabled default=NO
 static BOOL sb_kbDefaultEnabled = YES; // 原 KBDefault 无开关常开;沙盒读不到门控时默认开,显式关才关
 static BOOL sb_photoHideEnabled; // photoHideEnabled default=NO
@@ -382,16 +381,17 @@ static void SBXPublishGateMask(NSDictionary *d) {
         notify_post("com.wkk.systembox.gates");
     }
     // 单键状态供独立 .m 模块(OLED/Safari)直读
-    static int gateTokens[3] = {-1, -1, -1};
+    static int gateTokens[4] = {-1, -1, -1, -1};
     NSArray<NSString *> *gateKeys = @[@"kbDefaultEnabled", @"oledKeyboardEnabled",
-                                      @"safariDownloadClearEnabled"];
+                                      @"safariDownloadClearEnabled",
+                                      @"internalStorageEnabled"];
     for (NSUInteger i = 0; i < gateKeys.count; i++) {
         NSString *name = [@"com.wkk.systembox.gate." stringByAppendingString:gateKeys[i]];
         if (gateTokens[i] == -1 &&
             notify_register_check(name.UTF8String, &gateTokens[i]) != NOTIFY_STATUS_OK)
             gateTokens[i] = -1;
         if (gateTokens[i] != -1) {
-            notify_set_state(gateTokens[i], (i < 2 ? (d[gateKeys[i]] ? SBBool(d, gateKeys[i]) : YES) : SBBool(d, gateKeys[i])) ? 2 : 1); // kb/oled 缺键默认开,防误发显式关
+            notify_set_state(gateTokens[i], (i < 2 ? (d[gateKeys[i]] ? SBBool(d, gateKeys[i]) : YES) : SBBool(d, gateKeys[i])) ? 2 : 1); // kb/oled 缺键默认开防误发显式关;internal 缺键按 UI 默认关发 1,true 发 2
             notify_post(name.UTF8String);
         }
     }
@@ -517,7 +517,6 @@ static void SBLoadPrefs(void) {
     sb_magSafeChargingAnimation = SBBool(d, @"magSafeChargingAnimation");
     sb_brightnessEnhanceEnabled = SBBool(d, @"brightnessEnhanceEnabled");
     sb_pipHookEnabled = SBBool(d, @"pipHookEnabled");
-    sb_internalStorageEnabled = SBBool(d, @"internalStorageEnabled");
     sb_fiveGAEnabled = SBBool(d, @"fiveGAEnabled");
     sb_kbDefaultEnabled = d[@"kbDefaultEnabled"] ? SBBool(d, @"kbDefaultEnabled") : YES;
     sb_photoHideEnabled = SBBool(d, @"photoHideEnabled");
@@ -3435,317 +3434,11 @@ static NSString *SBXFiveGAText(id text) {
 %end
 %end
 
-// InternalStorage(按用户 InternalStorageSettings-CN 机制):Preferences
-// 内 fishhook 把 STStorageIsInternalInstall 固定返回真,显示隐藏的内部
-// 存储/调试详情;存储调试页定向汉化(白名单三类,其余面板原样)。
-static BOOL (*sb_origSTStorageIsInternalInstall)(void);
-// 偏好竞态自愈:ctor/通知时读到旧值,存储页调用此函数时限频重读,
-// 开关后重开设置必生效,不必等下一次 prefschanged
-static void SBXReloadInternalStoragePrefIfStale(void) {
-    static NSTimeInterval last = 0;
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (now - last < 0.5) return;
-    last = now;
-    // 文件优先:只读 CF 域会把文件 true 覆盖成域旧值 false(设置页沙盒
-    // 写域可能被拒),是内部详情不显示主因。notify 掩码再覆盖兜底。
-    NSDictionary *d = SBLoadPrefsDict();
-    if ([d isKindOfClass:[NSDictionary class]] && d[@"internalStorageEnabled"]) {
-        sb_internalStorageEnabled = SBBool(d, @"internalStorageEnabled");
-        return; // Preferences 内文件可读且权威,掩码旧值不得覆盖
-    }
-    uint64_t mask = 0;
-    if (SBXReadGateMask(&mask)) {
-        NSUInteger idx = [SBXGateKeys() indexOfObject:@"internalStorageEnabled"];
-        if (idx != NSNotFound && idx < 63)
-            sb_internalStorageEnabled = (mask >> idx) & 1;
-    }
-}
-static BOOL SBXSTStorageIsInternalInstall(void) {
-    SBXReloadInternalStoragePrefIfStale();
-    if (sb_internalStorageEnabled) return YES;
-    return NO; // 零售机原值恒 false,不调用 fishhook 回填的 orig(PAC 风险)
-}
-static BOOL SBXInternalStorageTargetLoaded(void) {
-    static BOOL loaded = NO;
-    if (loaded) return YES;
-    for (NSString *name in @[@"STStorageController",
-                             @"STStorageOtherDetailController",
-                             @"STStorageSystemDetailController"])
-        if (NSClassFromString(name)) { loaded = YES; return YES; }
-    return NO;
-}
-static BOOL SBXIsInternalStorageVC(id vc) {
-    NSString *cls = NSStringFromClass([vc class]);
-    return [cls isEqualToString:@"STStorageController"] ||
-           [cls isEqualToString:@"STStorageOtherDetailController"] ||
-           [cls isEqualToString:@"STStorageSystemDetailController"];
-}
-static BOOL SBXInternalStorageVCChain(id vc) {
-    @try {
-        NSMutableSet *seen = [NSMutableSet set];
-        while ([vc isKindOfClass:[UIViewController class]] &&
-               ![seen containsObject:vc]) {
-            [seen addObject:vc];
-            if (SBXIsInternalStorageVC(vc)) return YES;
-            vc = [(UIViewController *)vc parentViewController];
-        }
-    } @catch (__unused NSException *e) {}
-    return NO;
-}
-// 原仓 CollectVCs:presented/子控制器/导航栈/栈顶/可见控制器全收集,
-// 存储页在导航栈里,只查 child/presented 会漏判(汉化失效根因之一)
-static void SBXCollectVCs(id vc, NSMutableSet *out, int depth) {
-    if (![vc isKindOfClass:[UIViewController class]] || depth > 12) return;
-    if ([out containsObject:vc]) return;
-    [out addObject:vc];
-    @try {
-        id presented = [(UIViewController *)vc presentedViewController];
-        if (presented) SBXCollectVCs(presented, out, depth + 1);
-        for (id child in [(UIViewController *)vc childViewControllers])
-            SBXCollectVCs(child, out, depth + 1);
-        for (NSString *name in @[@"viewControllers", @"topViewController",
-                                 @"visibleViewController"]) {
-            SEL sel = NSSelectorFromString(name);
-            if (![vc respondsToSelector:sel]) continue;
-            id value = SBXMsg(vc, sel);
-            if ([value isKindOfClass:[NSArray class]])
-                for (id child in value) SBXCollectVCs(child, out, depth + 1);
-            else if (value)
-                SBXCollectVCs(value, out, depth + 1);
-        }
-    } @catch (__unused NSException *e) {}
-}
-static BOOL SBXInternalStorageTargetVisibleNow(void) {
-    if (!sb_internalStorageEnabled || !SBXInternalStorageTargetLoaded())
-        return NO;
-    static BOOL cached = NO;
-    static NSTimeInterval cachedAt = 0;
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (now - cachedAt < 0.15) return cached; // 热路径缓存,防卡设置
-    cachedAt = now;
-    cached = NO;
-    @try {
-        UIWindow *window = nil;
-        for (UIWindow *w in [[UIApplication sharedApplication] windows])
-            if (w.isKeyWindow) { window = w; break; }
-        if (!window) window = [[UIApplication sharedApplication] keyWindow];
-        if (!window) return NO;
-        NSMutableSet *set = [NSMutableSet set];
-        SBXCollectVCs([window rootViewController], set, 0);
-        for (id vc in set)
-            if (SBXIsInternalStorageVC(vc)) { cached = YES; break; }
-    } @catch (__unused NSException *e) {}
-    return cached;
-}
-static BOOL SBXOnInternalStoragePage(id view) {
-    if (!sb_internalStorageEnabled || !SBXInternalStorageTargetLoaded())
-        return NO;
-    static BOOL cached = NO;
-    static NSTimeInterval cachedAt = 0;
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (now - cachedAt < 0.15) return cached;
-    cachedAt = now;
-    cached = NO;
-    @try {
-        id responder = view;
-        while (responder) {
-            if ([responder isKindOfClass:[UIViewController class]]) {
-                cached = SBXInternalStorageVCChain(responder);
-                break;
-            }
-            responder = [responder nextResponder];
-        }
-    } @catch (__unused NSException *e) {}
-    if (!cached) cached = SBXInternalStorageTargetVisibleNow();
-    return cached;
-}
-static NSString *SBXInternalStorageZh(NSString *s) {
-    if (![s isKindOfClass:[NSString class]] || !s.length) return s;
-    NSString *t = [s stringByTrimmingCharactersInSet:
-        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    BOOL hasBody = [t hasPrefix:@"This will generate a radar"];
-    BOOL hasAsk = [t containsString:@"Would you like to proceed"];
-    if (hasBody && hasAsk)
-        return @"这将生成一份附带磁盘空间报告的雷达反馈，准备过程最多可能需要 10 分钟。\n\n是否继续？";
-    if (hasBody)
-        return @"这将生成一份附带磁盘空间报告的雷达反馈，准备过程最多可能需要 10 分钟。";
-    if (hasAsk) return @"是否继续？";
-    if ([t hasPrefix:@"The manual sizing of the apps and media"])
-        return @"手动估算应用与媒体占用空间可能需要几分钟，具体取决于待评估的数据量。";
-    if ([t hasPrefix:@"Spotlight"]) return @"聚焦搜索";
-    NSDictionary *map = @{@"RADAR": @"诊断报告", @"INTERNAL ONLY": @"仅内部使用",
-                          @"OK": @"好的", @"Cancel": @"取消",
-                          @"Reported": @"已上报", @"Calculated": @"已计算",
-                          @"Media apps": @"媒体应用"};
-    if (map[t]) return map[t];
-    if ([s containsString:@"Reported"] || [s containsString:@"Calculated"] ||
-        [s containsString:@"Size:"]) {
-        NSMutableString *m = [s mutableCopy];
-        [m replaceOccurrencesOfString:@"Reported" withString:@"已上报"
-            options:0 range:NSMakeRange(0, m.length)];
-        [m replaceOccurrencesOfString:@"Calculated" withString:@"已计算"
-            options:0 range:NSMakeRange(0, m.length)];
-        [m replaceOccurrencesOfString:@"Size:" withString:@"大小："
-            options:0 range:NSMakeRange(0, m.length)];
-        return [m copy];
-    }
-    return s;
-}
-static NSString *SBXInternalStorageZhForView(id view, NSString *s) {
-    return SBXOnInternalStoragePage(view) ? SBXInternalStorageZh(s) : s;
-}
-static BOOL SBXInternalStoragePageVisible(void) {
-    return SBXInternalStorageTargetVisibleNow();
-}
-static NSAttributedString *SBXInternalStorageZhAttributed(id view,
-                                                         NSAttributedString *s) {
-    if (![s isKindOfClass:[NSAttributedString class]] || !s.length) return s;
-    // 带附件(图标/徽标)的属性串整串不碰,替换正文会抹掉附件致该行空白
-    __block BOOL hasAttachment = NO;
-    [s enumerateAttribute:NSAttachmentAttributeName
-                  inRange:NSMakeRange(0, s.length) options:0
-               usingBlock:^(id value, NSRange range, BOOL *stop) {
-        if (value) { hasAttachment = YES; *stop = YES; }
-    }];
-    if (hasAttachment) return s;
-    if (!SBXOnInternalStoragePage(view)) return s;
-    NSString *translated = SBXInternalStorageZh([s string]);
-    if (!translated || [translated isEqualToString:[s string]]) return s;
-    NSMutableAttributedString *result = [s mutableCopy];
-    [result replaceCharactersInRange:NSMakeRange(0, result.length)
-                          withString:translated];
-    return [result copy];
-}
-// viewDidAppear 重扫:异步填充的明细行靠多次扫描覆盖(原仓同延迟)
-static void SBXInternalStorageWalkZh(UIView *view, NSMutableSet *visited) {
-    if (![view isKindOfClass:[UIView class]] ||
-        [visited containsObject:view]) return;
-    [visited addObject:view];
-    @try {
-        for (UIView *sub in [view subviews]) {
-            @try {
-                if ([sub isKindOfClass:[UILabel class]]) {
-                    UILabel *label = (UILabel *)sub;
-                    NSString *old = label.text;
-                    NSString *newText = SBXInternalStorageZh(old);
-                    if (old.length && ![newText isEqualToString:old])
-                        label.text = newText;
-                } else if ([sub isKindOfClass:[UIButton class]]) {
-                    UIButton *button = (UIButton *)sub;
-                    NSString *old = [button titleForState:UIControlStateNormal];
-                    NSString *newText = SBXInternalStorageZh(old);
-                    if (old.length && ![newText isEqualToString:old])
-                        [button setTitle:newText forState:UIControlStateNormal];
-                }
-            } @catch (__unused NSException *e) {}
-            SBXInternalStorageWalkZh(sub, visited);
-        }
-    } @catch (__unused NSException *e) {}
-}
-static void SBXInternalStorageRescanVC(id vc) {
-    if (!sb_internalStorageEnabled || !SBXIsInternalStorageVC(vc)) return;
-    __weak id weakVC = vc;
-    static const double delays[4] = {0.15, 0.6, 1.5, 3.0};
-    for (int i = 0; i < 4; i++) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-            (int64_t)(delays[i] * NSEC_PER_SEC)),
-            dispatch_get_main_queue(), ^{
-                id strongVC = weakVC;
-                UIView *view = SBXMsg(strongVC, @selector(view));
-                if ([view isKindOfClass:[UIView class]])
-                    SBXInternalStorageWalkZh(view, [NSMutableSet set]);
-            });
-    }
-}
-static void SBXInternalStorageTranslateAlert(id presentingVC, id alert) {
-    @try {
-        Class alertCls = NSClassFromString(@"UIAlertController");
-        if (!alertCls || ![alert isKindOfClass:alertCls]) return;
-        if (!SBXInternalStorageVCChain(presentingVC) &&
-            !SBXInternalStorageTargetVisibleNow()) return;
-        NSString *title = SBXMsg(alert, @selector(title));
-        NSString *message = SBXMsg(alert, @selector(message));
-        NSString *newTitle = SBXInternalStorageZh(title);
-        NSString *newMessage = SBXInternalStorageZh(message);
-        if (title.length && ![newTitle isEqualToString:title])
-            [alert setValue:newTitle forKey:@"title"];
-        if (message.length && ![newMessage isEqualToString:message])
-            [alert setValue:newMessage forKey:@"message"];
-        for (id action in SBXMsg(alert, @selector(actions)) ?: @[]) {
-            NSString *actionTitle = SBXMsg(action, @selector(title));
-            if (![actionTitle isKindOfClass:[NSString class]]) continue;
-            NSString *trimmed = [actionTitle stringByTrimmingCharactersInSet:
-                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            if ([trimmed isEqualToString:@"OK"])
-                [action setValue:@"好的" forKey:@"title"];
-            else if ([trimmed isEqualToString:@"Cancel"])
-                [action setValue:@"取消" forKey:@"title"];
-        }
-    } @catch (__unused NSException *e) {}
-}
-%group GInternalStorage
-%hook UILabel
-- (void)setText:(NSString *)arg1 {
-    %orig(SBXInternalStorageZhForView(self, arg1));
-}
-- (void)setAttributedText:(NSAttributedString *)arg1 {
-    %orig(SBXInternalStorageZhAttributed(self, arg1));
-}
-%end
-%hook UIButton
-- (void)setTitle:(NSString *)arg1 forState:(NSUInteger)arg2 {
-    %orig(SBXInternalStorageZhForView(self, arg1), arg2);
-}
-- (void)setAttributedTitle:(NSAttributedString *)arg1 forState:(NSUInteger)arg2 {
-    %orig(SBXInternalStorageZhAttributed(self, arg1), arg2);
-}
-%end
-%hook UIBarButtonItem
-- (void)setTitle:(NSString *)arg1 {
-    // bar item 无 responder 链:customView/target 判定,兜底查当前页面
-    id probe = [self customView] ?: [self target];
-    BOOL onPage = (probe && SBXOnInternalStoragePage(probe)) ||
-                  SBXInternalStoragePageVisible();
-    %orig(onPage ? SBXInternalStorageZh(arg1) : arg1);
-}
-%end
-%hook UIViewController
-- (void)presentViewController:(id)arg1 animated:(BOOL)arg2
-                   completion:(void (^)(void))arg3 {
-    if (sb_internalStorageEnabled)
-        SBXInternalStorageTranslateAlert(self, arg1);
-    %orig(arg1, arg2, arg3);
-}
-- (void)viewDidAppear:(BOOL)arg1 {
-    %orig(arg1);
-    SBXInternalStorageRescanVC(self);
-}
-%end
-%hook UIAlertController
-+ (id)alertControllerWithTitle:(NSString *)arg1 message:(NSString *)arg2
-                preferredStyle:(NSInteger)arg3 {
-    // 只翻译已知诊断弹窗文案(原仓同表),其它弹窗原样
-    if (sb_internalStorageEnabled) {
-        NSString *title = SBXInternalStorageZh(arg1);
-        NSString *message = SBXInternalStorageZh(arg2);
-        if (![title isEqualToString:arg1] || ![message isEqualToString:arg2])
-            return %orig(title, message, arg3);
-    }
-    return %orig(arg1, arg2, arg3);
-}
-%end
-%end
-static void SBXInstallInternalStorage(void) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        struct rebinding rebindings[1] = {
-            {"STStorageIsInternalInstall",
-             (void *)SBXSTStorageIsInternalInstall,
-             (void **)&sb_origSTStorageIsInternalInstall}
-        };
-        rebind_symbols(rebindings, 1);
-    });
-}
+// InternalStorage 已拆独立 dylib InternalStorageSettings_CN(同原版只滤
+// com.apple.Preferences,只链 UIKit/Foundation+fishhook):主 dylib 含
+// SpringBoard/通知中心私有类引用,Preferences 里 dlopen 静默失败,
+// 合并版内部详情/汉化整段失效。主 dylib 不再装 fishhook/UI 钩子防双份,
+// 开关经单键 gate com.wkk.systembox.gate.internalStorageEnabled 发布。
 
 // KBDefault 第三方输入法优先(按用户 KBDefault 机制):键盘收起后把
 // 下一次输入法预置为第三方输入法,下次唤起直接构建无切换白帧;
@@ -4865,8 +4558,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
                 }];
         }
         if (isPreferences) {
-            SBXInstallInternalStorage(); // fishhook 对晚加载的 Storage 框架同样生效
-            %init(GInternalStorage);
+            // 内部存储由独立 dylib InternalStorageSettings_CN 接管,主 dylib 不装
             // Preferences 类/偏好晚就绪:延迟重读,开关重开设置必生效
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                 (int64_t)(0.5 * NSEC_PER_SEC)),

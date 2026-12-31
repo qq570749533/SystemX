@@ -220,15 +220,16 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
             notify_set_state(maskToken, mask);
             notify_post("com.wkk.systembox.gates");
         }
-        static int gateTokens[3] = {-1, -1, -1};
+        static int gateTokens[4] = {-1, -1, -1, -1};
         NSArray<NSString *> *singleKeys = @[@"kbDefaultEnabled", @"oledKeyboardEnabled",
-                                            @"safariDownloadClearEnabled"];
+                                            @"safariDownloadClearEnabled",
+                                            @"internalStorageEnabled"];
         for (NSUInteger i = 0; i < singleKeys.count; i++) {
             NSString *name = [@"com.wkk.systembox.gate." stringByAppendingString:singleKeys[i]];
             id v = prefs[singleKeys[i]];
             BOOL on = v ? (([v isKindOfClass:[NSNumber class]] ||
                        [v isKindOfClass:[NSString class]]) && [v boolValue])
-                        : (i < 2); // kb/oled 缺键默认开,防误发显式关
+                        : (i < 2); // kb/oled 缺键默认开防误发显式关;internal 缺键按 UI 默认关发 1,true 发 2
             if (gateTokens[i] == -1 &&
                 notify_register_check(name.UTF8String, &gateTokens[i]) != NOTIFY_STATUS_OK)
                 gateTokens[i] = -1;

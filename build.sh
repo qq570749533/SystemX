@@ -39,6 +39,24 @@ for pair in "KBDefault SystemBox/KBDefault.m" "OledKeyboard SystemBox/OledKeyboa
   cp "SystemBox/$1.plist" build/root/Library/MobileSubstrate/DynamicLibraries/
 done
 
+# InternalStorageSettings_CN 独立 dylib:同原版只滤 Preferences,只链
+# UIKit/Foundation+fishhook,不带 compat 私有类声明。主 dylib 含
+# SpringBoard 私有类引用,Preferences 里 dlopen 静默失败致内部存储失效。
+# shellcheck disable=SC2086
+clang -arch arm64e -isysroot "$SDK" -miphoneos-version-min=16.0 -O2 -fobjc-arc \
+  -Ivendor -Wno-deprecated-declarations -dynamiclib \
+  SystemBox/InternalStorageSettings_CN.m build/gen/fishhook.o $LDFLAGS \
+  -framework UIKit -framework Foundation \
+  -o build/root/Library/MobileSubstrate/DynamicLibraries/InternalStorageSettings_CN.dylib
+codesign -f -s - --digest-algorithm sha256 -i InternalStorageSettings_CN.dylib \
+  build/root/Library/MobileSubstrate/DynamicLibraries/InternalStorageSettings_CN.dylib
+cp SystemBox/InternalStorageSettings_CN.plist \
+   build/root/Library/MobileSubstrate/DynamicLibraries/
+grep -q '"com.apple.Preferences"' SystemBox/InternalStorageSettings_CN.plist
+if grep -Eq 'com\.apple\.(UIKit|springboard)' SystemBox/InternalStorageSettings_CN.plist; then
+  echo "InternalStorageSettings_CN.plist must filter Preferences only"; exit 1
+fi
+
 # shellcheck disable=SC2086
 clang $CFLAGS -bundle SystemBoxPrefs/SystemBoxPrefs.m $LDFLAGS \
   -framework UIKit -framework CoreGraphics \
@@ -72,6 +90,7 @@ expect = {
     'build/root/Library/MobileSubstrate/DynamicLibraries/SystemBox.dylib': 6,
     'build/root/Library/MobileSubstrate/DynamicLibraries/KBDefault.dylib': 6,
     'build/root/Library/MobileSubstrate/DynamicLibraries/OledKeyboard.dylib': 6,
+    'build/root/Library/MobileSubstrate/DynamicLibraries/InternalStorageSettings_CN.dylib': 6,
     'build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs': 8,
 }
 paths = sorted(glob.glob('build/root/**/*.dylib', recursive=True)) + \
@@ -96,7 +115,8 @@ for bin in build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib \
 done
 
 for bin in build/root/Library/MobileSubstrate/DynamicLibraries/KBDefault.dylib \
-           build/root/Library/MobileSubstrate/DynamicLibraries/OledKeyboard.dylib; do
+           build/root/Library/MobileSubstrate/DynamicLibraries/OledKeyboard.dylib \
+           build/root/Library/MobileSubstrate/DynamicLibraries/InternalStorageSettings_CN.dylib; do
   priv=$(nm -u "$bin" 2>/dev/null | grep -E '_OBJC_CLASS_\$_(CS|NC|SB|WG|CC|ST|MT|PX|PU|PH)' || true)
   if [ -n "$priv" ]; then echo "private classrefs in $bin (dlopen fails in apps):"; echo "$priv"; exit 1; fi
 done
@@ -139,6 +159,11 @@ assert fields.get('Name') == '系统军刀', fields
 assert fields.get('Author') == 'wkk', fields
 assert fields.get('Maintainer') == 'wkk', fields
 assert fields.get('Version') == ver and ver, fields
+with tarfile.open(fileobj=io.BytesIO(members['data.tar.xz']), mode='r:xz') as tf:
+    names = set(tf.getnames())
+for required in ('./Library/MobileSubstrate/DynamicLibraries/InternalStorageSettings_CN.dylib',
+                 './Library/MobileSubstrate/DynamicLibraries/InternalStorageSettings_CN.plist'):
+    assert required in names, f'missing {required} in deb'
 print('deb verify ok', deb, len(data))
 PYEOF
 ls -lh *.deb
