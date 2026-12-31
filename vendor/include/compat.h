@@ -22,7 +22,6 @@
 @interface SBFloatingDockSuggestionsViewController : UIView @end
 @interface SBFloatingDockView : UIView @end
 @interface SBFluidSwitcherIconImageContainerView : UIView @end
-@interface SBFluidSwitcherViewController : UIView @end
 @interface SBFolderBackgroundView : UIView @end
 @interface SBFolderIconImageView : UIView @end
 @interface SBFolderIconZoomAnimator : UIView @end

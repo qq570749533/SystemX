@@ -54,46 +54,6 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>打开APP，以iPad形式的动画展开。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>openAppsAsPad</string>
-			<key>label</key>
-			<string>以 iPad 形式打开 App</string>
-			<key>systemImage</key>
-			<string>ipad.landscape</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>开启此功能后，注销和重启SpringBoard直接进入桌面。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>noLockAfterRespring</string>
-			<key>label</key>
-			<string>注销不锁屏</string>
-			<key>systemImage</key>
-			<string>lock.open.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
 			<string>加快主屏幕图标长按菜单触发。</string>
 		</dict>
 		<dict>

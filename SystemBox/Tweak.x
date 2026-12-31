@@ -26,8 +26,12 @@ static NSString *SBJBRootPath(NSString *path) {
     if (fn) return fn(path);
     // libroothide 未预加载时扫描 RootHide 随机 jbroot 目录兜底
     NSString *bundleDir = @"/var/containers/Bundle/Application";
-    for (NSString *entry in [[NSFileManager defaultManager]
-            contentsOfDirectoryAtPath:bundleDir error:nil]) {
+    // 与设置页 jbroot() 兜底一致:排序后取第一个已存在候选,避免两边选到
+    // 不同残留 jbroot、读写的不是同一份偏好文件
+    NSArray *entries = [[[NSFileManager defaultManager]
+        contentsOfDirectoryAtPath:bundleDir error:nil]
+        sortedArrayUsingSelector:@selector(compare:)];
+    for (NSString *entry in entries) {
         if (![entry hasPrefix:@".jbroot-"]) continue;
         NSString *candidate = [[bundleDir stringByAppendingPathComponent:entry]
             stringByAppendingString:path];
@@ -166,8 +170,6 @@ static BOOL sb_hideZoomLevelControl; // hideZoomLevelControl default=NO global=0
 static double sb_lockScreenBottomCornerRadius; // lockScreenBottomCornerRadius default=60 global=0x74228
 static BOOL sb_lockScreenBottomCornersEnabled; // lockScreenBottomCornersEnabled default=NO global=0x757ce
 static BOOL sb_markAlbumsAsNotUserCreated; // markAlbumsAsNotUserCreated default=NO global=0x75842
-static BOOL sb_noLockAfterRespring; // noLockAfterRespring default=NO global=0x75170
-static BOOL sb_openAppsAsPad; // openAppsAsPad default=NO global=0x74ef8
 static BOOL sb_saveIconLayout; // saveIconLayout default=NO global=0x75568
 static BOOL sb_screenRecordingDND; // screenRecordingDND default=NO global=0x74720
 static BOOL sb_touch3DAcceleration; // touch3DAcceleration default=NO global=0x75318
@@ -175,7 +177,27 @@ static BOOL sb_twoFingerDoubleTapClearNotifications; // twoFingerDoubleTapClearN
 static BOOL sb_unlockZoomScale; // unlockZoomScale default=NO global=0x75849
 
 // ---------- 偏好读取(对应 0x36148/0x36564/0x365bc/0x36870/0x368e8/0x17aec) ----------
-static NSDictionary *SBLoadPrefsDict(void) { // 原版顺序:CFPreferences->suite->文件四路,jbroot 当前设置文件最后覆盖
+static NSDictionary *SBLoadPrefsDict(void) {
+    // 设置页只读写 jbroot 下这一份 plist;它存在时以它为准,不再与 CFPreferences/
+    // suite/残留 jbroot 旧文件合并——合并会让旧文件里已删/已关的键的
+    // 固化残留值复活,界面显示关、tweak 却读到开,表现为无法锁屏等。
+    // 文件不存在时才走下面的合并兜底。
+    {
+        NSString *plistPath = @"/var/mobile/Library/Preferences/com.wkk.systembox.plist";
+        NSString *currentPath = SBJBRootPath(plistPath);
+        if (!currentPath.length) {
+            const char *(*jbrootFn)(const char *) =
+                (const char *(*)(const char *))dlsym(RTLD_DEFAULT, "jbroot");
+            if (jbrootFn) {
+                const char *converted = jbrootFn([plistPath fileSystemRepresentation]);
+                if (converted) currentPath = [NSString stringWithUTF8String:converted];
+            }
+        }
+        if (currentPath.length) {
+            NSDictionary *current = [NSDictionary dictionaryWithContentsOfFile:currentPath];
+            if ([current isKindOfClass:[NSDictionary class]]) return current;
+        }
+    }
     NSMutableDictionary *dict = [NSMutableDictionary dictionary];
     CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
     CFArrayRef keys = CFPreferencesCopyKeyList(CFSTR("com.wkk.systembox"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
@@ -245,8 +267,6 @@ static void SBLoadPrefs(void) {
     sb_lockScreenBottomCornerRadius = MAX(0, MIN(200, SBDouble(d, @"lockScreenBottomCornerRadius", 60)));
     sb_lockScreenBottomCornersEnabled = SBBool(d, @"lockScreenBottomCornersEnabled");
     sb_markAlbumsAsNotUserCreated = SBBool(d, @"markAlbumsAsNotUserCreated");
-    sb_noLockAfterRespring = SBBool(d, @"noLockAfterRespring");
-    sb_openAppsAsPad = SBBool(d, @"openAppsAsPad");
     sb_saveIconLayout = SBBool(d, @"saveIconLayout");
     sb_screenRecordingDND = SBBool(d, @"screenRecordingDND");
     sb_touch3DAcceleration = SBBool(d, @"touch3DAcceleration");
@@ -1766,15 +1786,6 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 
 
 
-// segment=SpringBoard gate=openAppsAsPad
-%group G127_SBFluidSwitcherViewController
-%hook SBFluidSwitcherViewController
-- (BOOL)isDevicePad { // IMP 0x24b5c orig 0x74f00
-    if (sb_openAppsAsPad) return YES;
-    return %orig;
-}
-%end
-%end
 
 
 
@@ -1906,15 +1917,6 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
 
 
 
-// segment=SpringBoard gate=noLockAfterRespring
-%group G158_SBBootDefaults
-%hook SBBootDefaults
-- (BOOL)dontLockAfterCrash { // IMP 0x2673c orig 0x75178
-    if (sb_noLockAfterRespring) return YES;
-    return %orig;
-}
-%end
-%end
 
 
 
@@ -2070,21 +2072,24 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
 - (CGRect)_frameForScalingView {
     CGRect frame = %orig;
     if (!sb_enableFolder4x4) return frame;
+    // folder4 1.3 逻辑:绝对 frame,左右各留 15、上移 44、高 450。
+    // 旧重构写成相对缩小(width-30、y+15),展开后文件夹背景比原版还小,
+    // 4x4 图标挤在小背景里显得太小。
     CGRect screen = [[UIScreen mainScreen] bounds];
-    frame.size.width += -30.0;
-    frame.origin.x = (screen.size.width - frame.size.width) / 2; // 先改宽再居中
-    frame.origin.y += 15.0;
-    return frame;
+    return CGRectMake(15.0, frame.origin.y - 44.0,
+                      screen.size.width - 30.0, SBConst_0x5b1b8);
 }
 - (BOOL)_shouldConvertToMultipleIconListsInLandscapeOrientation { // IMP 0x2c674 orig 0x755a8
     if (sb_enableFolder4x4) return NO;
     return %orig;
 }
 // IMP 0x2c694 (reconstructed, see analysis/reconstruction/)
-- (void)setCornerRadius:(double)arg1 { %orig(arg1); }
-%new - (CGSize)folderSize { // IMP 0x2c654 ctor 0x16480
-    // 仅宽度分量:enableFolder4x4 时返回 __const 0x5b1b8=450.0(原包读回),高度恒 0
-    return CGSizeMake(sb_enableFolder4x4 ? SBConst_0x5b1b8 : 0, sb_enableFolder4x4 ? SBConst_0x5b1b8 : 0);
+- (void)setCornerRadius:(double)arg1 {
+    // folder4:丢弃传入值,强制 cornerRadiusToInsetContent(G217 门控下=30)
+    %orig(sb_enableFolder4x4 ? 30.0 : arg1);
+}
+%new - (double)folderSize { // folder4 类型编码 d@:,返回 double 450,非 CGSize
+    return sb_enableFolder4x4 ? SBConst_0x5b1b8 : 0;
 }
 %end
 %end
@@ -2106,10 +2111,11 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
 - (void)layoutSubviews {
     %orig;
     if (!sb_enableFolder4x4) return;
-    double scale = sb_folderPreviewIconScale;
-    if (scale == 1.0) scale = 1.0; // 反汇编 fcmp 后 fcsel,等价钳制
-    CGAffineTransform t = CGAffineTransformMakeScale(scale, scale);
-    if (!CGAffineTransformEqualToTransform([self transform], t)) [self setTransform:t];
+    // folder4:先脱离约束布局并复位 identity 再缩放,否则约束会把预览网格拉回
+    [self setTranslatesAutoresizingMaskIntoConstraints:YES];
+    [self setTransform:CGAffineTransformIdentity];
+    double scale = sb_folderPreviewIconScale; // 默认 0.85=folder4 恒定值
+    [self setTransform:CGAffineTransformMakeScale(scale, scale)];
 }
 %end
 %end
@@ -2444,12 +2450,10 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             %init(G109_NCBadgedIconView); // gate hideBannerNotificationBadges
             %init(G117_SpringBoard);
             %init(G119_SBMainDisplayPolicyAggregator); // gate disableLockScreenTodayView
-            %init(G127_SBFluidSwitcherViewController);
             %init(G146_NCNotificationMasterList);
             %init(G147_NCNotificationStructuredListViewController);
             %init(G148_CSCoverSheetViewController);
             %init(G149_CSPasscodeViewController);
-            %init(G158_SBBootDefaults); // gate noLockAfterRespring
             %init(G189_UIContextMenuInteraction); // gate touch3DAcceleration
             %init(G190_CCUIContinuousSliderView);
             %init(G212_SBFolderContainerView); // gate gracefulCloseFolder
