@@ -5,7 +5,8 @@
 			"com.apple.Preferences",
 			"com.apple.mobileslideshow",
 			"com.apple.mobilephone",
-			"com.apple.MobileSMS"
+			"com.apple.MobileSMS",
+			"com.apple.UIKit"
 		);
 	};
 }
