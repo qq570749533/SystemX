@@ -225,6 +225,12 @@ static BOOL sb_screenRecordingDND; // screenRecordingDND default=NO global=0x747
 static BOOL sb_touch3DAcceleration; // touch3DAcceleration default=NO global=0x75318
 static BOOL sb_twoFingerDoubleTapClearNotifications; // twoFingerDoubleTapClearNotifications default=NO global=0x7445e
 static BOOL sb_unlockZoomScale; // unlockZoomScale default=NO global=0x75849
+// FolderPro 移植四项(机制逆向自 com.sini921.folderpro 0.0.1-39,干净自写)
+static BOOL sb_widgetMultiItemDrag; // widgetMultiItemDrag default=NO
+static BOOL sb_folderMultiItemDrag; // folderMultiItemDrag default=NO
+static BOOL sb_folderExpandedTitleEnabled; // folderExpandedTitleEnabled default=NO
+static NSInteger sb_folderExpandedTitleMode; // 0=隐藏展开标题 1=自定展开标题
+static BOOL sb_disableAppLibrary; // disableAppLibrary default=NO
 
 // ---------- 偏好读取(对应 0x36148/0x36564/0x365bc/0x36870/0x368e8/0x17aec) ----------
 static NSDictionary *SBLoadPrefsDict(void) {
@@ -367,7 +373,9 @@ static NSArray<NSString *> *SBXGateKeys(void) {
             @"photoHideEnabled", @"pipHookEnabled", @"ringVolumeEnabled",
             @"safariDownloadClearEnabled", @"saveIconLayout",
             @"screenRecordingDND", @"touch3DAcceleration",
-            @"twoFingerDoubleTapClearNotifications", @"unlockZoomScale"];
+            @"twoFingerDoubleTapClearNotifications", @"unlockZoomScale",
+            @"disableAppLibrary", @"folderExpandedTitleEnabled",
+            @"folderMultiItemDrag", @"widgetMultiItemDrag"];
     });
     return keys;
 }
@@ -456,7 +464,10 @@ static NSSet<NSString *> *SBXPrefWhitelist(void) {
             @"oledKeyboardEnabled", @"photoHideEnabled", @"pipHookEnabled",
             @"ringVolumeEnabled", @"safariDownloadClearEnabled",
             @"saveIconLayout", @"screenRecordingDND", @"touch3DAcceleration",
-            @"twoFingerDoubleTapClearNotifications", @"unlockZoomScale"]];
+            @"twoFingerDoubleTapClearNotifications", @"unlockZoomScale",
+            @"disableAppLibrary", @"folderExpandedTitleEnabled",
+            @"folderExpandedTitleMode", @"folderMultiItemDrag",
+            @"widgetMultiItemDrag"]];
     });
     return keys;
 }
@@ -540,6 +551,11 @@ static void SBLoadPrefs(void) {
     sb_touch3DAcceleration = SBBool(d, @"touch3DAcceleration");
     sb_twoFingerDoubleTapClearNotifications = SBBool(d, @"twoFingerDoubleTapClearNotifications");
     sb_unlockZoomScale = SBBool(d, @"unlockZoomScale");
+    sb_widgetMultiItemDrag = SBBool(d, @"widgetMultiItemDrag");
+    sb_folderMultiItemDrag = SBBool(d, @"folderMultiItemDrag");
+    sb_folderExpandedTitleEnabled = SBBool(d, @"folderExpandedTitleEnabled");
+    sb_folderExpandedTitleMode = SBInt(d, @"folderExpandedTitleMode", 0, 0, 1);
+    sb_disableAppLibrary = SBBool(d, @"disableAppLibrary");
     // 沙盒门控通道:SpringBoard 发布掩码,其它进程读掩码覆盖文件/域结果
     if ([[NSBundle mainBundle].bundleIdentifier
             isEqualToString:@"com.apple.springboard"]) {
@@ -4726,6 +4742,120 @@ static char sbxKeyFolderPreviewOrig;
 
 
 
+
+// segment=SpringBoard gate=widgetMultiItemDrag/folderMultiItemDrag/folderExpandedTitleEnabled/disableAppLibrary
+// FolderPro 四项移植:原版 constructor 门控(改开关需注销),此处统一运行时
+// 门控与 SystemX 现有开关一致,关时走原实现;禁 App 资源库摘 trailing 页
+// 在分页已建好后未必即时重建,开关后建议注销(设置页说明已注明)。
+static char sbxKeyFolderTitleSubtitle;
+static BOOL SBXFolderTitleCustomOn(void) {
+    return sb_folderExpandedTitleEnabled && sb_folderExpandedTitleMode == 1;
+}
+static void SBXUpdateFolderTitleSubtitle(id textField) {
+    if (![textField isKindOfClass:[UIView class]] ||
+        ![NSThread isMainThread]) return;
+    UILabel *label = objc_getAssociatedObject(textField,
+                                              &sbxKeyFolderTitleSubtitle);
+    if (!SBXFolderTitleCustomOn()) {
+        if ([label isKindOfClass:[UILabel class]]) [label setHidden:YES];
+        return;
+    }
+    UIView *host = [(UIView *)textField superview];
+    if (!host) return;
+    if (![label isKindOfClass:[UILabel class]]) {
+        label = [[UILabel alloc] initWithFrame:CGRectZero];
+        [label setFont:[UIFont systemFontOfSize:25
+                                         weight:UIFontWeightRegular]];
+        [label setTextColor:[UIColor whiteColor]];
+        [label setTranslatesAutoresizingMaskIntoConstraints:NO];
+        objc_setAssociatedObject(textField, &sbxKeyFolderTitleSubtitle,
+                                 label, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if ([label superview] != host) {
+        [label removeFromSuperview];
+        [host addSubview:label];
+        [NSLayoutConstraint activateConstraints:@[
+            [[label topAnchor] constraintEqualToAnchor:
+                [(UIView *)textField bottomAnchor] constant:-15],
+            [[label leadingAnchor] constraintEqualToAnchor:
+                [(UIView *)textField leadingAnchor] constant:20],
+            [[label widthAnchor] constraintEqualToAnchor:
+                [(UIView *)textField widthAnchor]],
+        ]];
+    }
+    // 副标题计数:delegate.folder 的 iconCount(标量,按 NSUInteger 读)
+    NSUInteger count = 0;
+    id delegate = SBXMsg(textField, @selector(delegate));
+    id folder = SBXMsg(delegate, NSSelectorFromString(@"folder"));
+    SEL countSel = NSSelectorFromString(@"iconCount");
+    if (folder && [folder respondsToSelector:countSel])
+        count = ((NSUInteger (*)(id, SEL))objc_msgSend)(folder, countSel);
+    NSString *text = count
+        ? [NSString stringWithFormat:@"%lu 应用程序", (unsigned long)count]
+        : @"应用程序";
+    if (![[label text] isEqualToString:text]) [label setText:text];
+    BOOL editing = [textField respondsToSelector:@selector(isEditing)] &&
+        ((BOOL (*)(id, SEL))objc_msgSend)(textField, @selector(isEditing));
+    if ([label isHidden] != editing) [label setHidden:editing];
+    CGFloat alpha = editing ? 0 : 1;
+    if ([label alpha] != alpha) [label setAlpha:alpha];
+}
+%group GFolderPro
+%hook SBWidgetIcon
+- (BOOL)canBeAddedToMultiItemDrag {
+    return sb_widgetMultiItemDrag ? YES : %orig;
+}
+%end
+%hook SBFolderIcon
+- (BOOL)canBeAddedToMultiItemDrag {
+    return sb_folderMultiItemDrag ? YES : %orig;
+}
+%end
+%hook SBFloatyFolderView
+- (BOOL)_showsTitle {
+    if (sb_folderExpandedTitleEnabled && sb_folderExpandedTitleMode == 0)
+        return NO; // 隐藏展开标题:靠系统按此查询不呈现标题
+    return %orig;
+}
+%end
+%hook SBFolderTitleTextField
+- (void)setFont:(UIFont *)arg1 {
+    if (SBXFolderTitleCustomOn())
+        %orig([UIFont systemFontOfSize:50 weight:UIFontWeightSemibold]);
+    else
+        %orig(arg1);
+}
+- (void)setTextAlignment:(NSTextAlignment)arg1 {
+    %orig(SBXFolderTitleCustomOn() ? NSTextAlignmentLeft : arg1);
+}
+- (void)didMoveToWindow {
+    %orig;
+    if ([self window]) SBXUpdateFolderTitleSubtitle(self);
+}
+- (void)layoutSubviews {
+    %orig;
+    SBXUpdateFolderTitleSubtitle(self);
+}
+%end
+%hook SBRootFolderController
+- (id)trailingCustomViewController {
+    // 仅摘桌面分页的 trailing custom page(App 资源库);iPad Dock 入口
+    // 走 floating dock 独立路径,不经此处,不受影响
+    return sb_disableAppLibrary ? nil : %orig;
+}
+%end
+%hook SBRootFolderView
+- (id)trailingCustomView {
+    return sb_disableAppLibrary ? nil : %orig;
+}
+%end
+%hook SBRootFolderControllerConfiguration
+- (NSUInteger)ignoresOverscrollOnLastPageOrientations {
+    return sb_disableAppLibrary ? 0 : %orig;
+}
+%end
+%end
+
 // segment=SpringBoard gate=fakeBatteryPercent
 %group G236_SBUIController
 %hook SBUIController
@@ -5196,6 +5326,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             %init(G216_SBFloatyFolderView); // gate enableFolder4x4
             %init(G217_SBFolderBackgroundView); // gate enableFolder4x4
             %init(G218__SBIconGridWrapperView); // gate enableFolder4x4
+            %init(GFolderPro); // FolderPro 四项,hook 内运行时门控
             %init(G236_SBUIController); // gate fakeBatteryPercent
             %init(G237__UIStatusBarDataBatteryEntry); // gate fakeBatteryPercent
             %init(G238_UIStatusBarBatteryPercentItemView); // gate fakeBatteryPercent

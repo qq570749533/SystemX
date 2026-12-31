@@ -122,6 +122,114 @@
 			<key>systemImage</key>
 			<string>hand.tap.fill</string>
 		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>启用后长按桌面空白处或者长按任意 App 图标触发的编辑主屏幕模式下，允许桌面小组件多选拖动。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.wkk.systembox</string>
+			<key>key</key>
+			<string>widgetMultiItemDrag</string>
+			<key>label</key>
+			<string>小组件多选拖动</string>
+			<key>systemImage</key>
+			<string>square.grid.2x2.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>启用后长按桌面空白处或者长按任意 App 图标触发的编辑主屏幕模式下，允许文件夹图标多选拖动。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.wkk.systembox</string>
+			<key>key</key>
+			<string>folderMultiItemDrag</string>
+			<key>label</key>
+			<string>文件夹多选拖动</string>
+			<key>systemImage</key>
+			<string>folder.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>启用后可以隐藏或者自定义文件夹展开后顶部的标题；自定模式标题放大并在下方显示应用程序数量。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.wkk.systembox</string>
+			<key>key</key>
+			<string>folderExpandedTitleEnabled</string>
+			<key>label</key>
+			<string>展开标题设置</string>
+			<key>systemImage</key>
+			<string>textformat</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.wkk.systembox</string>
+			<key>detail</key>
+			<string>PSListItemsController</string>
+			<key>key</key>
+			<string>folderExpandedTitleMode</string>
+			<key>label</key>
+			<string>选择标题模式</string>
+			<key>subtitle</key>
+			<string>隐藏或者自定义</string>
+			<key>systemImage</key>
+			<string>list.bullet</string>
+			<key>validTitles</key>
+			<array>
+				<string>隐藏展开标题</string>
+				<string>自定展开标题</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>启用后仅禁用从桌面上进入 App 资源库，不影响在 iPad Dock 上进入 App 资源库；开关后请注销生效。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.wkk.systembox</string>
+			<key>key</key>
+			<string>disableAppLibrary</string>
+			<key>label</key>
+			<string>禁 App 资源库</string>
+			<key>systemImage</key>
+			<string>square.grid.3x3.fill</string>
+		</dict>
 	</array>
 </dict>
 </plist>
