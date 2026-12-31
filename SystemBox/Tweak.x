@@ -278,6 +278,14 @@ static NSDictionary *SBLoadPrefsDict(void) {
                 [dict addEntriesFromDictionary:fileDict];
         }
     }
+    // 兜底合并时 CFPreferences 最后覆盖:设置页双写文件+域,域经 cfprefsd
+    // 是沙盒进程(相册)唯一能读到的新鲜来源,不能被残留文件旧值盖掉
+    {
+        CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
+        CFArrayRef keys = CFPreferencesCopyKeyList(CFSTR("com.wkk.systembox"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        if (keys) { NSDictionary *d = CFBridgingRelease(CFPreferencesCopyMultiple(keys, CFSTR("com.wkk.systembox"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost));
+            if (d) [dict addEntriesFromDictionary:d]; CFRelease(keys); }
+    }
     return dict;
 }
 static BOOL SBBool(NSDictionary *d, NSString *k) { id v=d[k]; return ([v isKindOfClass:[NSNumber class]]||[v isKindOfClass:[NSString class]]) ? [v boolValue] : NO; } // 类型守卫:损坏 plist 的数组/字典值 boolValue 会抛异常崩 SpringBoard
@@ -779,58 +787,99 @@ id SBEnsureDockReflectionView(id iconView, const void *key) {
         return existing;
     }
     UIImageView *reflection = [[UIImageView alloc] initWithFrame:CGRectZero];
-    [reflection setContentMode:UIViewContentModeScaleAspectFit];
+    // 原版(0x3fa28):contentMode=ScaleToFill,图标拉满整个倒影 bounds(大倒影),
+    // AspectFit 会按图标原比例内缩、看起来小一圈
+    [reflection setContentMode:UIViewContentModeScaleToFill];
     [reflection setUserInteractionEnabled:NO];
     [reflection setHidden:YES];
-    [reflection setTintColor:[UIColor whiteColor]];
-    [[reflection layer] setMasksToBounds:YES];
+    [reflection setAlpha:1];
     // 倒影为上下翻转
     [reflection setTransform:CGAffineTransformMakeScale(1, -1)];
+    // 原版渐隐遮罩:colors=[white,white,clear] locations=[0,0.15,1]
+    // start(0.5,1) end(0.5,0);视图已翻转,视觉上贴近图标处全强、
+    // 保持到 15% 后向下渐隐到底部透明。旧写法 alpha 上限 0.35 太淡。
+    CAGradientLayer *mask = [CAGradientLayer layer];
+    mask.colors = @[(id)[UIColor whiteColor].CGColor,
+                    (id)[UIColor whiteColor].CGColor,
+                    (id)[UIColor clearColor].CGColor];
+    mask.locations = @[@0, @0.15, @1];
+    mask.startPoint = CGPointMake(0.5, 1);
+    mask.endPoint = CGPointMake(0.5, 0);
+    [[reflection layer] setMask:mask];
     [(UIView *)iconView addSubview:reflection];
     objc_setAssociatedObject(iconView, assocKey, reflection,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return reflection;
 }
 
-// SBLayoutDockReflection 0x3fd04(1400B)：近似。
+// SBLayoutDockReflection 0x3fd04(1400B)：按原版反汇编还原大倒影几何。
+// 尺寸=图标视图 frame 尺寸 x min(iconContentScale,2)(无效 scale 取 1);
+// 顶边=maxY(图标视图 frame)+2+间距(间距默认 0 即原版位置),水平居中于
+// 图标视图宽度;用 bounds+center 定位避开翻转 transform 的 frame 歧义。
 void SBLayoutDockReflection(id reflectionView, id iconView, id imageView,
                             UIImage *image, BOOL enabled, double spacingOffset,
                             double expand) {
     if (SBXObjectIsDeallocating(iconView)) return;
     if (![reflectionView isKindOfClass:[UIView class]]) return;
     UIView *reflection = reflectionView;
-    if (!enabled || !image) {
+    if (!enabled || !image || ![iconView isKindOfClass:[UIView class]]) {
         [reflection setHidden:YES];
         return;
     }
+    CGRect iconFrame = [(UIView *)iconView frame];
+    if (CGRectGetWidth(iconFrame) <= 0 || CGRectGetHeight(iconFrame) <= 0) {
+        [reflection setHidden:YES];
+        return;
+    }
+    double contentScale = 1;
+    SEL scaleSel = NSSelectorFromString(@"iconContentScale");
+    if ([iconView respondsToSelector:scaleSel]) {
+        double v = ((double (*)(id, SEL))objc_msgSend)(iconView, scaleSel);
+        if (isfinite(v) && v > 0) contentScale = v;
+    }
+    double scale = MIN(contentScale, 2);
+    CGSize size = CGSizeMake(CGRectGetWidth(iconFrame) * scale + expand * 2,
+                             CGRectGetHeight(iconFrame) * scale + expand);
     if ([reflection isKindOfClass:[UIImageView class]])
         [(UIImageView *)reflection setImage:image];
-    CGRect iconFrame = [imageView isKindOfClass:[UIView class]]
-        ? [(UIView *)imageView frame]
-        : ([iconView isKindOfClass:[UIView class]]
-               ? [(UIView *)iconView bounds] : CGRectZero);
-    // 高斯层 expand>0:比超清层大一圈,模糊光晕露在超清倒影外侧,
-    // 两层同 frame 时超清完全盖住高斯,双开也只看得见一层
-    CGRect frame = CGRectMake(iconFrame.origin.x - expand,
-                              CGRectGetMaxY(iconFrame) + spacingOffset,
-                              iconFrame.size.width + expand * 2,
-                              iconFrame.size.height + expand);
-    [reflection setFrame:frame];
-    [reflection setBounds:CGRectMake(0, 0, frame.size.width, frame.size.height)];
+    [reflection setBounds:CGRectMake(0, 0, size.width, size.height)];
+    [reflection setCenter:CGPointMake(CGRectGetWidth(iconFrame) / 2,
+        CGRectGetMaxY(iconFrame) + 2 + spacingOffset - expand + size.height / 2)];
+    // 圆角(原版):showsSquareCorners 时为 0;否则取图标图层 cornerRadius/
+    // continuousCornerRadius/iconImageCornerRadius,按倒影与图标图尺寸比缩放,
+    // 上限为倒影短边一半,无来源时用短边 x 0.2237
+    double radius = 0;
+    BOOL squareCorners = SBXMsgBool(imageView,
+        NSSelectorFromString(@"showsSquareCorners"));
+    if (!squareCorners) {
+        double sourceRadius = 0;
+        if ([imageView isKindOfClass:[UIView class]])
+            sourceRadius = [[(UIView *)imageView layer] cornerRadius];
+        if (sourceRadius <= 0 && [imageView respondsToSelector:
+                NSSelectorFromString(@"continuousCornerRadius")])
+            sourceRadius = ((double (*)(id, SEL))objc_msgSend)(imageView,
+                NSSelectorFromString(@"continuousCornerRadius"));
+        if (sourceRadius <= 0 && [iconView respondsToSelector:
+                NSSelectorFromString(@"iconImageCornerRadius")])
+            sourceRadius = ((double (*)(id, SEL))objc_msgSend)(iconView,
+                NSSelectorFromString(@"iconImageCornerRadius"));
+        CGRect imageFrame = [imageView isKindOfClass:[UIView class]]
+            ? [(UIView *)imageView frame] : iconFrame;
+        double imageSide = MAX(CGRectGetWidth(imageFrame),
+                               CGRectGetHeight(imageFrame));
+        double shortSide = MIN(size.width, size.height);
+        if (imageSide > 0 && shortSide > 0) {
+            radius = sourceRadius > 0
+                ? shortSide * sourceRadius / imageSide
+                : shortSide * 0.2237;
+            radius = MIN(radius, shortSide / 2);
+        }
+    }
     CALayer *layer = [reflection layer];
-    [layer setCornerRadius:frame.size.width * 0.2237];
+    [layer setCornerRadius:radius];
     [layer setCornerCurve:kCACornerCurveContinuous];
-    [layer setMasksToBounds:YES];
-    // 渐隐遮罩
-    CAGradientLayer *mask = [CAGradientLayer layer];
-    mask.frame = [reflection bounds];
-    // 视图经 scale(1,-1) 翻转,mask 渐变也随之翻转:本地坐标下弱->强,
-    // 视觉上才是贴近图标处最强、向下渐隐(原写法强弱端反了)
-    mask.colors = @[(id)[UIColor clearColor].CGColor,
-                    (id)[UIColor colorWithWhite:1 alpha:0.35].CGColor];
-    mask.startPoint = CGPointMake(0.5, 0);
-    mask.endPoint = CGPointMake(0.5, 1);
-    [layer setMask:mask];
+    [layer setMasksToBounds:radius > 0];
+    if ([layer mask]) [layer mask].frame = [reflection bounds];
     [reflection setHidden:NO];
     [reflection setAlpha:1];
 }
@@ -961,6 +1010,8 @@ static void SBXInstallTapGestureOnView(UIView *view, NSString *targetClassName,
     [gesture setNumberOfTapsRequired:taps];
     [gesture setNumberOfTouchesRequired:touches];
     [gesture setCancelsTouchesInView:NO];
+    [gesture setDelaysTouchesBegan:NO]; // 原版三项均为 NO,不吞通知列表触摸
+    [gesture setDelaysTouchesEnded:NO];
     [gesture setDelegate:target]; // 新增类 shouldBegin/shouldReceiveTouch 靠 delegate 生效
     // 记录 recognizer 全局,供新增类指针相等校验(batch5 §1/§5)
     if ([targetClassName isEqualToString:@"SBTwoFingerDoubleTapClearNotificationsTarget"])
@@ -1129,31 +1180,45 @@ static BOOL SBIsOwnGesture(UIGestureRecognizer *gesture, id globalGesture) {
 // selref 0x727b8/0x72778 名为推断)
 static BOOL SBIsPasscodeOrCoverSheetPresented(void) {
     // 只判密码界面:锁屏/通知中心本就是 cover sheet 呈现态,判它会让锁屏手势恒失效
-    return sbx_passcodeVisible_75778;
+    if (sbx_passcodeVisible_75778) return YES;
+    id vc = sbx_coverSheetVC2_743f8;
+    if (SBXMsgBool(vc, NSSelectorFromString(@"isPasscodeLockVisible")))
+        return YES;
+    if (SBXMsgBool(vc, NSSelectorFromString(@"isInlinePasscodeLockVisible")))
+        return YES;
+    return NO;
 }
 // 0x2f404/0x2f4e0:通知列表控制器/主列表查找(复用 hook 段写入的弱缓存 0x74400/0x74408;
 // 原查找链未逐指令还原,缓存未命中时按 selector 名回退查找,近似)
-static id SBXNotificationListController_2f404(void) {
-    if (sbx_notifListVC_74400) return sbx_notifListVC_74400;
-    id vc = sbx_coverSheetVC2_743f8;
-    for (NSString *name in @[@"notificationListViewController",
-                             @"structuredListViewController",
-                             @"notificationStructuredListViewController"]) {
-        SEL sel = NSSelectorFromString(name);
-        if ([vc respondsToSelector:sel]) {
-            id list = ((id (*)(id, SEL))objc_msgSend)(vc, sel);
-            if (list) return list;
-        }
+// 0x2f4e0:结构化通知列表 VC(弱缓存 0x74400);未缓存时在 cover sheet
+// 子 VC 层级里按类名递归查找并回填弱缓存(原版 0x2f598 递归)
+static id SBXFindChildVCOfClass(id vc, Class cls, int depth) {
+    if (!vc || !cls || depth > 8) return nil;
+    if ([vc isKindOfClass:cls]) return vc;
+    for (id child in SBXMsg(vc, @selector(childViewControllers)) ?: @[]) {
+        id hit = SBXFindChildVCOfClass(child, cls, depth + 1);
+        if (hit) return hit;
     }
+    id presented = SBXMsg(vc, @selector(presentedViewController));
+    if (presented && presented != vc)
+        return SBXFindChildVCOfClass(presented, cls, depth + 1);
     return nil;
 }
-static id SBXNotificationMasterList_2f4e0(void) {
+static id SBXNotificationStructuredList_2f4e0(void) {
+    if (sbx_notifListVC_74400) return sbx_notifListVC_74400;
+    Class cls = SBXCls(@"NCNotificationStructuredListViewController");
+    id found = SBXFindChildVCOfClass(sbx_coverSheetVC2_743f8, cls, 0);
+    if (found) SBXSetWeak(&sbx_notifListVC_74400, found);
+    return found;
+}
+// 0x2f404:清除目标是 masterList(弱缓存 0x74408),不是结构化列表 VC;
+// 旧重构把两者弄反,_clearAllNotifications 发给了不响应的对象,恒失效
+static id SBXNotificationMasterList_2f404(void) {
     if (sbx_masterList_74408) return sbx_masterList_74408;
-    id list = SBXNotificationListController_2f404();
-    SEL sel = NSSelectorFromString(@"masterList");
-    if ([list respondsToSelector:sel])
-        return ((id (*)(id, SEL))objc_msgSend)(list, sel);
-    return nil;
+    id structured = SBXNotificationStructuredList_2f4e0();
+    id master = SBXMsg(structured, NSSelectorFromString(@"masterList"));
+    if (master) SBXSetWeak(&sbx_masterList_74408, master);
+    return master;
 }
 // 0x9c68 区域判定(0x9eb0/0xa0b0 未逐指令还原,近似):触点须在手势视图内,
 // 且不在日期/快捷操作/密码类视图链上
@@ -1161,12 +1226,17 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     UIView *view = gesture.view;
     if (!view) return NO;
     if (!CGRectContainsPoint(view.bounds, [touch locationInView:view])) return NO;
+    // 原版排除链(0x9eb0/0x9c68):密码/紧急呼叫/媒体控制/快捷操作区域不触发,
+    // 日期与通知区域可触发
     for (UIView *v = touch.view; v && v != view; v = v.superview) {
         NSString *name = NSStringFromClass([v class]);
-        if ([name containsString:@"CSProminentSubtitleDateView"] ||
+        if ([name containsString:@"Passcode"] ||
+            [name containsString:@"EmergencyCall"] ||
+            [name containsString:@"CSMediaControls"] ||
+            [name containsString:@"MRUCoverSheet"] ||
+            [name containsString:@"MRUNowPlaying"] ||
             [name containsString:@"CSQuickActionsButton"] ||
-            [name containsString:@"CSQuickActionsView"] ||
-            [name containsString:@"Passcode"]) return NO;
+            [name containsString:@"CSQuickActionsView"]) return NO;
     }
     return YES;
 }
@@ -1181,7 +1251,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     if (SBIsPasscodeOrCoverSheetPresented()) return NO;      // 0x9b88
     if (!sbx_coverSheetVC2_743f8) return NO;
     if (![sbx_coverSheetVC2_743f8 view].window) return NO;
-    id list = SBXNotificationListController_2f404();
+    id list = SBXNotificationMasterList_2f404();
     if (!list) return NO;
     SEL countSel = NSSelectorFromString(@"notificationCount");
     if (![list respondsToSelector:countSel]) return YES;
@@ -1202,16 +1272,21 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     if (gesture.state != UIGestureRecognizerStateEnded) return;
     if (SBIsPasscodeOrCoverSheetPresented()) return;
     if (![NSThread isMainThread]) return;
-    id list = SBXNotificationListController_2f404();
-    if (!list) return;
+    // 原版(0xa294):清除发给 masterList;正在清除中则不重复发;
+    // master 不响应时回退结构化列表的组件请求(参数为 master)
+    id master = SBXNotificationMasterList_2f404();
+    if (!master) return;
+    if (SBXMsgBool(master, NSSelectorFromString(@"isPerformingClearAll")))
+        return;
     SEL clearSel = NSSelectorFromString(@"_clearAllNotifications:supplementaryViewControllers:");
-    if ([list respondsToSelector:clearSel])
-        ((void (*)(id, SEL, BOOL, id))objc_msgSend)(list, clearSel, YES, nil);
-    else {
-        id master = SBXNotificationMasterList_2f4e0();
-        SEL masterClearSel = NSSelectorFromString(@"clearAllNotifications");
-        if ([master respondsToSelector:masterClearSel])
-            ((void (*)(id, SEL))objc_msgSend)(master, masterClearSel); // 无冒号 selector 不带参
+    if ([master respondsToSelector:clearSel]) {
+        ((void (*)(id, SEL, BOOL, id))objc_msgSend)(master, clearSel, YES, nil);
+    } else {
+        id structured = SBXNotificationStructuredList_2f4e0();
+        SEL requestSel = NSSelectorFromString(
+            @"notificationListComponentRequestsClearingAllNotificationRequests:");
+        if ([structured respondsToSelector:requestSel])
+            ((void (*)(id, SEL, id))objc_msgSend)(structured, requestSel, master);
     }
 }
 // 已展开安装 helper 用的 action 名(别名转发,勿删)
@@ -1319,6 +1394,16 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 - (void)setEnableForYouTab:(BOOL)arg1 { // IMP 0x1966c orig 0x745b0
     arg1 = arg1 && (!sb_hideForYouTab);
     %orig(arg1);
+}
+// 设置对象在相册启动时就已创建并写入 ivar,只拦 setter 时开关后开相册
+// 仍显示;getter 动态判定,偏好变更后下次构建标签栏即生效
+- (BOOL)enableSearchTab {
+    if (sb_hideSearchTab) return NO;
+    return %orig;
+}
+- (BOOL)enableForYouTab {
+    if (sb_hideForYouTab) return NO;
+    return %orig;
 }
 %end
 %end

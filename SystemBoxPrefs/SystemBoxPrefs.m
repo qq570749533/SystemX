@@ -121,6 +121,16 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
     [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
                               withIntermediateDirectories:YES attributes:nil error:nil];
     if (![prefs writeToFile:path atomically:YES]) return NO;
+    // 同步写 CFPreferences 域:相册等沙盒进程读不到 jbroot 偏好文件,
+    // 只能经 cfprefsd 读域;只写文件会让 cfprefsd 缓存停在旧值,
+    // 表现为相册功能全失效(SpringBoard 直读文件不受影响)
+    {
+        CFStringRef domain = CFSTR("com.wkk.systembox");
+        CFPreferencesSetMultiple((__bridge CFDictionaryRef)prefs, NULL,
+                                 domain, kCFPreferencesCurrentUser,
+                                 kCFPreferencesAnyHost);
+        CFPreferencesAppSynchronize(domain);
+    }
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          (__bridge CFStringRef)kSBPrefsChanged, NULL, NULL, YES);
     return YES;
