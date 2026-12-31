@@ -12,10 +12,10 @@
 			<key>footerText</key>
 			<string>打开后的文件夹使用 4×4 布局；下方可调整桌面文件夹内九宫格预览大小，默认 0.85，支持 0.60～1.00。首次开启或关闭请注销生效。</string>
 		</dict>
-			<dict>
-				<key>cell</key>
-				<string>PSSwitchCell</string>
-				<key>default</key>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
 			<string>0</string>
 			<key>defaults</key>
 			<string>com.wkk.systembox</string>
@@ -23,8 +23,8 @@
 			<string>enableFolder4x4</string>
 			<key>label</key>
 			<string>文件夹 4×4</string>
-				<key>systemImage</key>
-				<string>square.grid.4x3.fill</string>
+			<key>systemImage</key>
+			<string>square.grid.4x3.fill</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -61,9 +61,9 @@
 			<string>saveIconLayout</string>
 			<key>label</key>
 			<string>保存图标布局</string>
-				<key>systemImage</key>
-				<string>square.grid.3x3.fill</string>
-			</dict>
+			<key>systemImage</key>
+			<string>square.grid.3x3.fill</string>
+		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
@@ -138,7 +138,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>从文件夹内打开 APP 后自动收起当前文件夹。</string>
+			<string>开启此功能后，点击文件夹内即可关闭文件夹。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -148,51 +148,11 @@
 			<key>defaults</key>
 			<string>com.wkk.systembox</string>
 			<key>key</key>
-			<string>closeFolderAfterAppLaunch</string>
+			<string>gracefulCloseFolder</string>
 			<key>label</key>
-			<string>自动关闭文件夹</string>
-				<key>systemImage</key>
-				<string>folder.fill.badge.minus</string>
-			</dict>
-			<dict>
-				<key>cell</key>
-				<string>PSGroupCell</string>
-				<key>footerText</key>
-				<string>开启此功能后，点击文件夹内即可关闭文件夹。</string>
-			</dict>
-			<dict>
-				<key>cell</key>
-				<string>PSSwitchCell</string>
-				<key>default</key>
-				<string>0</string>
-				<key>defaults</key>
-				<string>com.wkk.systembox</string>
-				<key>key</key>
-				<string>gracefulCloseFolder</string>
-				<key>label</key>
-				<string>优雅关闭文件夹</string>
-				<key>systemImage</key>
-				<string>hand.tap.fill</string>
-			</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>隐藏文件夹展开后的标题。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>hideOpenFolderTitle</string>
-			<key>label</key>
-			<string>隐藏文件夹展开标题</string>
+			<string>优雅关闭文件夹</string>
 			<key>systemImage</key>
-			<string>textformat</string>
+			<string>hand.tap.fill</string>
 		</dict>
 	</array>
 </dict>

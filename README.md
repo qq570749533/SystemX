@@ -16,7 +16,7 @@
 - 仍为近似/结构级重构并在代码注释标注置信度：个别 selref/classref 名、
   applyReason:/uniforms 组装等。未 Theos/真机编译验证，建议先在 CI 编译一次。
 - 防篡改校验：主 dylib 与设置页都校验 dpkg status 中 Package/Author/Maintainer/Status，改名/改作者会失效，源码中保留并标注。
-- 原版 bug：禁用 App 资源库时桌面下拉搜索失效——源码已修（trailing 页保留+Allowed/Supported 返回 YES，overscroll 仍挡左滑）；其它专注模式下录屏不切勿扰——按原版保留（只判任意专注 isActive），修复需按 mode identifier 判断，见 batch1 第35条，未改。
+- 原版 bug：其它专注模式下录屏不切勿扰——按原版保留（只判任意专注 isActive），修复需按 mode identifier 判断，见 batch1 第35条，未改。
 
 ## 编译
 Theos aggregate 工程，默认 RootHide arm64e：

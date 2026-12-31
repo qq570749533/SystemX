@@ -10,26 +10,6 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>隐藏主屏幕最右侧 APP 资源库的入口，有回弹动画。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>disableAppLibrary</string>
-			<key>label</key>
-			<string>禁用 App 资源库</string>
-			<key>systemImage</key>
-			<string>square.grid.3x3.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
 			<string>隐藏负一屏底部或组件区域里的编辑按钮。</string>
 		</dict>
 		<dict>
@@ -70,66 +50,6 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>禁止在桌面长按进入图标编辑模式。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>disableHomeScreenLongPress</string>
-			<key>label</key>
-			<string>禁用桌面长按</string>
-			<key>systemImage</key>
-			<string>hand.raised.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>禁止在锁屏长按进入墙纸切换和编辑界面。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>disableLockScreenLongPress</string>
-			<key>label</key>
-			<string>禁用锁屏长按</string>
-			<key>systemImage</key>
-			<string>lock.rotation</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>关闭锁屏相机入口能力。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>disableLockScreenCamera</string>
-			<key>label</key>
-			<string>禁用锁屏左滑相机</string>
-			<key>systemImage</key>
-			<string>camera.viewfinder</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
 			<string>禁止锁屏右滑进入负一屏。</string>
 		</dict>
 		<dict>
@@ -145,66 +65,6 @@
 			<string>禁用锁屏右滑负一屏</string>
 			<key>systemImage</key>
 			<string>sidebar.left</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>运行快捷指令时不再在灵动岛显示运行状态，不影响快捷指令本身执行。适用于带灵动岛的 iOS 16 与 iOS 17 设备。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>disableShortcutIsland</string>
-			<key>label</key>
-			<string>禁用快捷指令上岛</string>
-			<key>systemImage</key>
-			<string>square.stack.3d.up.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>禁止在连接VPN时，状态栏右上角的飞入动画。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>hideVPNFlyInAnimation</string>
-			<key>label</key>
-			<string>禁用VPN飞入动画</string>
-			<key>systemImage</key>
-			<string>shield.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>隐藏状态栏左上角返回到上一个 App 的入口，不影响 App 内部导航返回。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>hideStatusBarBreadcrumb</string>
-			<key>label</key>
-			<string>禁用左上角返回</string>
-			<key>systemImage</key>
-			<string>arrow.uturn.left.circle.fill</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -226,6 +86,6 @@
 			<key>systemImage</key>
 			<string>lightbulb.slash.fill</string>
 		</dict>
-		</array>
+	</array>
 </dict>
 </plist>

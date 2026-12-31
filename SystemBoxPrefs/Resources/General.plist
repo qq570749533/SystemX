@@ -6,31 +6,9 @@
 	<string>常规功能</string>
 	<key>items</key>
 	<array>
-			<dict>
-				<key>cell</key>
-				<string>PSGroupCell</string>
-				<key>id</key>
-				<string>force5GAStatusBarGroup</string>
-				<key>footerText</key>
-				<string>仅将状态栏蜂窝网络类型文字显示为 5GA，不会改变实际网络制式。iOS 16.5 同样适用。</string>
-			</dict>
-			<dict>
-				<key>cell</key>
-				<string>PSSwitchCell</string>
-				<key>default</key>
-				<string>0</string>
-				<key>defaults</key>
-				<string>com.wkk.systembox</string>
-				<key>key</key>
-				<string>force5GAStatusBar</string>
-				<key>label</key>
-				<string>启用5GA</string>
-				<key>systemImage</key>
-				<string>antenna.radiowaves.left.and.right</string>
-			</dict>
-			<dict>
-				<key>cell</key>
-				<string>PSGroupCell</string>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
 			<key>footerText</key>
 			<string>输入 1~100，立即伪装电量，输入 0 时请注销恢复真实电量。</string>
 		</dict>
@@ -52,12 +30,12 @@
 			<key>systemImage</key>
 			<string>battery.75</string>
 		</dict>
-			<dict>
-				<key>cell</key>
-				<string>PSGroupCell</string>
-				<key>footerText</key>
-				<string>开始录屏时自动开启勿扰模式，结束后按录屏前状态恢复。</string>
-			</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>开始录屏时自动开启勿扰模式，结束后按录屏前状态恢复。</string>
+		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
@@ -96,48 +74,8 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>退出 App 时尝试使用系统灵动岛缩回动画。</string>
+			<string>开启此功能后，注销和重启SpringBoard直接进入桌面。</string>
 		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>forceZoomToSystemAperture</string>
-			<key>label</key>
-			<string>退出 APP 返回灵动岛</string>
-			<key>systemImage</key>
-			<string>capsule.portrait.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>控制中心关闭 WiFi 和蓝牙时是真关闭。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>disconnectWiFiBT</string>
-			<key>label</key>
-			<string>彻底关闭 Wi-Fi / 蓝牙</string>
-			<key>systemImage</key>
-			<string>wifi.slash</string>
-		</dict>
-			<dict>
-				<key>cell</key>
-				<string>PSGroupCell</string>
-				<key>footerText</key>
-				<string>开启此功能后，注销和重启SpringBoard直接进入桌面。</string>
-			</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
@@ -156,7 +94,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>在多巴胺里边点击重启Springboard，会解锁一个好看的图标飞入动画。</string>
+			<string>加快主屏幕图标长按菜单触发。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -166,29 +104,9 @@
 			<key>defaults</key>
 			<string>com.wkk.systembox</string>
 			<key>key</key>
-			<string>springBoardRestartAnimation</string>
+			<string>touch3DAcceleration</string>
 			<key>label</key>
-			<string>重启 SpringBoard 动画</string>
-			<key>systemImage</key>
-			<string>sparkles</string>
-		</dict>
-			<dict>
-				<key>cell</key>
-				<string>PSGroupCell</string>
-				<key>footerText</key>
-				<string>加快主屏幕图标长按菜单触发。</string>
-			</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-				<key>key</key>
-				<string>touch3DAcceleration</string>
-				<key>label</key>
-				<string>3D Touch 加速</string>
+			<string>3D Touch 加速</string>
 			<key>systemImage</key>
 			<string>bolt.circle.fill</string>
 		</dict>
@@ -251,5 +169,5 @@
 			<string>ruler</string>
 		</dict>
 	</array>
-	</dict>
+</dict>
 </plist>

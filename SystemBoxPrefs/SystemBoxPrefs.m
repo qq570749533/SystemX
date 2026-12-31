@@ -320,17 +320,6 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
         if ([key hasPrefix:@"dockReflection"]) v = fmin(fmax(v, -100), 100);
         v = round(v * 100) / 100;
         newValue = [NSString stringWithFormat:@"%.2f", v];
-    } else if ([key isEqualToString:@"iPadFloatingDockIconCount"] ||
-               [key isEqualToString:@"iPadFloatingDockRecentCount"]) {
-        NSInteger fallback = [key isEqualToString:@"iPadFloatingDockIconCount"] ? 4 : 3;
-        NSString *text = [value isKindOfClass:[NSString class]]
-            ? [value stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] : nil;
-        NSInteger v = fallback;
-        if (text.length) {
-            NSScanner *scanner = [NSScanner scannerWithString:text];
-            NSInteger parsed; if ([scanner scanInteger:&parsed] && [scanner isAtEnd]) v = parsed;
-        } else if ([value isKindOfClass:[NSNumber class]]) v = [value integerValue];
-        newValue = [NSString stringWithFormat:@"%ld", (long)MIN(MAX(v, 1), 10)];
     }
     NSMutableDictionary *prefs = SBLoadMutablePrefs();
     NSMutableDictionary *changed = [NSMutableDictionary dictionary]; // key -> value, for UI sync
@@ -391,7 +380,6 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
 @interface SystemBoxGeneralListController : SystemBoxRootListController @end
 @implementation SystemBoxGeneralListController
 - (NSString *)sb_specifierPlistName { return @"General"; } // 0x8f90
-// 5GA 在 iOS 16.5 同样显示(状态栏 hook 不依赖 iOS17)
 @end
 
 @interface SystemBoxDesktopListController : SystemBoxRootListController @end
