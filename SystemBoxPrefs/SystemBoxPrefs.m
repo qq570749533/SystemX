@@ -1353,7 +1353,8 @@ static NSArray<NSString *> *SBGradientDefaultColors(void) {
 // which routes to Clock controller setPreferenceValue:specifier: on every move.
 - (void)sliderChanged:(UISlider *)sender {
     NSInteger decimals = [[self.specifier propertyForKey:@"valueDecimals"] integerValue];
-    float scale = powf(10.0f, (float)decimals); // exp10f not in iOS libSystem (dlopen flat namespace fail)
+    float scale = 1.0f; // exp10f/__exp10f not in iOS libSystem (dlopen flat namespace fail); decimals is small
+    for (NSInteger i = 0; i < decimals; i++) scale *= 10.0f;
     float rounded = roundf(sender.value * scale) / scale;
     [self.specifier performSetterWithValue:@(rounded)];
     [self updateValueLabel];
