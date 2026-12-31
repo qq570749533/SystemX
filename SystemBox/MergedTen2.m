@@ -815,9 +815,11 @@ static id MT2LensEngine(void) {
 static void MT2ApplyLensState(void) {
     if (!MT2LensEnabled()) return;
     id engine = MT2LensEngine();
-    id queueObject = MT2Call(engine, NSSelectorFromString(@"_captureSessionQueue"));
-    if (!queueObject) return;
-    dispatch_queue_t queue = (__bridge dispatch_queue_t)queueObject;
+    SEL queueSel = NSSelectorFromString(@"_captureSessionQueue");
+    if (!engine || ![engine respondsToSelector:queueSel]) return;
+    dispatch_queue_t queue = ((dispatch_queue_t (*)(id, SEL))objc_msgSend)
+        (engine, queueSel);
+    if (!queue) return;
     dispatch_async(queue, ^{
         @try {
             id device = MT2Call(engine, NSSelectorFromString(@"currentCameraDevice"));

@@ -431,7 +431,7 @@ static id MTDynamicCaret(id self, SEL _cmd) {
     if (MTOn(@"silkCursorEnabled") && mtCaretIvar) {
         id caret = object_getIvar(self, mtCaretIvar);
         if ([caret isKindOfClass:[UIView class]])
-            return mtDynamicCaretIsBool ? (id)(uintptr_t)YES : caret;
+            return caret; // BOOL 型声明时非 nil 指针低字节非零,同原包
     }
     return ((id (*)(id, SEL))mtOrigDynamicCaret)(self, _cmd);
 }
