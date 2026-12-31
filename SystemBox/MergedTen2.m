@@ -1342,8 +1342,16 @@ static BOOL mt2LensInstalled;
 static void MT2InstallLens(void) {
     if (mt2LensInstalled) return;
     dlopen("/System/Library/PrivateFrameworks/CameraUI.framework/CameraUI", RTLD_LAZY);
+    dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", RTLD_LAZY);
     Class viewfinder = objc_getClass("CAMViewfinderViewController");
     if (!viewfinder) return;
+    // 核心类齐全才置位,缺失时靠重试/回前台补装,不静默放弃
+    if (!objc_getClass("AVCaptureFigVideoDevice") ||
+        !objc_getClass("AVCaptureMovieFileOutput") ||
+        !objc_getClass("CAMFocusLockBadge") ||
+        !objc_getClass("CAMAutoMacroButton") ||
+        !objc_getClass("CAMZoomControl") ||
+        !objc_getClass("CAMFullscreenViewfinder")) return;
     mt2LensInstalled = YES;
     Class device = objc_getClass("AVCaptureFigVideoDevice");
     if (device) {
@@ -1433,6 +1441,9 @@ static void MT2InstallLens(void) {
     if (fullscreen)
         MT2Install(fullscreen, NSSelectorFromString(@"setZoomControlVisible:animated:"),
                    (IMP)MT2FullscreenZoomVisible, &mt2OrigFullscreenZoomVisible);
+    static BOOL mt2LensObserversInstalled;
+    if (mt2LensObserversInstalled) return;
+    mt2LensObserversInstalled = YES;
     [[NSNotificationCenter defaultCenter]
         addObserverForName:UIApplicationWillEnterForegroundNotification object:nil
                      queue:[NSOperationQueue mainQueue]
@@ -1823,7 +1834,13 @@ __attribute__((constructor)) static void MT2Init(void) {
             NULL, MT2PrefsChanged, CFSTR("com.wkk.systembox.prefschanged"), NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
         MT2InstallAll();
-        for (NSNumber *delay in @[@0.5, @2.0]) {
+        if ([bundleID isEqualToString:@"com.apple.camera"]) {
+            [[NSNotificationCenter defaultCenter]
+                addObserverForName:UIApplicationDidBecomeActiveNotification object:nil
+                             queue:[NSOperationQueue mainQueue]
+                        usingBlock:^(__unused NSNotification *note) { MT2InstallAll(); }];
+        }
+        for (NSNumber *delay in @[@0.5, @2.0, @5.0, @10.0]) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                 (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
                 dispatch_get_main_queue(), ^{ MT2InstallAll(); });

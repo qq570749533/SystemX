@@ -11,6 +11,8 @@
 #import <objc/message.h>
 #import <dlfcn.h>
 #import <string.h>
+#import <mach-o/dyld.h>
+#import <stdint.h>
 
 #pragma mark - 门控(文件直读为准,notify gate 兜底)
 static NSArray<NSString *> *MTKeys(void) {
@@ -77,7 +79,7 @@ static BOOL MTInstall(Class cls, SEL sel, IMP imp, IMP *origOut) {
     Method m = class_getInstanceMethod(cls, sel);
     if (!m) return NO;
     IMP orig = method_getImplementation(m);
-    if (orig == imp) { if (origOut) *origOut = orig; return YES; }
+    if (orig == imp) { if (origOut && !*origOut) *origOut = orig; return YES; }
     if (origOut && !*origOut) *origOut = orig;
     if (class_addMethod(cls, sel, imp, method_getTypeEncoding(m))) return YES;
     method_setImplementation(m, imp);
@@ -374,19 +376,19 @@ static void MTMakeEditable(id proxies) {
 static void MTShare1(id self, SEL _cmd, id people, id share, id action,
                      id byUUID, id slot, BOOL animated) {
     ((void (*)(id, SEL, id, id, id, id, id, BOOL))mtOrigShare1)
-        (self, _cmd, MTOn(@"noCShareEnabled") ? @[] : people,
+        (self, _cmd, MTOn(@"noCShareEnabled") ? [NSMutableArray array] : people,
          share, action, byUUID, slot, animated);
 }
 static void MTShare2(id self, SEL _cmd, id people, id share, id action,
                      id byUUID, id slot, BOOL animated, BOOL reload) {
     ((void (*)(id, SEL, id, id, id, id, id, BOOL, BOOL))mtOrigShare2)
-        (self, _cmd, MTOn(@"noCShareEnabled") ? @[] : people,
+        (self, _cmd, MTOn(@"noCShareEnabled") ? [NSMutableArray array] : people,
          share, action, byUUID, slot, animated, reload);
 }
 static void MTShare3(id self, SEL _cmd, id people, id share, id action,
                      id byUUID, id slot, BOOL animated, BOOL reload) {
     ((void (*)(id, SEL, id, id, id, id, id, BOOL, BOOL))mtOrigShare3)
-        (self, _cmd, MTOn(@"noCShareEnabled") ? @[] : people,
+        (self, _cmd, MTOn(@"noCShareEnabled") ? [NSMutableArray array] : people,
          share, action, byUUID, slot, animated, reload);
 }
 static void MTSetFavorites(id self, SEL _cmd, id proxies) {
@@ -399,27 +401,32 @@ static void MTSetSuggestions(id self, SEL _cmd, id proxies) {
     if (MTOn(@"noCShareEnabled"))
         MTMakeEditable(MTCall(self, NSSelectorFromString(@"suggestionProxies")));
 }
-static BOOL mtShareInstalled;
+static BOOL mtShareInstalled, mtShareEditInstalled;
 static void MTInstallShare(void) {
-    if (mtShareInstalled) return;
-    Class cls = objc_getClass("UIActivityContentViewController");
-    if (!cls) return;
-    mtShareInstalled = YES;
-    MTInstall(cls, NSSelectorFromString(
-        @"updateContentWithPeopleProxies:shareProxies:actionProxies:activitiesByUUID:nearbyCountSlotID:animated:"),
-        (IMP)MTShare1, &mtOrigShare1);
-    MTInstall(cls, NSSelectorFromString(
-        @"updateContentWithPeopleProxies:shareProxies:actionProxies:activitiesByUUID:nearbyCountSlotID:animated:reloadData:"),
-        (IMP)MTShare2, &mtOrigShare2);
-    MTInstall(cls, NSSelectorFromString(
-        @"_updateContentWithPeopleProxies:shareProxies:actionProxies:activitiesByUUID:nearbyCountSlotID:animated:reloadData:"),
-        (IMP)MTShare3, &mtOrigShare3);
-    Class editCls = objc_getClass("_UIActivityUserDefaultsViewController");
-    if (editCls) {
-        MTInstall(editCls, NSSelectorFromString(@"setFavoritesProxies:"),
-                  (IMP)MTSetFavorites, &mtOrigSetFavorites);
-        MTInstall(editCls, NSSelectorFromString(@"setSuggestionProxies:"),
-                  (IMP)MTSetSuggestions, &mtOrigSetSuggestions);
+    if (!mtShareInstalled) {
+        Class cls = objc_getClass("UIActivityContentViewController");
+        if (cls) {
+            BOOL any = MTInstall(cls, NSSelectorFromString(
+                @"updateContentWithPeopleProxies:shareProxies:actionProxies:activitiesByUUID:nearbyCountSlotID:animated:"),
+                (IMP)MTShare1, &mtOrigShare1);
+            any |= MTInstall(cls, NSSelectorFromString(
+                @"updateContentWithPeopleProxies:shareProxies:actionProxies:activitiesByUUID:nearbyCountSlotID:animated:reloadData:"),
+                (IMP)MTShare2, &mtOrigShare2);
+            any |= MTInstall(cls, NSSelectorFromString(
+                @"_updateContentWithPeopleProxies:shareProxies:actionProxies:activitiesByUUID:nearbyCountSlotID:animated:reloadData:"),
+                (IMP)MTShare3, &mtOrigShare3);
+            if (any) mtShareInstalled = YES;
+        }
+    }
+    if (!mtShareEditInstalled) {
+        Class editCls = objc_getClass("_UIActivityUserDefaultsViewController");
+        if (editCls) {
+            BOOL any = MTInstall(editCls, NSSelectorFromString(@"setFavoritesProxies:"),
+                                 (IMP)MTSetFavorites, &mtOrigSetFavorites);
+            any |= MTInstall(editCls, NSSelectorFromString(@"setSuggestionProxies:"),
+                             (IMP)MTSetSuggestions, &mtOrigSetSuggestions);
+            if (any) mtShareEditInstalled = YES;
+        }
     }
 }
 
@@ -427,13 +434,15 @@ static void MTInstallShare(void) {
 static Ivar mtCaretIvar;
 static IMP mtOrigDynamicCaret;
 static BOOL mtDynamicCaretIsBool;
-static id MTDynamicCaret(id self, SEL _cmd) {
+static uintptr_t MTDynamicCaret(id self, SEL _cmd) {
     if (MTOn(@"silkCursorEnabled") && mtCaretIvar) {
         id caret = object_getIvar(self, mtCaretIvar);
         if ([caret isKindOfClass:[UIView class]])
-            return caret; // BOOL 型声明时非 nil 指针低字节非零,同原包
+            // BOOL 型必须回真 YES(对齐指针 bit0 恒 0,会被读成 NO);id 型回 caret
+            return mtDynamicCaretIsBool ? (uintptr_t)YES
+                                         : (uintptr_t)(__bridge void *)caret;
     }
-    return ((id (*)(id, SEL))mtOrigDynamicCaret)(self, _cmd);
+    return ((uintptr_t (*)(id, SEL))mtOrigDynamicCaret)(self, _cmd);
 }
 static BOOL mtSilkInstalled;
 static void MTInstallSilk(void) {
@@ -748,6 +757,9 @@ static void MTInstallRecordSB(void) {
 
 #pragma mark - 分流安装
 static void MTInstallAll(void) {
+    // 分享去投送/光标丝滑原版 UIKit 全进程注入,不分进程(相册/文件/设置等也要)
+    MTInstallShare();
+    MTInstallSilk();
     NSString *bundleID = [NSBundle mainBundle].bundleIdentifier;
     if ([bundleID isEqualToString:@"com.apple.springboard"]) {
         MTInstallRecordSB();
@@ -777,8 +789,14 @@ static void MTInstallAll(void) {
     NSString *bundlePath = [NSBundle mainBundle].bundlePath;
     if (!bundleID.length || (![bundlePath hasSuffix:@".app"] &&
         ![bundlePath hasSuffix:@".appex"])) return;
-    MTInstallShare();
-    MTInstallSilk();
+}
+static void MTImageAdded(const struct mach_header *header, intptr_t slide) {
+    (void)header; (void)slide;
+    if (mtShareInstalled && mtShareEditInstalled && mtSilkInstalled) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        MTInstallShare();
+        MTInstallSilk();
+    });
 }
 __attribute__((constructor)) static void MTInit(void) {
     @autoreleasepool {
@@ -787,6 +805,7 @@ __attribute__((constructor)) static void MTInit(void) {
             NULL, MTPrefsChanged, CFSTR("com.wkk.systembox.prefschanged"), NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
         MTInstallAll();
+        _dyld_register_func_for_add_image(MTImageAdded);
         // 私有类晚加载补装(分享菜单/设置页类)
         for (NSNumber *delay in @[@0.5, @2.0]) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
