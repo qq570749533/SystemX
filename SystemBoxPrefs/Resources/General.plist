@@ -286,6 +286,106 @@
 			<key>systemImage</key>
 			<string>antenna.radiowaves.left.and.right</string>
 		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>键盘收起后预置第三方输入法，下次唤起直接使用；密码框不干预，地球键切换照旧。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<string>0</string>
+			<key>defaults</key>
+			<string>com.wkk.systembox</string>
+			<key>key</key>
+			<string>kbDefaultEnabled</string>
+			<key>label</key>
+			<string>第三方输入法优先</string>
+			<key>systemImage</key>
+			<string>keyboard.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>深色模式下系统键盘背景显示为纯黑。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<string>0</string>
+			<key>defaults</key>
+			<string>com.wkk.systembox</string>
+			<key>key</key>
+			<string>oledKeyboardEnabled</string>
+			<key>label</key>
+			<string>OLED 纯黑键盘</string>
+			<key>systemImage</key>
+			<string>keyboard</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>控制中心音量长按增加铃声滑条、百分比与静音切换；开关后需注销生效。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<string>0</string>
+			<key>defaults</key>
+			<string>com.wkk.systembox</string>
+			<key>key</key>
+			<string>ringVolumeEnabled</string>
+			<key>label</key>
+			<string>铃声音量</string>
+			<key>systemImage</key>
+			<string>bell.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>Safari 下载面板点清除删全部下载文件，左滑删除删对应文件；下载文件夹保留。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<string>0</string>
+			<key>defaults</key>
+			<string>com.wkk.systembox</string>
+			<key>key</key>
+			<string>safariDownloadClearEnabled</string>
+			<key>label</key>
+			<string>Safari 下载清除</string>
+			<key>systemImage</key>
+			<string>arrow.down.circle.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>每天循环：07:00 起自动锁定永不，23:00 起 5 分钟（默认）。手动锁屏不受影响。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<string>0</string>
+			<key>defaults</key>
+			<string>com.wkk.systembox</string>
+			<key>key</key>
+			<string>autoLockEnabled</string>
+			<key>label</key>
+			<string>定时自动锁定</string>
+			<key>systemImage</key>
+			<string>timer</string>
+		</dict>
 	</array>
 </dict>
 </plist>
