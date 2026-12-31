@@ -232,7 +232,6 @@ static BOOL sb_folderExpandedTitleEnabled; // folderExpandedTitleEnabled default
 static NSInteger sb_folderExpandedTitleMode; // 0=隐藏展开标题 1=自定展开标题
 static BOOL sb_disableAppLibrary; // disableAppLibrary default=NO
 static BOOL sb_hideFolderTitleBackground; // hideFolderTitleBackground default=NO
-static BOOL sb_disablePullDownSearch; // disablePullDownSearch default=NO
 
 // ---------- 偏好读取(对应 0x36148/0x36564/0x365bc/0x36870/0x368e8/0x17aec) ----------
 static NSDictionary *SBLoadPrefsDict(void) {
@@ -378,7 +377,7 @@ static NSArray<NSString *> *SBXGateKeys(void) {
             @"twoFingerDoubleTapClearNotifications", @"unlockZoomScale",
             @"disableAppLibrary", @"folderExpandedTitleEnabled",
             @"folderMultiItemDrag", @"widgetMultiItemDrag",
-            @"disablePullDownSearch", @"hideFolderTitleBackground"];
+            @"hideFolderTitleBackground"];
     });
     return keys;
 }
@@ -470,7 +469,7 @@ static NSSet<NSString *> *SBXPrefWhitelist(void) {
             @"twoFingerDoubleTapClearNotifications", @"unlockZoomScale",
             @"disableAppLibrary", @"folderExpandedTitleEnabled",
             @"folderExpandedTitleMode", @"folderMultiItemDrag",
-            @"widgetMultiItemDrag", @"disablePullDownSearch",
+            @"widgetMultiItemDrag",
             @"hideFolderTitleBackground"]];
     });
     return keys;
@@ -561,7 +560,6 @@ static void SBLoadPrefs(void) {
     sb_folderExpandedTitleMode = SBInt(d, @"folderExpandedTitleMode", 0, 0, 1);
     sb_disableAppLibrary = SBBool(d, @"disableAppLibrary");
     sb_hideFolderTitleBackground = SBBool(d, @"hideFolderTitleBackground");
-    sb_disablePullDownSearch = SBBool(d, @"disablePullDownSearch");
     // 沙盒门控通道:SpringBoard 发布掩码,其它进程读掩码覆盖文件/域结果
     if ([[NSBundle mainBundle].bundleIdentifier
             isEqualToString:@"com.apple.springboard"]) {
@@ -4389,12 +4387,8 @@ static UIView *SBXSearchAccessoryForPill(UIView *pill) {
         if ([v isKindOfClass:cls]) return v;
     return nil;
 }
-static BOOL SBXSearchPillOnDesktop(UIView *pill) {
-    return SBXSearchAccessoryForPill(pill) != nil;
-}
 static BOOL SBXSearchPillSuppressed(void) {
-    // 彻底隐藏下拉搜索时桌面搜索图标/椭圆一并藏,不留入口
-    return sb_hideDesktopSearchPill || sb_disablePullDownSearch;
+    return sb_hideDesktopSearchPill;
 }
 static void SBXApplyAccessoryVisibility(UIView *accessory) {
     if (![accessory isKindOfClass:[UIView class]] ||
@@ -4444,8 +4438,19 @@ static void SBXApplySearchPillVisibility(UIView *pill) {
         sb_searchPillViews = [NSHashTable weakObjectsHashTable];
     [sb_searchPillViews addObject:pill];
     UIView *accessory = SBXSearchAccessoryForPill(pill);
-    if (accessory) { SBXApplyAccessoryVisibility(accessory); return; }
-    // 不在桌面容器内(下拉搜索接管/参考视图):一律放行,按系统记录恢复
+    if (accessory) SBXApplyAccessoryVisibility(accessory);
+    // pill 本体全程隐藏:下拉搜索时 pill 被移出桌面容器接管呈现,
+    // 只藏桌面容器必然在下拉时复活。只藏 pill 本体,不碰容器
+    // backgroundView/搜索呈现背景,下拉搜索界面保持不透明可用。
+    if (SBXSearchPillSuppressed()) {
+        sbx_pillApplying = YES;
+        [pill setHidden:YES];
+        [pill setAlpha:0];
+        [pill setUserInteractionEnabled:NO];
+        [[pill layer] setHidden:YES];
+        sbx_pillApplying = NO;
+        return;
+    }
     NSDictionary *system = objc_getAssociatedObject(pill,
                                                     &sbxKeyPillSystemState);
     if ([system isKindOfClass:[NSDictionary class]]) {
@@ -4550,14 +4555,14 @@ static void SBXInstallSearchAccessoryHooks(void) {
 %hook SBHSearchPillView
 - (void)layoutSubviews { %orig; SBXApplySearchPillVisibility(self); }
 - (void)didMoveToWindow { %orig; SBXApplySearchPillVisibility(self); }
-- (void)setHidden:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"hidden", @(arg1)); %orig((SBXSearchPillSuppressed() && SBXSearchPillOnDesktop(self)) ? YES : arg1); }
-- (void)setAlpha:(CGFloat)arg1 { SBXSearchPillRecordSystemState(self, @"alpha", @(arg1)); %orig((SBXSearchPillSuppressed() && SBXSearchPillOnDesktop(self)) ? 0 : arg1); }
-- (void)setUserInteractionEnabled:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"interaction", @(arg1)); %orig((SBXSearchPillSuppressed() && SBXSearchPillOnDesktop(self)) ? NO : arg1); }
+- (void)setHidden:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"hidden", @(arg1)); %orig(SBXSearchPillSuppressed() ? YES : arg1); }
+- (void)setAlpha:(CGFloat)arg1 { SBXSearchPillRecordSystemState(self, @"alpha", @(arg1)); %orig(SBXSearchPillSuppressed() ? 0 : arg1); }
+- (void)setUserInteractionEnabled:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"interaction", @(arg1)); %orig(SBXSearchPillSuppressed() ? NO : arg1); }
 - (UIView *)hitTest:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
-    return (SBXSearchPillSuppressed() && SBXSearchPillOnDesktop(self)) ? nil : %orig(arg1, arg2);
+    return SBXSearchPillSuppressed() ? nil : %orig(arg1, arg2);
 }
 - (BOOL)pointInside:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
-    return (SBXSearchPillSuppressed() && SBXSearchPillOnDesktop(self)) ? NO : %orig(arg1, arg2);
+    return SBXSearchPillSuppressed() ? NO : %orig(arg1, arg2);
 }
 %end
 %end
@@ -4970,31 +4975,6 @@ static void SBXApplyFolderTitleBackground(id tf) {
 %hook SBRootFolderControllerConfiguration
 - (NSUInteger)ignoresOverscrollOnLastPageOrientations {
     return sb_disableAppLibrary ? 0 : %orig;
-}
-%end
-// 彻底隐藏下拉搜索:机制同原 SystemX 禁用桌面/负一屏下拉搜索
-// (SBSearchGesture 拒绝识别+不呈现、负一屏不许 pull-to-search),
-// 另加资源库下拉展开进度压 0(签名 double,勿写 id);桌面搜索图标/
-// 椭圆由 SBXSearchPillSuppressed 一并藏。关开关全部走原实现。
-%hook SBSearchGesture
-- (BOOL)searchScrollViewShouldRecognize:(id)arg1 {
-    return sb_disablePullDownSearch ? NO : %orig(arg1);
-}
-- (void)revealAnimated:(BOOL)arg1 {
-    if (!sb_disablePullDownSearch) %orig(arg1);
-}
-%end
-%hook SBTodayViewController
-- (BOOL)spotlightPresenterAllowsPullToSearch:(id)arg1 {
-    return sb_disablePullDownSearch ? NO : %orig(arg1);
-}
-- (void)presentSpotlightAnimated:(BOOL)arg1 {
-    if (!sb_disablePullDownSearch) %orig(arg1);
-}
-%end
-%hook SBHLibrarySearchController
-- (double)_searchPresentationProgressForOffset:(double)arg1 {
-    return sb_disablePullDownSearch ? 0.0 : %orig(arg1);
 }
 %end
 %end
