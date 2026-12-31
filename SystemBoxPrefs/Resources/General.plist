@@ -168,6 +168,64 @@
 			<key>systemImage</key>
 			<string>clock.fill</string>
 		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>有线或普通无线充电时也显示原生 MagSafe 圆环充电动画。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<string>0</string>
+			<key>defaults</key>
+			<string>com.wkk.systembox</string>
+			<key>key</key>
+			<string>magSafeChargingAnimation</string>
+			<key>label</key>
+			<string>MagSafe 充电动画</string>
+			<key>systemImage</key>
+			<string>bolt.circle.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>按比例抬高背光等级突破系统亮度上限，等级填 100-160（百分比）；长时间高亮度会发热耗电，关闭即恢复。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<string>0</string>
+			<key>defaults</key>
+			<string>com.wkk.systembox</string>
+			<key>key</key>
+			<string>brightnessEnhanceEnabled</string>
+			<key>label</key>
+			<string>亮度增强</string>
+			<key>systemImage</key>
+			<string>sun.max.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>default</key>
+			<string>130</string>
+			<key>defaults</key>
+			<string>com.wkk.systembox</string>
+			<key>key</key>
+			<string>brightnessEnhanceLevel</string>
+			<key>keyboardType</key>
+			<integer>8</integer>
+			<key>label</key>
+			<string>增强等级</string>
+			<key>placeholder</key>
+			<string>130</string>
+			<key>systemImage</key>
+			<string>sun.max</string>
+		</dict>
 	</array>
 </dict>
 </plist>
