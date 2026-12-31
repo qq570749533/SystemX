@@ -1778,7 +1778,6 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 
 
 
-%end
 
 
 // segment=SpringBoard gate=(常驻)
