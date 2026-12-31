@@ -3161,6 +3161,19 @@ static void SBXRefreshBrightnessValues(id vc) {
 static void SBXSetFrameIfNeeded(UIView *view, CGRect frame) {
     if (view && !CGRectEqualToRect(view.frame, frame)) view.frame = frame;
 }
+static const void *kSBXWhiteMaterial = &kSBXWhiteMaterial;
+static const void *kSBXNightMaterial = &kSBXNightMaterial;
+static UIView *SBXMakeSideMaterial(void) {
+    Class cls = NSClassFromString(@"CCUIControlCenterMaterialView");
+    SEL sel = NSSelectorFromString(@"_darkMaterialView");
+    if (!cls || ![cls respondsToSelector:sel]) return nil;
+    id v = nil;
+    @try { v = ((id (*)(id, SEL))objc_msgSend)(cls, sel); } @catch (__unused NSException *e) {}
+    if (![v isKindOfClass:[UIView class]]) return nil;
+    [(UIView *)v setTranslatesAutoresizingMaskIntoConstraints:YES];
+    [(UIView *)v setUserInteractionEnabled:NO];
+    return v;
+}
 static void SBXLayoutBrightnessSliders(id vc) {
     if (!vc || sbx_brightnessLayoutBusy) return;
     if (![NSThread isMainThread]) return;
@@ -3169,18 +3182,19 @@ static void SBXLayoutBrightnessSliders(id vc) {
     if (![root isKindOfClass:[UIView class]]) return;
     sbx_brightnessLayoutBusy = YES;
     @try {
-        // 原包机制:原生滑条在父级 module VC,背景 VC 只有材质+按钮;
-        // 左右滑条贴背景层两侧,全程不查找/不移动原生滑条
         id white = objc_getAssociatedObject(vc, kSBXWhiteSlider);
         id night = objc_getAssociatedObject(vc, kSBXNightSlider);
         UIView *whiteBox = objc_getAssociatedObject(vc, kSBXWhiteButtonBox);
         UIView *nightBox = objc_getAssociatedObject(vc, kSBXNightButtonBox);
+        UIView *whiteMat = objc_getAssociatedObject(vc, kSBXWhiteMaterial);
+        UIView *nightMat = objc_getAssociatedObject(vc, kSBXNightMaterial);
         if (!sb_brightnessEnhanceEnabled) {
-            [white setHidden:YES]; [night setHidden:YES];
-            [whiteBox setHidden:YES]; [nightBox setHidden:YES];
+            for (UIView *v in @[white ?: [NSNull null], night ?: [NSNull null],
+                                whiteBox ?: [NSNull null], nightBox ?: [NSNull null],
+                                whiteMat ?: [NSNull null], nightMat ?: [NSNull null]])
+                if ([v isKindOfClass:[UIView class]]) [v setHidden:YES];
             return;
         }
-        // 原包无条件建滑条:接口解析失败只禁用动作,不藏滑条
         (void)SBXWhitePointAvailable(); (void)SBXNightShiftAvailable();
         if (!white) {
             white = SBXMakeSideSlider(vc, @"eye.fill", @selector(sbx_whitePointSliderChanged:));
@@ -3200,71 +3214,87 @@ static void SBXLayoutBrightnessSliders(id vc) {
                                             @selector(sbx_nightShiftButtonPressed:));
             objc_setAssociatedObject(vc, kSBXNightButtonBox, nightBox, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        // 原包展开时隐藏原生 glyph package,免得盖住左右滑条
-        {
-            NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:root];
-            while (stack.count) {
-                UIView *v = stack.lastObject; [stack removeLastObject];
-                for (UIView *sub in [v subviews]) [stack addObject:sub];
-                if (v != root && [NSStringFromClass([v class]) containsString:@"GlyphPackage"])
-                    [v setHidden:YES];
-            }
+        if (!whiteMat && white) {
+            whiteMat = SBXMakeSideMaterial();
+            if (whiteMat) objc_setAssociatedObject(vc, kSBXWhiteMaterial, whiteMat, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        UIView *host = root;
-        for (UIView *v in @[white ?: [NSNull null], night ?: [NSNull null],
+        if (!nightMat && night) {
+            nightMat = SBXMakeSideMaterial();
+            if (nightMat) objc_setAssociatedObject(vc, kSBXNightMaterial, nightMat, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        // 原包只藏原生 glyph package 一个,不全树扫描(会误伤 footer 圆钮 glyph)
+        @try {
+            id packageView = [vc valueForKey:@"_packageView"];
+            if ([packageView isKindOfClass:[UIView class]])
+                [(UIView *)packageView setHidden:YES];
+        } @catch (__unused NSException *e) {}
+        // 层级:材质垫底,滑条其上,按钮最上;原生滑条在父级容器全程不碰
+        for (UIView *v in @[whiteMat ?: [NSNull null], nightMat ?: [NSNull null],
+                            white ?: [NSNull null], night ?: [NSNull null],
                             whiteBox ?: [NSNull null], nightBox ?: [NSNull null]]) {
             if (![v isKindOfClass:[UIView class]]) continue;
-            if (v.superview != host) [host addSubview:v];
-            [host bringSubviewToFront:v];
+            if (v.superview != root) [root addSubview:v];
+            [root bringSubviewToFront:v];
+            [v setHidden:NO];
         }
-        // 按展开模块尺寸定位左右三分之一,中间留给父级原生滑条 overlay
-        CGFloat rootW = root.bounds.size.width;
-        CGFloat totalH = root.bounds.size.height;
+        // 原包几何:以展开单模块尺寸 W/H/R 为基准,不用 root.bounds 三等分。
+        // 侧滑条 0.66W x 0.66H,中心距中轴 W-7,垂直居中(横屏下移 H/6),
+        // 开关按钮在滑条上方 H/12,圆角 0.66R,滑条内无 glyph。
         typedef CGFloat (*SBXDimFn)(void);
         SBXDimFn widthFn = (SBXDimFn)dlsym(RTLD_DEFAULT,
             "CCUISliderExpandedContentModuleWidth");
         SBXDimFn heightFn = (SBXDimFn)dlsym(RTLD_DEFAULT,
             "CCUISliderExpandedContentModuleHeight");
-        if (widthFn && widthFn() > 120) rootW = MAX(rootW, widthFn());
-        if (heightFn && heightFn() > 120) totalH = MAX(totalH, heightFn());
-        if (rootW < 90 || totalH < 90) return;
-        CGFloat gap = rootW >= 280 ? 16 : 8;
-        CGFloat sliderW = floor((rootW - gap * 4) / 3.0);
-        if (sliderW < 24) return;
-        CGFloat y = 0;
-        BOOL showButtons = totalH > 200;
-        CGFloat sliderH = showButtons ? totalH - 68 : totalH;
-        CGFloat x0 = gap;
-        CGRect whiteFrame = CGRectMake(x0, y, sliderW, sliderH);
-        CGRect nightFrame = CGRectMake(x0 + (sliderW + gap) * 2, y, sliderW, sliderH);
-        [white setHidden:!white]; [night setHidden:!night];
+        SBXDimFn radiusFn = (SBXDimFn)dlsym(RTLD_DEFAULT,
+            "CCUISliderExpandedModuleContinuousCornerRadius");
+        if (!widthFn || !heightFn) return;
+        CGFloat W = widthFn(), H = heightFn();
+        if (!(W > 0) || !(H > 0)) return;
+        BOOL portrait = YES;
+        typedef BOOL (*SBXPortraitFn)(id);
+        SBXPortraitFn portraitFn = (SBXPortraitFn)dlsym(RTLD_DEFAULT,
+            "CCUILayoutShouldBePortrait");
+        if (portraitFn) { @try { portrait = portraitFn(root); } @catch (__unused NSException *e) {} }
+        CGFloat sliderW = 0.66 * W, sliderH = 0.66 * H;
+        CGFloat cx = root.bounds.size.width / 2.0;
+        CGFloat cy = root.bounds.size.height / 2.0 + (portrait ? 0 : H / 6.0);
+        CGFloat dx = W - 7;
+        CGRect whiteFrame = CGRectMake(cx - dx - sliderW / 2.0, cy - sliderH / 2.0,
+                                       sliderW, sliderH);
+        CGRect nightFrame = CGRectMake(cx + dx - sliderW / 2.0, cy - sliderH / 2.0,
+                                       sliderW, sliderH);
+        SBXSetFrameIfNeeded(whiteMat, whiteFrame);
+        SBXSetFrameIfNeeded(nightMat, nightFrame);
         SBXSetFrameIfNeeded(white, whiteFrame);
         SBXSetFrameIfNeeded(night, nightFrame);
-        // 圆角与展开模块一致
-        @try {
-            SBXDimFn radiusFn = (SBXDimFn)dlsym(RTLD_DEFAULT,
-                "CCUISliderExpandedModuleContinuousCornerRadius");
-            if (radiusFn) {
-                SEL sel = NSSelectorFromString(@"setContinuousSliderCornerRadius:");
-                for (id s in @[white ?: [NSNull null], night ?: [NSNull null]])
-                    if ([s respondsToSelector:sel])
-                        ((void (*)(id, SEL, CGFloat))objc_msgSend)(s, sel, radiusFn());
-            }
-        } @catch (__unused NSException *e) {}
-        for (id s in @[white ?: [NSNull null], night ?: [NSNull null]]) {
-            if (![s isKindOfClass:[UIView class]]) continue;
-            UIView *glyph = [(UIView *)s viewWithTag:0x5B58];
-            SBXSetFrameIfNeeded(glyph, CGRectMake((sliderW - 28) / 2, sliderH - 40, 28, 28));
+        if (radiusFn) {
+            CGFloat r = 0.66 * radiusFn();
+            SEL sel = NSSelectorFromString(@"setContinuousSliderCornerRadius:");
+            for (id sl in @[white ?: [NSNull null], night ?: [NSNull null]])
+                if ([sl respondsToSelector:sel])
+                    ((void (*)(id, SEL, CGFloat))objc_msgSend)(sl, sel, r);
+            SEL msel = NSSelectorFromString(@"_setContinuousCornerRadius:");
+            for (id m in @[whiteMat ?: [NSNull null], nightMat ?: [NSNull null]])
+                if ([m respondsToSelector:msel])
+                    ((void (*)(id, SEL, CGFloat))objc_msgSend)(m, msel, r);
         }
-        CGFloat boxY = y + sliderH + 4;
-        for (NSArray *pair in @[@[whiteBox ?: [NSNull null], @(x0)],
-                                @[nightBox ?: [NSNull null], @(x0 + (sliderW + gap) * 2)]]) {
+        for (id sl in @[white ?: [NSNull null], night ?: [NSNull null]]) {
+            if (![sl isKindOfClass:[UIView class]]) continue;
+            UIView *glyph = [(UIView *)sl viewWithTag:0x5B58];
+            [glyph setHidden:YES]; // 原包滑条内无 glyph,图标只在上方按钮
+        }
+        // 按钮盒在滑条上方:底边 = 滑条顶 - H/12
+        CGFloat boxH = 64;
+        for (NSArray *pair in @[@[whiteBox ?: [NSNull null], @(CGRectGetMidX(whiteFrame)),
+                                  @(CGRectGetMinY(whiteFrame))],
+                                @[nightBox ?: [NSNull null], @(CGRectGetMidX(nightFrame)),
+                                  @(CGRectGetMinY(nightFrame))]]) {
             UIView *box = pair[0];
             if (![box isKindOfClass:[UIView class]]) continue;
-            [box setHidden:!showButtons];
-            if (!showButtons) continue;
-            CGFloat bx = [pair[1] doubleValue];
-            SBXSetFrameIfNeeded(box, CGRectMake(bx, boxY, sliderW, 64));
+            CGFloat midX = [pair[1] doubleValue];
+            CGFloat top = [pair[2] doubleValue];
+            SBXSetFrameIfNeeded(box, CGRectMake(midX - sliderW / 2.0,
+                                                top - H / 12.0 - boxH, sliderW, boxH));
             UIButton *button = [box viewWithTag:0x5B59];
             UILabel *label = [box viewWithTag:0x5B5A];
             SBXSetFrameIfNeeded(button, CGRectMake((sliderW - 44) / 2, 0, 44, 44));
@@ -3416,52 +3446,31 @@ static void SBXRefreshBrightnessEnhance(void) {
     if (sbx_displayVC) SBXLayoutBrightnessSliders(sbx_displayVC);
 }
 
-// 隐藏画中画背景(按 piphook 1.0-1 逆向机制自写):原包 hook 的是
-// PGPortalView/PGBackdropView/PGStashView + 全局 UIView setAlpha/
-// layoutSubviews,把背景层 alpha 压到 0.002(非 0 非 hidden),系统动画
-// 恢复 alpha 时拦截再压;portal 内靠右箭头图保持 alpha=1 染白。
+// 隐藏画中画背景(按 piphook 1.0-1 逆向机制自写):PG 三类在
+// Pegasus.framework(非 PictureInPicture,16.5 无此框架,dlopen 静默失败
+// 致 hook 整组没装上是失效主因)。原包语义:只压直接子视图、stash 根
+// 不动、箭头按外侧公式保留染白;UIView 一对 hook 是晚加载兜底——
+// 直接子视图 layout 时自压,不依赖 PG hook 是否装上。
 static BOOL SBXPiPIsBackgroundView(UIView *view) {
+    if (!view) return NO;
     static Class portalCls, backdropCls, stashCls;
     if (!portalCls) portalCls = NSClassFromString(@"PGPortalView");
     if (!backdropCls) backdropCls = NSClassFromString(@"PGBackdropView");
     if (!stashCls) stashCls = NSClassFromString(@"PGStashView");
-    Class cls = [view class];
-    return (portalCls && cls == portalCls) ||
-           (backdropCls && cls == backdropCls) ||
-           (stashCls && cls == stashCls);
+    return (portalCls && [view isKindOfClass:portalCls]) ||
+           (backdropCls && [view isKindOfClass:backdropCls]) ||
+           (stashCls && [view isKindOfClass:stashCls]);
 }
-static BOOL SBXPiPInBackgroundTree(UIView *view) {
-    for (UIView *v = view; v; v = v.superview)
-        if (SBXPiPIsBackgroundView(v)) return YES;
-    return NO;
+static BOOL SBXPiPArrowVisible(UIView *img, UIView *parent) {
+    CGFloat half = parent.bounds.size.width / 2.0;
+    return parent.frame.origin.x > 0 ? img.frame.origin.x > half
+                                     : img.frame.origin.x < half;
 }
-static BOOL SBXPiPIsArrow(UIView *view) {
-    if (![view isKindOfClass:[UIImageView class]]) return NO;
-    UIView *parent = view.superview;
-    if (!parent || !SBXPiPIsBackgroundView(parent)) return NO;
-    return CGRectGetMidX(view.frame) > parent.bounds.size.width / 2.0;
-}
-static void SBXApplyPiPBackgroundHidden(UIView *root) {
-    if (![root isKindOfClass:[UIView class]] ||
-        SBXObjectIsDeallocating(root)) return;
-    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:root];
-    while (stack.count) {
-        UIView *view = stack.lastObject;
-        [stack removeLastObject];
-        for (UIView *sub in [view subviews]) [stack addObject:sub];
-        if (SBXPiPIsArrow(view)) {
-            if (sb_pipHookEnabled) {
-                [view setAlpha:1];
-                [(UIImageView *)view setTintColor:[UIColor whiteColor]];
-            }
-            continue;
-        }
-        if (sb_pipHookEnabled) {
-            if (view.alpha > 0.002) [view setAlpha:0.002];
-        } else if (view.alpha == 0.002) {
-            [view setAlpha:1]; // 关开关恢复(原 alpha 近似为 1)
-        }
-    }
+static void SBXPiPRestoreDirectChildren(UIView *root) {
+    for (UIView *sub in [root subviews])
+        if (![sub isKindOfClass:[UIImageView class]] && sub.alpha == 0.002)
+            [sub setAlpha:1];
+    if (root.alpha == 0.002) [root setAlpha:1];
 }
 @interface PGPortalView : UIView @end
 @interface PGBackdropView : UIView @end
@@ -3473,30 +3482,58 @@ static void SBXApplyPiPBackgroundHidden(UIView *root) {
     if (sb_pipHookEnabled) [r setAlpha:0.002];
     return r;
 }
-- (void)layoutSubviews { %orig; SBXApplyPiPBackgroundHidden(self); }
+- (void)layoutSubviews {
+    %orig;
+    if (!sb_pipHookEnabled) { SBXPiPRestoreDirectChildren(self); return; }
+    [self setAlpha:0]; // superview 为 stash 时被 UIView hook 转 0.002
+    for (UIView *sub in [self subviews]) {
+        if ([sub isKindOfClass:[UIImageView class]]) {
+            [(UIImageView *)sub setTintColor:[UIColor whiteColor]];
+            [sub setAlpha:SBXPiPArrowVisible(sub, self) ? 1 : 0];
+        } else {
+            [sub setAlpha:0.002];
+        }
+    }
+}
 %end
 %hook PGBackdropView
 - (id)initWithFrame:(CGRect)arg1 {
     id r = %orig(arg1);
-    if (sb_pipHookEnabled) [r setAlpha:0.002];
+    if (sb_pipHookEnabled) [r setAlpha:0];
     return r;
 }
-- (void)layoutSubviews { %orig; SBXApplyPiPBackgroundHidden(self); }
+- (void)layoutSubviews {
+    %orig;
+    if (!sb_pipHookEnabled) { SBXPiPRestoreDirectChildren(self); return; }
+    [self setAlpha:0];
+    for (UIView *sub in [self subviews]) [sub setAlpha:0];
+}
 %end
 %hook PGStashView
-- (void)layoutSubviews { %orig; SBXApplyPiPBackgroundHidden(self); }
+- (void)layoutSubviews {
+    %orig;
+    if (!sb_pipHookEnabled) { SBXPiPRestoreDirectChildren(self); return; }
+    // stash 根 alpha 不动,只压直接子视图;图片染白
+    for (UIView *sub in [self subviews]) {
+        if ([sub isKindOfClass:[UIImageView class]])
+            [(UIImageView *)sub setTintColor:[UIColor whiteColor]];
+        else
+            [sub setAlpha:0];
+    }
+}
 %end
 %hook UIView
 - (void)setAlpha:(double)arg1 {
-    if (sb_pipHookEnabled && arg1 > 0.002 &&
-        SBXPiPInBackgroundTree(self) && !SBXPiPIsArrow(self))
+    if (sb_pipHookEnabled && ![self isKindOfClass:[UIImageView class]] &&
+        SBXPiPIsBackgroundView(self.superview))
         arg1 = 0.002;
     %orig(arg1);
 }
 - (void)layoutSubviews {
     %orig;
-    if (sb_pipHookEnabled && SBXPiPIsBackgroundView(self))
-        SBXApplyPiPBackgroundHidden(self);
+    if (sb_pipHookEnabled && ![self isKindOfClass:[UIImageView class]] &&
+        SBXPiPIsBackgroundView(self.superview))
+        [self setAlpha:0]; // 被上面的 hook 转成 0.002,与原包一致
 }
 %end
 %end
@@ -3860,18 +3897,19 @@ static void SBXInstallKBDefault(void) {
 
 
 
-// 隐藏桌面底部搜索:图标与椭圆背景一起隐藏并禁止点击,只能下拉搜索。
-// 椭圆背景不在 pill 子树里——SBHSearchPillView 的 backgroundView /
-// searchAffordanceBackgroundView 是挂在参考容器上的独立视图,只藏 pill
-// 本体会剩一个椭圆底且仍可点。连同内容/参考视图与同框兄弟背景一起藏,
-// hitTest/pointInside 直接拒绝,手势禁用;不动下拉搜索/负一屏。
+// 隐藏桌面底部搜索:椭圆背景不是 pill 子视图,而是容器
+// SBFolderScrollAccessoryView 的 backgroundView(pill 的兄弟视图,与页码
+// 圆点共用胶囊);点击目标是容器内 SBIconListPageControl(actsAsButton
+// + tap 手势)。只藏 pill 本体必然剩椭圆且可点。压制点上移到容器:
+// 藏 backgroundView+auxiliaryView 本体(不碰 pill 子视图/searchAffordance
+// 共享件,防下拉搜索透明),拦容器所有恢复入口后重压,禁 pageControl
+// 按钮模式与椭圆区 hitTest。下拉搜索不经此容器,天然不误伤。
+static NSHashTable *sb_searchAccessoryViews;
 static NSHashTable *sb_searchPillViews;
-static char sbxKeyPillHiddenViews, sbxKeyPillOrigState, sbxKeyPillSystemState,
-            sbxKeyPillGestureOrig;
-// pill 本体 setter 被 hook 强制,记录系统想要的状态供恢复
+static char sbxKeyPillSystemState;
 static BOOL sbx_pillApplying = NO;
 static void SBXSearchPillRecordSystemState(UIView *pill, NSString *key, id value) {
-    if (sbx_pillApplying) return; // 我们自己的隐藏/恢复不算系统状态
+    if (sbx_pillApplying) return;
     NSMutableDictionary *state = objc_getAssociatedObject(pill,
                                                           &sbxKeyPillSystemState);
     if (![state isKindOfClass:[NSMutableDictionary class]]) {
@@ -3881,183 +3919,178 @@ static void SBXSearchPillRecordSystemState(UIView *pill, NSString *key, id value
     }
     state[key] = value;
 }
-static BOOL SBXSearchPillInSpotlight(UIView *pill) {
-    // 下拉搜索(Spotlight)复用搜索视图时绝不藏,防背景/材质透明误伤
-    @try {
-        id responder = pill;
-        while (responder) {
-            if ([responder isKindOfClass:[UIViewController class]]) {
-                NSString *cls = NSStringFromClass([responder class]);
-                if ([cls containsString:@"Spotlight"]) return YES;
+static UIView *SBXSearchAccessoryForPill(UIView *pill) {
+    Class cls = NSClassFromString(@"SBFolderScrollAccessoryView");
+    if (!cls) return nil;
+    for (UIView *v = pill.superview; v; v = v.superview)
+        if ([v isKindOfClass:cls]) return v;
+    return nil;
+}
+static BOOL SBXSearchPillOnDesktop(UIView *pill) {
+    return SBXSearchAccessoryForPill(pill) != nil;
+}
+static void SBXApplyAccessoryVisibility(UIView *accessory) {
+    if (![accessory isKindOfClass:[UIView class]] ||
+        SBXObjectIsDeallocating(accessory)) return;
+    if (!sb_searchAccessoryViews)
+        sb_searchAccessoryViews = [NSHashTable weakObjectsHashTable];
+    [sb_searchAccessoryViews addObject:accessory];
+    UIView *bg = SBXMsg(accessory, @selector(backgroundView));
+    UIView *aux = SBXMsg(accessory, @selector(auxiliaryView));
+    id pc = SBXMsg(accessory, @selector(pageControl));
+    if (![bg isKindOfClass:[UIView class]]) bg = nil;
+    if (![aux isKindOfClass:[UIView class]]) aux = nil;
+    if (!sb_hideDesktopSearchPill) {
+        for (UIView *v in @[bg ?: [NSNull null], aux ?: [NSNull null]])
+            if ([v isKindOfClass:[UIView class]]) {
+                [v setHidden:NO];
+                [v setUserInteractionEnabled:YES];
+                [[v layer] setHidden:NO];
             }
-            responder = [responder nextResponder];
+        if (pc) {
+            id tap = SBXMsg(pc, @selector(tapGestureRecognizer));
+            if ([tap isKindOfClass:[UIGestureRecognizer class]])
+                [(UIGestureRecognizer *)tap setEnabled:YES];
         }
-    } @catch (__unused NSException *e) {}
-    return NO;
+        [accessory setNeedsLayout];
+        SBXMsgVoid(accessory, NSSelectorFromString(@"_applyCurrentMode"));
+        return;
+    }
+    for (UIView *v in @[bg ?: [NSNull null], aux ?: [NSNull null]])
+        if ([v isKindOfClass:[UIView class]]) {
+            [v setHidden:YES];
+            [v setAlpha:0];
+            [v setUserInteractionEnabled:NO];
+            [[v layer] setHidden:YES];
+        }
+    if (pc) {
+        SBXMsgVoidBool(pc, @selector(setActsAsButton:), NO);
+        id tap = SBXMsg(pc, @selector(tapGestureRecognizer));
+        if ([tap isKindOfClass:[UIGestureRecognizer class]])
+            [(UIGestureRecognizer *)tap setEnabled:NO];
+    }
 }
 static void SBXApplySearchPillVisibility(UIView *pill) {
     if (![pill isKindOfClass:[UIView class]] ||
         SBXObjectIsDeallocating(pill)) return;
     if (!sb_searchPillViews)
         sb_searchPillViews = [NSHashTable weakObjectsHashTable];
-    if (![sb_searchPillViews containsObject:pill])
-        [sb_searchPillViews addObject:pill];
-    if (!sb_hideDesktopSearchPill || SBXSearchPillInSpotlight(pill)) {
-        // 只恢复自己藏过并记录原状态的视图,不每轮强制祖先/兄弟可见
-        NSArray<UIView *> *hiddenViews = objc_getAssociatedObject(pill,
-            &sbxKeyPillHiddenViews);
-        for (UIView *v in hiddenViews) {
-            NSDictionary *orig = objc_getAssociatedObject(v,
-                                                          &sbxKeyPillOrigState);
-            if (![orig isKindOfClass:[NSDictionary class]]) continue;
-            objc_setAssociatedObject(v, &sbxKeyPillOrigState, nil,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            [v setHidden:[orig[@"hidden"] boolValue]];
-            [v setAlpha:[orig[@"alpha"] doubleValue]];
-            [v setUserInteractionEnabled:[orig[@"interaction"] boolValue]];
-            for (UIGestureRecognizer *gesture in [v gestureRecognizers]) {
-                NSNumber *enabled = objc_getAssociatedObject(gesture,
-                    &sbxKeyPillGestureOrig);
-                if ([enabled isKindOfClass:[NSNumber class]]) {
-                    objc_setAssociatedObject(gesture, &sbxKeyPillGestureOrig,
-                        nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    [gesture setEnabled:[enabled boolValue]];
-                }
-            }
-        }
-        objc_setAssociatedObject(pill, &sbxKeyPillHiddenViews, nil,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        // pill 本体按系统 setter 记录恢复,无记录时不强制显示
-        NSDictionary *system = objc_getAssociatedObject(pill,
-                                                        &sbxKeyPillSystemState);
-        if ([system isKindOfClass:[NSDictionary class]]) {
-            sbx_pillApplying = YES;
-            [[pill layer] setHidden:NO];
-            if (system[@"hidden"]) [pill setHidden:[system[@"hidden"] boolValue]];
-            if (system[@"alpha"]) [pill setAlpha:[system[@"alpha"] doubleValue]];
-            if (system[@"interaction"])
-                [pill setUserInteractionEnabled:[system[@"interaction"] boolValue]];
-            sbx_pillApplying = NO;
-        }
-        return;
+    [sb_searchPillViews addObject:pill];
+    UIView *accessory = SBXSearchAccessoryForPill(pill);
+    if (accessory) { SBXApplyAccessoryVisibility(accessory); return; }
+    // 不在桌面容器内(下拉搜索接管/参考视图):一律放行,按系统记录恢复
+    NSDictionary *system = objc_getAssociatedObject(pill,
+                                                    &sbxKeyPillSystemState);
+    if ([system isKindOfClass:[NSDictionary class]]) {
+        sbx_pillApplying = YES;
+        [[pill layer] setHidden:NO];
+        if (system[@"hidden"]) [pill setHidden:[system[@"hidden"] boolValue]];
+        if (system[@"alpha"]) [pill setAlpha:[system[@"alpha"] doubleValue]];
+        if (system[@"interaction"])
+            [pill setUserInteractionEnabled:[system[@"interaction"] boolValue]];
+        sbx_pillApplying = NO;
     }
-    NSMutableArray<UIView *> *views = [NSMutableArray array];
-    for (NSString *name in @[@"backgroundView", @"searchAffordanceBackgroundView",
-                             @"searchAffordanceContentView", @"contentContainerView",
-                             @"searchLabel", @"searchGlyphImageView",
-                             @"searchAffordanceReferenceView",
-                             @"searchAffordanceReferenceBackgroundView",
-                             @"searchAffordanceReferenceContainerView"]) {
-        id v = SBXMsg(pill, NSSelectorFromString(name));
-        if ([v isKindOfClass:[UIView class]] && v != pill &&
-            ![views containsObject:v])
-            [views addObject:v];
-    }
-    // 椭圆材质是 backgroundView 子视图,连同 pill 全部子视图递归藏,
-    // 防 getter 名对不上时只藏文字剩椭圆
-    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithArray:[pill subviews]];
-    while (stack.count) {
-        UIView *v = stack.lastObject; [stack removeLastObject];
-        if (![views containsObject:v]) [views addObject:v];
-        [stack addObjectsFromArray:[v subviews]];
-    }
-    // 只藏桌面 pill 本体及其命名子视图:不再扫祖先/兄弟背景材质,
-    // 下拉搜索背景与桌面共用材质层,误藏会让下拉搜索透明不可点。
-    // 此前版本藏过的祖先/兄弟在下方恢复逻辑里一并还原。
-    // 恢复此前宽匹配藏过、现已不在窄集合内的视图(下拉搜索背景等)
-    for (UIView *old in objc_getAssociatedObject(pill,
-                                                 &sbxKeyPillHiddenViews) ?: @[]) {
-        if ([views containsObject:old]) continue;
-        NSDictionary *orig = objc_getAssociatedObject(old, &sbxKeyPillOrigState);
-        if (![orig isKindOfClass:[NSDictionary class]]) continue;
-        objc_setAssociatedObject(old, &sbxKeyPillOrigState, nil,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [old setHidden:[orig[@"hidden"] boolValue]];
-        [old setAlpha:[orig[@"alpha"] doubleValue]];
-        [old setUserInteractionEnabled:[orig[@"interaction"] boolValue]];
-        for (UIGestureRecognizer *gesture in [old gestureRecognizers]) {
-            NSNumber *enabled = objc_getAssociatedObject(gesture,
-                &sbxKeyPillGestureOrig);
-            if ([enabled isKindOfClass:[NSNumber class]]) {
-                objc_setAssociatedObject(gesture, &sbxKeyPillGestureOrig, nil,
-                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                [gesture setEnabled:[enabled boolValue]];
-            }
-        }
-    }
-    NSMutableArray<UIView *> *allHidden = [NSMutableArray array];
-    for (UIView *v in views) {
-        if (![allHidden containsObject:v]) [allHidden addObject:v];
-        if (!objc_getAssociatedObject(v, &sbxKeyPillOrigState))
-            objc_setAssociatedObject(v, &sbxKeyPillOrigState, @{
-                @"hidden": @([v isHidden]), @"alpha": @([v alpha]),
-                @"interaction": @([v isUserInteractionEnabled])},
-                OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [v setHidden:YES];
-        [v setAlpha:0];
-        [v setUserInteractionEnabled:NO];
-        for (UIGestureRecognizer *gesture in [v gestureRecognizers]) {
-            if (!objc_getAssociatedObject(gesture, &sbxKeyPillGestureOrig))
-                objc_setAssociatedObject(gesture, &sbxKeyPillGestureOrig,
-                    @([gesture isEnabled]),
-                    OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            [gesture setEnabled:NO];
-        }
-    }
-    objc_setAssociatedObject(pill, &sbxKeyPillHiddenViews, [allHidden copy],
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    sbx_pillApplying = YES;
-    [[pill layer] setHidden:YES];
-    [pill setHidden:YES];
-    [pill setAlpha:0];
-    [pill setUserInteractionEnabled:NO];
-    sbx_pillApplying = NO;
 }
 static void SBXRefreshSearchPills(void) {
+    for (id accessory in [sb_searchAccessoryViews allObjects])
+        SBXApplyAccessoryVisibility(accessory);
     for (id pill in [sb_searchPillViews allObjects])
         SBXApplySearchPillVisibility(pill);
 }
+// 容器 hook 手动 swizzle 安装:私有方法 16.5 不存在时跳过不崩
+static IMP sbx_origAccessoryLayout, sbx_origAccessoryDidMove;
+static IMP sbx_origAccessorySetMode, sbx_origAccessorySetAux;
+static IMP sbx_origAccessorySetBg, sbx_origAccessoryApplyMode;
+static IMP sbx_origAccessoryModeChanged, sbx_origAccessoryHitTest;
+static IMP sbx_origPageControlActsAsButton;
+static void sbx_accessoryLayout(id self, SEL _cmd) {
+    if (sbx_origAccessoryLayout) ((void (*)(id, SEL))sbx_origAccessoryLayout)(self, _cmd);
+    SBXApplyAccessoryVisibility(self);
+}
+static void sbx_accessoryDidMove(id self, SEL _cmd) {
+    if (sbx_origAccessoryDidMove) ((void (*)(id, SEL))sbx_origAccessoryDidMove)(self, _cmd);
+    SBXApplyAccessoryVisibility(self);
+}
+static void sbx_accessorySetMode(id self, SEL _cmd, long long mode) {
+    if (sbx_origAccessorySetMode) ((void (*)(id, SEL, long long))sbx_origAccessorySetMode)(self, _cmd, mode);
+    SBXApplyAccessoryVisibility(self);
+}
+static void sbx_accessorySetAux(id self, SEL _cmd, id v) {
+    if (sbx_origAccessorySetAux) ((void (*)(id, SEL, id))sbx_origAccessorySetAux)(self, _cmd, v);
+    SBXApplyAccessoryVisibility(self);
+}
+static void sbx_accessorySetBg(id self, SEL _cmd, id v) {
+    if (sbx_origAccessorySetBg) ((void (*)(id, SEL, id))sbx_origAccessorySetBg)(self, _cmd, v);
+    SBXApplyAccessoryVisibility(self);
+}
+static void sbx_accessoryApplyMode(id self, SEL _cmd) {
+    if (sbx_origAccessoryApplyMode) ((void (*)(id, SEL))sbx_origAccessoryApplyMode)(self, _cmd);
+    SBXApplyAccessoryVisibility(self);
+}
+static void sbx_accessoryModeChanged(id self, SEL _cmd) {
+    if (sbx_origAccessoryModeChanged) ((void (*)(id, SEL))sbx_origAccessoryModeChanged)(self, _cmd);
+    SBXApplyAccessoryVisibility(self);
+}
+static id sbx_accessoryHitTest(id self, SEL _cmd, CGPoint p, id event) {
+    if (sb_hideDesktopSearchPill) {
+        UIView *bg = SBXMsg(self, @selector(backgroundView));
+        UIView *aux = SBXMsg(self, @selector(auxiliaryView));
+        for (UIView *v in @[bg ?: [NSNull null], aux ?: [NSNull null]])
+            if ([v isKindOfClass:[UIView class]] &&
+                CGRectContainsPoint([v convertRect:[v bounds] toView:self], p))
+                return nil; // 只拦椭圆区,容器其它区域不受影响
+    }
+    return sbx_origAccessoryHitTest
+        ? ((id (*)(id, SEL, CGPoint, id))sbx_origAccessoryHitTest)(self, _cmd, p, event)
+        : nil;
+}
+static void sbx_pageControlSetActsAsButton(id self, SEL _cmd, BOOL b) {
+    if (sbx_origPageControlActsAsButton)
+        ((void (*)(id, SEL, BOOL))sbx_origPageControlActsAsButton)(
+            self, _cmd, sb_hideDesktopSearchPill ? NO : b);
+}
+static BOOL sbx_searchAccessoryHooksInstalled = NO;
+static void SBXInstallSearchAccessoryHooks(void) {
+    if (sbx_searchAccessoryHooksInstalled) return;
+    Class cls = NSClassFromString(@"SBFolderScrollAccessoryView");
+    if (!cls) return; // 类晚加载时由 prefschanged/补装重试
+    SBXSwizzleOwn(cls, @selector(layoutSubviews),
+                  (IMP)sbx_accessoryLayout, &sbx_origAccessoryLayout);
+    SBXSwizzleOwn(cls, @selector(didMoveToWindow),
+                  (IMP)sbx_accessoryDidMove, &sbx_origAccessoryDidMove);
+    SBXSwizzleOwn(cls, NSSelectorFromString(@"setMode:"),
+                  (IMP)sbx_accessorySetMode, &sbx_origAccessorySetMode);
+    SBXSwizzleOwn(cls, NSSelectorFromString(@"setAuxiliaryView:"),
+                  (IMP)sbx_accessorySetAux, &sbx_origAccessorySetAux);
+    SBXSwizzleOwn(cls, NSSelectorFromString(@"setBackgroundView:"),
+                  (IMP)sbx_accessorySetBg, &sbx_origAccessorySetBg);
+    SBXSwizzleOwn(cls, NSSelectorFromString(@"_applyCurrentMode"),
+                  (IMP)sbx_accessoryApplyMode, &sbx_origAccessoryApplyMode);
+    SBXSwizzleOwn(cls, NSSelectorFromString(@"_updateForModePropertyChanged"),
+                  (IMP)sbx_accessoryModeChanged, &sbx_origAccessoryModeChanged);
+    SBXSwizzleOwn(cls, @selector(hitTest:withEvent:),
+                  (IMP)sbx_accessoryHitTest, &sbx_origAccessoryHitTest);
+    Class pcCls = NSClassFromString(@"SBIconListPageControl");
+    if (pcCls)
+        SBXSwizzleOwn(pcCls, NSSelectorFromString(@"setActsAsButton:"),
+                      (IMP)sbx_pageControlSetActsAsButton,
+                      &sbx_origPageControlActsAsButton);
+    sbx_searchAccessoryHooksInstalled = YES;
+    NSLog(@"[SystemBox] search accessory hooks installed");
+}
 @interface SBHSearchPillView : UIView @end
-@interface SBSearchPillView : UIView @end
-@interface SBHomeScreenSearchPillView : UIView @end
 %group GSearchPill
 %hook SBHSearchPillView
 - (void)layoutSubviews { %orig; SBXApplySearchPillVisibility(self); }
 - (void)didMoveToWindow { %orig; SBXApplySearchPillVisibility(self); }
-- (void)setHidden:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"hidden", @(arg1)); %orig((sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? YES : arg1); }
-- (void)setAlpha:(CGFloat)arg1 { SBXSearchPillRecordSystemState(self, @"alpha", @(arg1)); if (SBXSearchPillInSpotlight(self)) SBXApplySearchPillVisibility(self); %orig((sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? 0 : arg1); }
-- (void)setUserInteractionEnabled:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"interaction", @(arg1)); %orig((sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? NO : arg1); }
+- (void)setHidden:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"hidden", @(arg1)); %orig((sb_hideDesktopSearchPill && SBXSearchPillOnDesktop(self)) ? YES : arg1); }
+- (void)setAlpha:(CGFloat)arg1 { SBXSearchPillRecordSystemState(self, @"alpha", @(arg1)); %orig((sb_hideDesktopSearchPill && SBXSearchPillOnDesktop(self)) ? 0 : arg1); }
+- (void)setUserInteractionEnabled:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"interaction", @(arg1)); %orig((sb_hideDesktopSearchPill && SBXSearchPillOnDesktop(self)) ? NO : arg1); }
 - (UIView *)hitTest:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
-    return (sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? nil : %orig(arg1, arg2);
+    return (sb_hideDesktopSearchPill && SBXSearchPillOnDesktop(self)) ? nil : %orig(arg1, arg2);
 }
 - (BOOL)pointInside:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
-    return (sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? NO : %orig(arg1, arg2);
-}
-%end
-%hook SBSearchPillView
-- (void)layoutSubviews { %orig; SBXApplySearchPillVisibility(self); }
-- (void)didMoveToWindow { %orig; SBXApplySearchPillVisibility(self); }
-- (void)setHidden:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"hidden", @(arg1)); %orig((sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? YES : arg1); }
-- (void)setAlpha:(CGFloat)arg1 { SBXSearchPillRecordSystemState(self, @"alpha", @(arg1)); if (SBXSearchPillInSpotlight(self)) SBXApplySearchPillVisibility(self); %orig((sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? 0 : arg1); }
-- (void)setUserInteractionEnabled:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"interaction", @(arg1)); %orig((sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? NO : arg1); }
-- (UIView *)hitTest:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
-    return (sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? nil : %orig(arg1, arg2);
-}
-- (BOOL)pointInside:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
-    return (sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? NO : %orig(arg1, arg2);
-}
-%end
-%hook SBHomeScreenSearchPillView
-- (void)layoutSubviews { %orig; SBXApplySearchPillVisibility(self); }
-- (void)didMoveToWindow { %orig; SBXApplySearchPillVisibility(self); }
-- (void)setHidden:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"hidden", @(arg1)); %orig((sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? YES : arg1); }
-- (void)setAlpha:(CGFloat)arg1 { SBXSearchPillRecordSystemState(self, @"alpha", @(arg1)); if (SBXSearchPillInSpotlight(self)) SBXApplySearchPillVisibility(self); %orig((sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? 0 : arg1); }
-- (void)setUserInteractionEnabled:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"interaction", @(arg1)); %orig((sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? NO : arg1); }
-- (UIView *)hitTest:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
-    return (sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? nil : %orig(arg1, arg2);
-}
-- (BOOL)pointInside:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
-    return (sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? NO : %orig(arg1, arg2);
+    return (sb_hideDesktopSearchPill && SBXSearchPillOnDesktop(self)) ? NO : %orig(arg1, arg2);
 }
 %end
 %end
@@ -4663,7 +4696,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             dlopen("/System/Library/PrivateFrameworks/CoverSheet.framework/CoverSheet", RTLD_LAZY);
             dlopen("/System/Library/PrivateFrameworks/Widgets.framework/Widgets", RTLD_LAZY);
             dlopen("/System/Library/PrivateFrameworks/BatteryCenter.framework/BatteryCenter", RTLD_LAZY);
-            dlopen("/System/Library/PrivateFrameworks/PictureInPicture.framework/PictureInPicture", RTLD_LAZY);
+            dlopen("/System/Library/PrivateFrameworks/Pegasus.framework/Pegasus", RTLD_LAZY); // PG 三类在此,PictureInPicture 框架 16.5 不存在
             _dyld_register_func_for_add_image(SBXDisplayModuleAdded);
             %init(GHidePiPBackground);
             %init(GNew_SBIconListFlowExtendedLayout); // SpringBoardHome dlopen 后再装 %new,类未加载时不空装
@@ -4691,6 +4724,17 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             %init(G189_UIContextMenuInteraction); // gate touch3DAcceleration
             %init(G190_CCUIContinuousSliderView);
             %init(GSearchPill);
+            SBXInstallSearchAccessoryHooks();
+            if (!sbx_searchAccessoryHooksInstalled) {
+                for (NSNumber *delay in @[@0.5, @2.0, @5.0]) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                        (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                        dispatch_get_main_queue(), ^{
+                            SBXInstallSearchAccessoryHooks();
+                            SBXRefreshSearchPills();
+                        });
+                }
+            }
             %init(GLockScreenSeconds);
             %init(GMagSafeAnimation);
             %init(GFiveGA);
