@@ -61,6 +61,24 @@ extern NSString *const PSCellClassKey;
 
 // libroothide jbroot 经 dlsym 守卫解析，未预加载时扫描 RootHide jbroot 目录兜底
 static NSString *jbroot(NSString *path) {
+    // 设置页 bundle 就在当前 jbroot 内,dladdr 推导最可靠;与 Tweak 侧同一套,
+    // 避免 libroothide 未加载时扫描到残留 jbroot、写进另一份偏好文件,
+    // 表现为开关开了 SpringBoard 却读不到(双阴影只能开一个)
+    {
+        Dl_info info;
+        if (dladdr((void *)jbroot, &info) && info.dli_fname) {
+            NSString *imagePath = [NSString stringWithUTF8String:info.dli_fname];
+            NSRange marker = [imagePath rangeOfString:@"/.jbroot-"];
+            if (marker.location != NSNotFound) {
+                NSRange slash = [imagePath rangeOfString:@"/" options:0
+                    range:NSMakeRange(marker.location + 1,
+                                      imagePath.length - marker.location - 1)];
+                if (slash.location != NSNotFound)
+                    return [[imagePath substringToIndex:slash.location]
+                            stringByAppendingString:path];
+            }
+        }
+    }
     typedef NSString *(*SBJBRootFn)(NSString *);
     static SBJBRootFn fn;
     static dispatch_once_t once;
@@ -289,7 +307,12 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
     id value = SBLoadPrefs()[key];
     if (value && ![value isKindOfClass:[NSNumber class]] && ![value isKindOfClass:[NSString class]])
         value = nil; // 损坏偏好的数组/字典值会让开关 cell 崩
-    return value ?: [specifier propertyForKey:@"default"];
+    value = value ?: [specifier propertyForKey:@"default"];
+    // Dock 双阴影开关统一回 NSNumber bool,字符串 "0"/"1" 混排会让开关 cell 状态错位
+    if ([key isEqualToString:@"dockReflectionGaussianEnabled"] ||
+        [key isEqualToString:@"dockReflectionUltraClearEnabled"])
+        return @([value boolValue]);
+    return value;
 }
 
 // 0x75c4 — write path for all plist specifiers. Sanitizes some numeric keys, writes the whole plist atomically, posts Darwin notification,
@@ -324,8 +347,16 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
     NSMutableDictionary *changed = [NSMutableDictionary dictionary]; // key -> value, for UI sync
     if (newValue) prefs[key] = newValue; else [prefs removeObjectForKey:key];
 
-    // Dock 高斯/超清阴影可同时开启,不互斥
+    // Dock 高斯/超清阴影可同时开启,不互斥:写任一开关都保留另一个键原值,
+    // 写完按文件实际值同步两个开关 UI,不让界面显示与文件脱节
     if (!SBWritePrefsAndNotify(prefs)) { [self reloadSpecifiers]; return; } // 写失败回滚 UI,不假装已保存
+    if ([key isEqualToString:@"dockReflectionGaussianEnabled"] ||
+        [key isEqualToString:@"dockReflectionUltraClearEnabled"]) {
+        [self sb_updateVisibleSwitchForKey:@"dockReflectionGaussianEnabled"
+                                     value:[prefs[@"dockReflectionGaussianEnabled"] boolValue]];
+        [self sb_updateVisibleSwitchForKey:@"dockReflectionUltraClearEnabled"
+                                     value:[prefs[@"dockReflectionUltraClearEnabled"] boolValue]];
+    }
     [changed enumerateKeysAndObjectsUsingBlock:^(NSString *changedKey, NSNumber *changedValue, BOOL *stop) {
         [self sb_updateVisibleSwitchForKey:changedKey value:changedValue.boolValue];
     }];

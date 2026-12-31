@@ -5,6 +5,7 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <QuartzCore/QuartzCore.h>
 #import <CoreImage/CoreImage.h>
 #import <AudioToolbox/AudioToolbox.h>
@@ -24,6 +25,23 @@ static NSString *SBJBRootPath(NSString *path) {
         fn = (SBJBRootFn)dlsym(RTLD_DEFAULT, "__Z6jbrootP8NSString");
     });
     if (fn) return fn(path);
+    // 自身 dylib 就在当前 jbroot 内,dladdr 路径推导比扫描残留目录可靠,
+    // 与设置页同一套推导,保证两边读写同一份偏好文件
+    {
+        Dl_info info;
+        if (dladdr((void *)SBJBRootPath, &info) && info.dli_fname) {
+            NSString *imagePath = [NSString stringWithUTF8String:info.dli_fname];
+            NSRange marker = [imagePath rangeOfString:@"/.jbroot-"];
+            if (marker.location != NSNotFound) {
+                NSRange slash = [imagePath rangeOfString:@"/" options:0
+                    range:NSMakeRange(marker.location + 1,
+                                      imagePath.length - marker.location - 1)];
+                if (slash.location != NSNotFound)
+                    return [[imagePath substringToIndex:slash.location]
+                            stringByAppendingString:path];
+            }
+        }
+    }
     // libroothide 未预加载时扫描 RootHide 随机 jbroot 目录兜底
     NSString *bundleDir = @"/var/containers/Bundle/Application";
     // 与设置页 jbroot() 兜底一致:排序后取第一个已存在候选,避免两边选到
@@ -39,6 +57,21 @@ static NSString *SBJBRootPath(NSString *path) {
             return candidate;
     }
     return nil;
+}
+
+// 析构中对象不能建 weak 引用:weak_register_no_lock 会直接 abort。
+// SBIconView dealloc -> setIcon:animated: -> setCustomIconImageViewController:
+// 链路里会触发 Dock 倒影调度对正在析构的 iconView 建 __weak,实机崩溃实锤。
+// 所有建 weak / 弱表 addObject / 关联对象写入 / addSubview 的入口先查此守卫。
+static BOOL SBXObjectIsDeallocating(id obj) {
+    if (!obj || ![NSThread isMainThread]) return YES; // UIKit 入口应在主线程,非主线程直接放弃更新
+    SEL sel = NSSelectorFromString(@"_isDeallocating");
+    if ([obj respondsToSelector:sel])
+        return ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel);
+    return YES; // 私有方法不存在时 fail-closed:少刷新一次远好于崩 SpringBoard
+}
+static void SBXSetWeak(id __weak *slot, id obj) {
+    *slot = SBXObjectIsDeallocating(obj) ? nil : obj;
 }
 
 // __const double 真值:2026-12-31 从原包 com.wkk.systembox_1.5-8-23end deb 解出
@@ -79,7 +112,8 @@ BOOL SBIsWidgetIcon(id icon);                                   // 0x3f0f8
 NSString *SBIconLocationForIconView(id iconView);               // 0x3f1bc
 id SBEnsureDockReflectionView(id iconView, const void *key);    // 0x3fa28
 void SBLayoutDockReflection(id reflectionView, id iconView, id imageView,
-                            UIImage *image, BOOL enabled, double spacingOffset); // 0x3fd04
+                            UIImage *image, BOOL enabled, double spacingOffset,
+                            double expand); // 0x3fd04
 void SBRemoveDockReflection(id iconView);                       // 0x3f958
 BOOL SBIconViewNeedsDockReflection(id iconView);                // 0x4027c
 void SBScheduleDockReflectionUpdate(id iconView);               // 0x4041c
@@ -197,6 +231,22 @@ static NSDictionary *SBLoadPrefsDict(void) {
         if (currentPath.length) {
             NSDictionary *current = [NSDictionary dictionaryWithContentsOfFile:currentPath];
             if ([current isKindOfClass:[NSDictionary class]]) return current;
+        }
+    }
+    {
+        // 当前 jbroot 文件不存在时,扫描全部残留 jbroot 候选:排序后第一个
+        // 可读 plist 作为唯一来源,不与 CFPreferences/suite 合并(合并会让
+        // 旧键复活,双阴影只剩一个生效)
+        NSString *bundleDir = @"/var/containers/Bundle/Application";
+        NSArray *entries = [[[NSFileManager defaultManager]
+            contentsOfDirectoryAtPath:bundleDir error:nil]
+            sortedArrayUsingSelector:@selector(compare:)];
+        for (NSString *entry in entries) {
+            if (![entry hasPrefix:@".jbroot-"]) continue;
+            NSString *candidate = [[bundleDir stringByAppendingPathComponent:entry]
+                stringByAppendingString:@"/var/mobile/Library/Preferences/com.wkk.systembox.plist"];
+            NSDictionary *candidateDict = [NSDictionary dictionaryWithContentsOfFile:candidate];
+            if ([candidateDict isKindOfClass:[NSDictionary class]]) return candidateDict;
         }
     }
     NSMutableDictionary *dict = [NSMutableDictionary dictionary];
@@ -668,6 +718,15 @@ static BOOL SBXDockReflectionEnabled(void) {
     return sb_dockReflectionGaussianEnabled ||
            sb_dockReflectionUltraClearEnabled;
 }
+// Dock 图标弱注册表:偏好变更时立即刷新全部 Dock 图标的双层倒影,
+// 不等下一次 layoutSubviews——否则开第二个阴影要注销/重排才出现,
+// 表现为只能开一个。addObject 建 weak,析构中对象必须先挡掉。
+static NSHashTable *sb_dockIconViews;
+static void SBXRegisterDockIconView(id iconView) {
+    if (!iconView || SBXObjectIsDeallocating(iconView)) return;
+    if (!sb_dockIconViews) sb_dockIconViews = [NSHashTable weakObjectsHashTable];
+    [sb_dockIconViews addObject:iconView];
+}
 
 // SBOwningIconView 0x4097c(208B)：近似。沿 superview 找 SBIconView。
 id SBOwningIconView(id iconImageView) {
@@ -711,6 +770,7 @@ BOOL SBIconViewNeedsDockReflection(id iconView) {
 
 // SBEnsureDockReflectionView 0x3fa28(732B)：近似。
 id SBEnsureDockReflectionView(id iconView, const void *key) {
+    if (SBXObjectIsDeallocating(iconView)) return nil;
     if (![iconView isKindOfClass:[UIView class]]) return nil;
     const void *assocKey = key ?: &sbxKeyDockReflection;
     id existing = objc_getAssociatedObject(iconView, assocKey);
@@ -734,7 +794,9 @@ id SBEnsureDockReflectionView(id iconView, const void *key) {
 
 // SBLayoutDockReflection 0x3fd04(1400B)：近似。
 void SBLayoutDockReflection(id reflectionView, id iconView, id imageView,
-                            UIImage *image, BOOL enabled, double spacingOffset) {
+                            UIImage *image, BOOL enabled, double spacingOffset,
+                            double expand) {
+    if (SBXObjectIsDeallocating(iconView)) return;
     if (![reflectionView isKindOfClass:[UIView class]]) return;
     UIView *reflection = reflectionView;
     if (!enabled || !image) {
@@ -747,9 +809,12 @@ void SBLayoutDockReflection(id reflectionView, id iconView, id imageView,
         ? [(UIView *)imageView frame]
         : ([iconView isKindOfClass:[UIView class]]
                ? [(UIView *)iconView bounds] : CGRectZero);
-    CGRect frame = CGRectMake(iconFrame.origin.x,
+    // 高斯层 expand>0:比超清层大一圈,模糊光晕露在超清倒影外侧,
+    // 两层同 frame 时超清完全盖住高斯,双开也只看得见一层
+    CGRect frame = CGRectMake(iconFrame.origin.x - expand,
                               CGRectGetMaxY(iconFrame) + spacingOffset,
-                              iconFrame.size.width, iconFrame.size.height);
+                              iconFrame.size.width + expand * 2,
+                              iconFrame.size.height + expand);
     [reflection setFrame:frame];
     [reflection setBounds:CGRectMake(0, 0, frame.size.width, frame.size.height)];
     CALayer *layer = [reflection layer];
@@ -759,8 +824,10 @@ void SBLayoutDockReflection(id reflectionView, id iconView, id imageView,
     // 渐隐遮罩
     CAGradientLayer *mask = [CAGradientLayer layer];
     mask.frame = [reflection bounds];
-    mask.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.35].CGColor,
-                    (id)[UIColor clearColor].CGColor];
+    // 视图经 scale(1,-1) 翻转,mask 渐变也随之翻转:本地坐标下弱->强,
+    // 视觉上才是贴近图标处最强、向下渐隐(原写法强弱端反了)
+    mask.colors = @[(id)[UIColor clearColor].CGColor,
+                    (id)[UIColor colorWithWhite:1 alpha:0.35].CGColor];
     mask.startPoint = CGPointMake(0.5, 0);
     mask.endPoint = CGPointMake(0.5, 1);
     [layer setMask:mask];
@@ -770,7 +837,7 @@ void SBLayoutDockReflection(id reflectionView, id iconView, id imageView,
 
 // SBRemoveDockReflection 0x3f958(208B)：近似。
 void SBRemoveDockReflection(id iconView) {
-    if (!iconView) return;
+    if (!iconView || SBXObjectIsDeallocating(iconView)) return; // 析构中子视图随父视图一起释放,不必再动关联对象
     const void *keys[3] = {kSBDockReflectionGaussianKey, kSBDockReflectionUltraClearKey, &sbxKeyDockReflection};
     for (int i = 0; i < 3; i++) { const void *key = keys[i];
         UIImageView *reflection = objc_getAssociatedObject(iconView, key);
@@ -782,7 +849,7 @@ void SBRemoveDockReflection(id iconView) {
 
 // SBInvalidateDockReflection 0x40740(216B)：近似。递增代次使待执行更新失效。
 void SBInvalidateDockReflection(id iconView) {
-    if (!iconView) return;
+    if (!iconView || SBXObjectIsDeallocating(iconView)) return;
     SBXBumpDockReflectionGeneration(iconView);
     [objc_getAssociatedObject(iconView, kSBDockReflectionGaussianKey) setHidden:YES];
     [objc_getAssociatedObject(iconView, kSBDockReflectionUltraClearKey) setHidden:YES];
@@ -791,7 +858,7 @@ void SBInvalidateDockReflection(id iconView) {
 
 // SBClearDockReflection 0x40818(356B)：近似。
 void SBClearDockReflection(id iconView) {
-    if (!iconView) return;
+    if (!iconView || SBXObjectIsDeallocating(iconView)) return;
     SBXBumpDockReflectionGeneration(iconView);
     for (id reflection in @[objc_getAssociatedObject(iconView, kSBDockReflectionGaussianKey) ?: [NSNull null],
                             objc_getAssociatedObject(iconView, kSBDockReflectionUltraClearKey) ?: [NSNull null],
@@ -806,7 +873,9 @@ void SBClearDockReflection(id iconView) {
 // SBScheduleDockReflectionUpdate 0x4041c(516B)：近似。
 // 代次校验的异步更新：下一 runloop 若代次未变且仍需要倒影则布局。
 void SBScheduleDockReflectionUpdate(id iconView) {
-    if (!iconView || !SBXDockReflectionEnabled()) return;
+    if (!iconView || SBXObjectIsDeallocating(iconView)) return; // 析构中建 __weak 必崩,见 SBXObjectIsDeallocating
+    SBXRegisterDockIconView(iconView);
+    if (!SBXDockReflectionEnabled()) return;
     NSUInteger generation = SBXDockReflectionGeneration(iconView) + 1;
     objc_setAssociatedObject(iconView, &sbxKeyDockReflectionGen, @(generation),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -838,10 +907,25 @@ void SBScheduleDockReflectionUpdate(id iconView) {
                 @"systemBox_dockReflectionGaussianBlurImage")) ?: image;
         }
         SBLayoutDockReflection(gaussianView, strongIconView, imageView, blurred,
-                               gaussian, sb_dockReflectionGaussianSpacingOffset);
+                               gaussian, sb_dockReflectionGaussianSpacingOffset,
+                               (gaussian && ultraClear) ? 6 : 0);
         SBLayoutDockReflection(ultraView, strongIconView, imageView, image,
-                               ultraClear, sb_dockReflectionUltraClearSpacingOffset);
+                               ultraClear, sb_dockReflectionUltraClearSpacingOffset, 0);
+        // 确定性层级:高斯在下、超清在上,不随开启顺序翻转互相遮盖
+        if (gaussian && ultraClear &&
+            [gaussianView superview] == strongIconView &&
+            [ultraView superview] == strongIconView)
+            [strongIconView bringSubviewToFront:ultraView];
     });
+}
+// 偏好变更后立即刷新全部已注册 Dock 图标:开/关任一阴影都即时增删对应层
+static void SBXRefreshDockReflections(void) {
+    for (id iconView in [sb_dockIconViews allObjects]) {
+        if (SBXObjectIsDeallocating(iconView)) continue;
+        if ([iconView respondsToSelector:@selector(_systemBoxUpdateDockReflection)])
+            [iconView _systemBoxUpdateDockReflection];
+        SBScheduleDockReflectionUpdate(iconView);
+    }
 }
 
 // SBXHideView_3e4c4(116B)：精确（selector 确证）。
@@ -1466,6 +1550,8 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     return %orig(arg1);
 }
 %new - (void)_systemBoxUpdateDockReflection { // IMP 0x1ebb4 ctor 0x11a98
+    if (SBXObjectIsDeallocating(self)) return;
+    if (SBIsDockIconView(self)) SBXRegisterDockIconView(self);
     BOOL gaussian = sb_dockReflectionGaussianEnabled;
     BOOL ultraClear = sb_dockReflectionUltraClearEnabled;
     if ((!gaussian && !ultraClear) || !SBIsDockIconView(self)) { // helper 0x35d30
@@ -1489,9 +1575,13 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     UIImage *blurred = (gaussian && image)
         ? [image systemBox_dockReflectionGaussianBlurImage] : nil; // 0xdb50
     SBLayoutDockReflection(gaussianView, self, imageView, blurred,
-                           gaussian, sb_dockReflectionGaussianSpacingOffset);   // helper 0x3fd04
+                           gaussian, sb_dockReflectionGaussianSpacingOffset,
+                           (gaussian && ultraClear) ? 6 : 0);   // helper 0x3fd04
     SBLayoutDockReflection(ultraView, self, imageView, image,
-                           ultraClear, sb_dockReflectionUltraClearSpacingOffset);
+                           ultraClear, sb_dockReflectionUltraClearSpacingOffset, 0);
+    if (gaussian && ultraClear &&
+        [gaussianView superview] == self && [ultraView superview] == self)
+        [self bringSubviewToFront:ultraView]; // 高斯在下、超清在上
 }
 %end
 %end
@@ -1568,6 +1658,8 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 // IMP 0x1f168 (reconstructed, see analysis/reconstruction/)
 - (void)layoutSubviews {
     %orig;
+    if (SBXObjectIsDeallocating(self)) return;
+    if (SBIsDockIconView(self)) SBXRegisterDockIconView(self); // 双关时也要注册,偏好变更开阴影才能即时刷新
     if (!sb_dockReflectionGaussianEnabled && !sb_dockReflectionUltraClearEnabled) {
         if (objc_getAssociatedObject(self, kSBDockReflectionGaussianKey) ||
             objc_getAssociatedObject(self, kSBDockReflectionUltraClearKey))
@@ -1623,8 +1715,9 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 // IMP 0x1f430 (reconstructed, see analysis/reconstruction/)
 - (void)layoutSubviews {
     %orig;
-    if (!sb_dockReflectionGaussianEnabled && !sb_dockReflectionUltraClearEnabled) return;
     id iconView = SBOwningIconView(self);
+    if (iconView && SBIsDockIconView(iconView)) SBXRegisterDockIconView(iconView);
+    if (!sb_dockReflectionGaussianEnabled && !sb_dockReflectionUltraClearEnabled) return;
     if (iconView) {
         [iconView _systemBoxUpdateDockReflection];
         if (SBIconViewNeedsDockReflection(iconView)) {
@@ -1802,7 +1895,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 // IMP 0x258cc (reconstructed, see analysis/reconstruction/)
 - (id)init {
     id result = %orig;
-    if (result) sbx_masterList_74408 = result;
+    if (result) SBXSetWeak(&sbx_masterList_74408, result);
     return result;
 }
 %end
@@ -1815,22 +1908,22 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 - (id)init {
     id result = %orig;
     if ([result isKindOfClass:[NCNotificationStructuredListViewController class]])
-        sbx_notifListVC_74400 = result;
+        SBXSetWeak(&sbx_notifListVC_74400, result);
     return result;
 }
 // IMP 0x25980 (reconstructed, see analysis/reconstruction/)
 - (void)viewDidLoad {
     %orig;
-    sbx_notifListVC_74400 = self;
+    SBXSetWeak(&sbx_notifListVC_74400, self);
     if ([self respondsToSelector:@selector(masterList)]) {
         id masterList = [self masterList];
-        if (masterList) sbx_masterList_74408 = masterList;
+        if (masterList) SBXSetWeak(&sbx_masterList_74408, masterList);
     }
 }
 // IMP 0x25a48 (reconstructed, see analysis/reconstruction/)
 - (void)setMasterList:(id)arg1 {
     %orig(arg1);
-    if (arg1) sbx_masterList_74408 = arg1;
+    if (arg1) SBXSetWeak(&sbx_masterList_74408, arg1);
 }
 %end
 %end
@@ -1872,12 +1965,12 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
 // IMP 0x25ad4 (reconstructed, see analysis/reconstruction/)
 - (void)viewWillAppear:(BOOL)arg1 {
     %orig(arg1);
-    sbx_coverSheetVC2_743f8 = self;
+    SBXSetWeak(&sbx_coverSheetVC2_743f8, self);
     SBXApplyLockScreenBottomCorners(self);
 }
 - (void)viewDidAppear:(BOOL)arg1 {
     %orig(arg1);
-    sbx_coverSheetVC2_743f8 = self;
+    SBXSetWeak(&sbx_coverSheetVC2_743f8, self);
     SBXApplyLockScreenBottomCorners(self);
     if (sb_twoFingerDoubleTapClearNotifications)
         SBXInstallTwoFingerClearOnView_375a4([self view]);
@@ -1887,7 +1980,7 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
 // IMP 0x25b80 (reconstructed, see analysis/reconstruction/)
 - (void)viewDidLayoutSubviews {
     %orig;
-    sbx_coverSheetVC2_743f8 = self;
+    SBXSetWeak(&sbx_coverSheetVC2_743f8, self);
     SBXApplyLockScreenBottomCorners(self);
     if (sb_twoFingerDoubleTapClearNotifications)
         SBXInstallTwoFingerClearOnView_375a4([self view]);
@@ -2258,14 +2351,14 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
     if (!(fake >= 1 && fake <= 101)) SBHelper_0x3855c(self);
     %orig(arg1, arg2);
     if (!sb_batteryPercentViews) sb_batteryPercentViews = [NSHashTable weakObjectsHashTable];
-    [sb_batteryPercentViews addObject:self];
+    if (!SBXObjectIsDeallocating(self)) [sb_batteryPercentViews addObject:self];
     fake = sb_fakeBatteryPercent;
     if (fake >= 1 && fake <= 100) SBHelper_0x38a7c(self);
 }
 // IMP 0x2f028 (reconstructed, see analysis/reconstruction/)
 - (id)contentsImage {
     if (!sb_batteryPercentViews) sb_batteryPercentViews = [NSHashTable weakObjectsHashTable];
-    [sb_batteryPercentViews addObject:self];
+    if (!SBXObjectIsDeallocating(self)) [sb_batteryPercentViews addObject:self];
     int fake = sb_fakeBatteryPercent;
     if (fake >= 1 && fake <= 100) SBHelper_0x38a7c(self);
     return %orig;
@@ -2274,7 +2367,7 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
 - (void)didMoveToWindow {
     %orig;
     if (!sb_batteryPercentViews) sb_batteryPercentViews = [NSHashTable weakObjectsHashTable];
-    [sb_batteryPercentViews addObject:self];
+    if (!SBXObjectIsDeallocating(self)) [sb_batteryPercentViews addObject:self];
     int fake = sb_fakeBatteryPercent;
     if (fake >= 1 && fake <= 100) SBHelper_0x38a7c(self);
     else SBHelper_0x3855c(self);
@@ -2356,6 +2449,7 @@ void SBXHideBrandingBadges_4595c(id badgedIconView) {
 
 // SBHelper_0x390d8(968B)：近似。控制中心滑杆百分比标签（%ld%% 确证）。
 static void SBHelper_0x390d8(id sliderView) {
+    if (SBXObjectIsDeallocating(sliderView)) return;
     if (![sliderView isKindOfClass:[UIView class]]) return;
     UIView *host = sliderView;
     UILabel *label = objc_getAssociatedObject(sliderView,
@@ -2375,7 +2469,7 @@ static void SBHelper_0x390d8(id sliderView) {
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         static NSHashTable *sliderViews;
         if (!sliderViews) sliderViews = [NSHashTable weakObjectsHashTable];
-        [sliderViews addObject:sliderView];
+        if (!SBXObjectIsDeallocating(sliderView)) [sliderViews addObject:sliderView];
     }
     double value = 0;
     SEL valueSel = @selector(value);
@@ -2407,6 +2501,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
                            CFDictionaryRef userInfo) { // 0x19988,1948B
     SBLoadPrefs(); // 只重读全局并刷新 UI,不补装 hook(报告 §1.4)
     dispatch_async(dispatch_get_main_queue(), ^{
+        SBXRefreshDockReflections(); // Dock 双阴影开/关即时增删对应层,不等重排/注销
         if (sbx_coverSheetVC2_743f8)
             SBXApplyLockScreenBottomCorners(sbx_coverSheetVC2_743f8);
         for (id v in [sb_batteryPercentViews allObjects]) {

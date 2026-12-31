@@ -68,7 +68,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>给 Dock 图标下方添加倒影阴影；间距填 0 表示不偏移，调整间距建议注销生效。</string>
+			<string>给 Dock 图标下方添加倒影阴影，高斯与超清可同时开启；间距填 0 表示不偏移。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
