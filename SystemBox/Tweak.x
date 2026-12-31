@@ -2851,8 +2851,8 @@ static BOOL sbx_brightnessLayoutBusy = NO;
 static NSInteger sbx_brightnessAttempts = 0;
 static const void *kSBXWhiteSlider = &kSBXWhiteSlider;
 static const void *kSBXNightSlider = &kSBXNightSlider;
-static const void *kSBXWhiteButtonBox = &kSBXWhiteButtonBox;
-static const void *kSBXNightButtonBox = &kSBXNightButtonBox;
+static const void *kSBXWhiteButtonVC = &kSBXWhiteButtonVC;
+static const void *kSBXNightButtonVC = &kSBXNightButtonVC;
 static const void *kSBXNativeSliderFrame = &kSBXNativeSliderFrame;
 static const void *kSBXSliderEditing = &kSBXSliderEditing;
 static const void *kSBXOurSliderTag = &kSBXOurSliderTag;
@@ -3029,10 +3029,8 @@ static void SBXSetSliderValue(id slider, float value) {
     if (!slider || !isfinite(value)) return;
     value = MAX(0.0f, MIN(1.0f, value));
     if (fabsf(SBXSliderValue(slider) - value) < 0.001f) return;
-    SEL animatedSel = NSSelectorFromString(@"setValue:animated:");
-    if ([slider respondsToSelector:animatedSel])
-        ((void (*)(id, SEL, float, BOOL))objc_msgSend)(slider, animatedSel, value, NO);
-    else if ([slider respondsToSelector:@selector(setValue:)])
+    // 原包只发无动画 setValue:,不用 setValue:animated:
+    if ([slider respondsToSelector:@selector(setValue:)])
         ((void (*)(id, SEL, float))objc_msgSend)(slider, @selector(setValue:), value);
 }
 static UIView *SBXFindNativeBrightnessSlider(UIView *view) {
@@ -3077,13 +3075,18 @@ static UIView *SBXFindNativeBrightnessSliderInWindow(UIView *root) {
     }
     return best;
 }
-static id SBXMakeSideSlider(id vc, NSString *symbol, SEL changeSel) {
+// 原包滑条就是 [CCUIContinuousSliderView new],外观全靠 -init 默认构造,
+// 不用 initWithFrame:,滑条内不加任何 glyph(图标只在上方原生圆钮里)
+static id SBXMakeSideSlider(id vc, SEL changeSel) {
     Class cls = NSClassFromString(@"CCUIContinuousSliderView");
     if (!cls) return nil;
-    id slider = [[cls alloc] initWithFrame:CGRectZero];
+    id slider = [cls new];
     if (!slider) return nil;
     objc_setAssociatedObject(slider, kSBXOurSliderTag, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [slider setTranslatesAutoresizingMaskIntoConstraints:YES];
+    SEL glyphSel = NSSelectorFromString(@"setGlyphVisible:");
+    if ([slider respondsToSelector:glyphSel])
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(slider, glyphSel, NO);
     if ([slider isKindOfClass:[UIControl class]]) {
         [(UIControl *)slider addTarget:vc action:changeSel
                       forControlEvents:UIControlEventValueChanged];
@@ -3095,54 +3098,132 @@ static id SBXMakeSideSlider(id vc, NSString *symbol, SEL changeSel) {
                                        UIControlEventTouchUpOutside |
                                        UIControlEventTouchCancel];
     }
-    UIImageView *glyph = [[UIImageView alloc] initWithFrame:CGRectZero];
-    UIImageSymbolConfiguration *config =
-        [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold];
-    glyph.image = [[UIImage systemImageNamed:symbol withConfiguration:config]
-                   imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-    glyph.tintColor = [UIColor whiteColor];
-    glyph.contentMode = UIViewContentModeScaleAspectFit;
-    glyph.userInteractionEnabled = NO;
-    glyph.layer.shadowColor = [UIColor blackColor].CGColor;
-    glyph.layer.shadowOpacity = 0.35;
-    glyph.layer.shadowRadius = 2;
-    glyph.layer.shadowOffset = CGSizeZero;
-    glyph.tag = 0x5B58;
-    [slider addSubview:glyph];
     return slider;
 }
-static UIView *SBXMakeSideButtonBox(id vc, NSString *symbol, NSString *title, SEL action) {
-    UIView *box = [[UIView alloc] initWithFrame:CGRectZero];
-    box.backgroundColor = [UIColor clearColor];
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
-    button.tag = 0x5B59;
-    UIImageSymbolConfiguration *config =
-        [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold];
-    [button setImage:[[UIImage systemImageNamed:symbol withConfiguration:config]
-                      imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]
-            forState:UIControlStateNormal];
-    button.tintColor = [UIColor whiteColor];
-    button.backgroundColor = [UIColor colorWithWhite:1 alpha:0.28];
-    button.layer.cornerRadius = 22;
-    button.layer.masksToBounds = YES;
-    button.accessibilityLabel = title;
-    [button addTarget:vc action:action forControlEvents:UIControlEventTouchUpInside];
-    [box addSubview:button];
-    UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
-    label.tag = 0x5B5A;
-    label.text = title;
-    label.font = [UIFont systemFontOfSize:12];
-    label.textColor = [UIColor whiteColor];
-    label.textAlignment = NSTextAlignmentCenter;
-    label.userInteractionEnabled = NO;
-    [box addSubview:label];
-    return box;
+static UIView *SBXButtonVCView(id btnVC) {
+    if (![btnVC isKindOfClass:[UIViewController class]]) return nil;
+    UIView *view = nil;
+    @try { view = [(UIViewController *)btnVC view]; } @catch (__unused NSException *e) {}
+    return [view isKindOfClass:[UIView class]] ? view : nil;
 }
-static void SBXUpdateSideButtonBox(UIView *box, BOOL enabled, UIColor *onColor) {
-    UIButton *button = [box viewWithTag:0x5B59];
-    if ([button isKindOfClass:[UIButton class]])
-        button.backgroundColor = enabled ? onColor
-                                         : [UIColor colorWithWhite:1 alpha:0.28];
+// 原生圆钮 CCUILabeledRoundButtonViewController,动态解析 fail-closed:
+// 类/init/glyph 任一缺失就回退无按钮,绝不崩 SpringBoard。返回的 VC 由
+// 调用方用 associated object 强引用防释放,view 挂到展开页 root。
+static id SBXMakeSideButtonVC(id vc, NSString *symbol, NSString *title,
+                              UIColor *highlightColor, SEL action) {
+    Class cls = NSClassFromString(@"CCUILabeledRoundButtonViewController");
+    SEL initSel = NSSelectorFromString(@"initWithGlyphImage:highlightColor:useLightStyle:");
+    UIImage *glyph = [UIImage systemImageNamed:symbol];
+    if (!cls || !glyph || ![cls instancesRespondToSelector:initSel]) return nil;
+    id btnVC = nil;
+    @try {
+        // 强引用承接 alloc 再赋值 init 结果,ARC  retain/release 自行配平
+        btnVC = [cls alloc];
+        btnVC = ((id (*)(id, SEL, id, id, BOOL))objc_msgSend)(
+            btnVC, initSel, glyph, highlightColor, NO);
+    } @catch (__unused NSException *e) { return nil; }
+    UIView *view = SBXButtonVCView(btnVC);
+    if (!btnVC || !view) return nil;
+    @try {
+        ((void (*)(id, SEL, id))objc_msgSend)(btnVC, @selector(setTitle:), title);
+        SEL labelsSel = NSSelectorFromString(@"setLabelsVisible:");
+        if ([btnVC respondsToSelector:labelsSel])
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(btnVC, labelsSel, YES);
+        SEL subtitleSel = NSSelectorFromString(@"setSubtitle:");
+        if ([btnVC respondsToSelector:subtitleSel])
+            ((void (*)(id, SEL, id))objc_msgSend)(btnVC, subtitleSel, @"关闭");
+    } @catch (__unused NSException *e) {}
+    [view setTranslatesAutoresizingMaskIntoConstraints:YES];
+    [view setUserInteractionEnabled:YES];
+    [view setAccessibilityLabel:title];
+    // 点按接线:优先 VC 转发 addTarget,其次 view 本体/子孙 UIControl,
+    // 都没有才挂 tap 手势(不取消原触摸,保留原生按压反馈)
+    SEL addTargetSel = NSSelectorFromString(@"addTarget:action:forControlEvents:");
+    BOOL wired = NO;
+    @try {
+        if ([btnVC respondsToSelector:addTargetSel]) {
+            ((void (*)(id, SEL, id, SEL, NSUInteger))objc_msgSend)(
+                btnVC, addTargetSel, vc, action, UIControlEventTouchUpInside);
+            wired = YES;
+        }
+    } @catch (__unused NSException *e) {}
+    if (!wired && [view isKindOfClass:[UIControl class]]) {
+        [(UIControl *)view addTarget:vc action:action
+                    forControlEvents:UIControlEventTouchUpInside];
+        wired = YES;
+    }
+    if (!wired) {
+        NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithArray:view.subviews];
+        while (stack.count && !wired) {
+            UIView *v = stack.firstObject;
+            [stack removeObjectAtIndex:0];
+            if ([v isKindOfClass:[UIControl class]]) {
+                [(UIControl *)v addTarget:vc action:action
+                         forControlEvents:UIControlEventTouchUpInside];
+                wired = YES;
+            } else {
+                [stack addObjectsFromArray:v.subviews];
+            }
+        }
+    }
+    if (!wired) {
+        UITapGestureRecognizer *tap =
+            [[UITapGestureRecognizer alloc] initWithTarget:vc action:action];
+        tap.cancelsTouchesInView = NO;
+        [view addGestureRecognizer:tap];
+    }
+    return btnVC;
+}
+// 状态刷新参照原生:subtitle 打开/关闭,开启高亮色、关闭灰(highlight)
+static void SBXUpdateSideButtonVC(id btnVC, BOOL enabled) {
+    if (!btnVC) return;
+    @try {
+        SEL subtitleSel = NSSelectorFromString(@"setSubtitle:");
+        if ([btnVC respondsToSelector:subtitleSel])
+            ((void (*)(id, SEL, id))objc_msgSend)(
+                btnVC, subtitleSel, enabled ? @"打开" : @"关闭");
+        SEL highlightSel = NSSelectorFromString(@"setHighlighted:");
+        if ([btnVC respondsToSelector:highlightSel])
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(btnVC, highlightSel, enabled);
+        UIView *view = SBXButtonVCView(btnVC);
+        if (view && [view respondsToSelector:highlightSel])
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(view, highlightSel, enabled);
+    } @catch (__unused NSException *e) {}
+}
+// 原生 glyph package 显隐:启用且布局成功才藏,关开关/布局失败恢复
+static void SBXSetPackageViewHidden(id vc, BOOL hidden) {
+    @try {
+        id packageView = [vc valueForKey:@"_packageView"];
+        if ([packageView isKindOfClass:[UIView class]])
+            [(UIView *)packageView setHidden:hidden];
+    } @catch (__unused NSException *e) {}
+}
+// 按钮尺寸参照 footer styleModeButton.view,取不到宽用 64
+static CGSize SBXSideButtonSize(id vc, UIView *btnView) {
+    CGFloat width = 0, height = 0;
+    @try {
+        id styleButton = nil;
+        for (NSString *key in @[@"styleModeButton", @"_styleModeButton"]) {
+            @try { styleButton = [vc valueForKey:key]; } @catch (__unused NSException *e) {}
+            if (styleButton) break;
+        }
+        UIView *styleView = [styleButton isKindOfClass:[UIView class]]
+            ? (UIView *)styleButton : SBXButtonVCView(styleButton);
+        width = styleView.bounds.size.width;
+        height = styleView.bounds.size.height;
+    } @catch (__unused NSException *e) {}
+    if (!(width >= 40 && width <= 160)) width = 64;
+    if (!(height >= 44 && height <= 220)) {
+        height = btnView.bounds.size.height;
+        if (!(height >= 44 && height <= 220)) {
+            CGSize fit = CGSizeZero;
+            @try { fit = [btnView sizeThatFits:CGSizeMake(width, 1000)]; }
+            @catch (__unused NSException *e) {}
+            height = (fit.height >= 44 && fit.height <= 220)
+                ? fit.height : width + 28; // 圆钮 + 标题/副标题两行
+        }
+    }
+    return CGSizeMake(width, height);
 }
 static void SBXLayoutBrightnessSliders(id vc);
 static void SBXRefreshBrightnessValues(id vc) {
@@ -3153,10 +3234,13 @@ static void SBXRefreshBrightnessValues(id vc) {
         SBXSetSliderValue(white, SBXWhitePointSliderValue());
     if (night && !objc_getAssociatedObject(night, kSBXSliderEditing))
         SBXSetSliderValue(night, SBXNightShiftStrength());
-    SBXUpdateSideButtonBox(objc_getAssociatedObject(vc, kSBXWhiteButtonBox),
-                           SBXWhitePointEnabled(), [UIColor systemBlueColor]);
-    SBXUpdateSideButtonBox(objc_getAssociatedObject(vc, kSBXNightButtonBox),
-                           SBXNightShiftEnabled(), [UIColor systemOrangeColor]);
+    SBXUpdateSideButtonVC(objc_getAssociatedObject(vc, kSBXWhiteButtonVC),
+                          SBXWhitePointEnabled());
+    SBXUpdateSideButtonVC(objc_getAssociatedObject(vc, kSBXNightButtonVC),
+                          SBXNightShiftEnabled());
+    // 左右百分比:值没变时 setValue: 早退不触发 hook,这里补刷一次
+    if (white) SBHelper_0x390d8(white);
+    if (night) SBHelper_0x390d8(night);
 }
 static void SBXSetFrameIfNeeded(UIView *view, CGRect frame) {
     if (view && !CGRectEqualToRect(view.frame, frame)) view.frame = frame;
@@ -3184,35 +3268,51 @@ static void SBXLayoutBrightnessSliders(id vc) {
     @try {
         id white = objc_getAssociatedObject(vc, kSBXWhiteSlider);
         id night = objc_getAssociatedObject(vc, kSBXNightSlider);
-        UIView *whiteBox = objc_getAssociatedObject(vc, kSBXWhiteButtonBox);
-        UIView *nightBox = objc_getAssociatedObject(vc, kSBXNightButtonBox);
+        id whiteBtnVC = objc_getAssociatedObject(vc, kSBXWhiteButtonVC);
+        id nightBtnVC = objc_getAssociatedObject(vc, kSBXNightButtonVC);
+        UIView *whiteBtnView = SBXButtonVCView(whiteBtnVC);
+        UIView *nightBtnView = SBXButtonVCView(nightBtnVC);
         UIView *whiteMat = objc_getAssociatedObject(vc, kSBXWhiteMaterial);
         UIView *nightMat = objc_getAssociatedObject(vc, kSBXNightMaterial);
         if (!sb_brightnessEnhanceEnabled) {
+            // 关开关恢复原生:packageView 显示,左右滑条/材质/按钮全藏
             for (UIView *v in @[white ?: [NSNull null], night ?: [NSNull null],
-                                whiteBox ?: [NSNull null], nightBox ?: [NSNull null],
+                                whiteBtnView ?: [NSNull null],
+                                nightBtnView ?: [NSNull null],
                                 whiteMat ?: [NSNull null], nightMat ?: [NSNull null]])
                 if ([v isKindOfClass:[UIView class]]) [v setHidden:YES];
+            if (white) SBHelper_0x390d8(white); // 左右百分比一并隐藏
+            if (night) SBHelper_0x390d8(night);
+            SBXSetPackageViewHidden(vc, NO);
             return;
         }
         (void)SBXWhitePointAvailable(); (void)SBXNightShiftAvailable();
         if (!white) {
-            white = SBXMakeSideSlider(vc, @"eye.fill", @selector(sbx_whitePointSliderChanged:));
+            white = SBXMakeSideSlider(vc, @selector(sbx_whitePointSliderChanged:));
             if (white) objc_setAssociatedObject(vc, kSBXWhiteSlider, white, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (!night) {
-            night = SBXMakeSideSlider(vc, @"moon.fill", @selector(sbx_nightShiftSliderChanged:));
+            night = SBXMakeSideSlider(vc, @selector(sbx_nightShiftSliderChanged:));
             if (night) objc_setAssociatedObject(vc, kSBXNightSlider, night, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        if (!whiteBox && white) {
-            whiteBox = SBXMakeSideButtonBox(vc, @"eye.fill", @"降低白点",
-                                            @selector(sbx_whitePointButtonPressed:));
-            objc_setAssociatedObject(vc, kSBXWhiteButtonBox, whiteBox, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // 原生圆钮:白点 sun.haze.fill + 蓝,夜览 moon.fill + 橙,不偷 footer 按钮
+        if (!whiteBtnVC && white) {
+            whiteBtnVC = SBXMakeSideButtonVC(vc, @"sun.haze.fill", @"降低白点值",
+                                             [UIColor systemBlueColor],
+                                             @selector(sbx_whitePointButtonPressed:));
+            if (whiteBtnVC)
+                objc_setAssociatedObject(vc, kSBXWhiteButtonVC, whiteBtnVC,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            whiteBtnView = SBXButtonVCView(whiteBtnVC);
         }
-        if (!nightBox && night) {
-            nightBox = SBXMakeSideButtonBox(vc, @"moon.fill", @"夜览",
-                                            @selector(sbx_nightShiftButtonPressed:));
-            objc_setAssociatedObject(vc, kSBXNightButtonBox, nightBox, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!nightBtnVC && night) {
+            nightBtnVC = SBXMakeSideButtonVC(vc, @"moon.fill", @"夜览",
+                                             [UIColor systemOrangeColor],
+                                             @selector(sbx_nightShiftButtonPressed:));
+            if (nightBtnVC)
+                objc_setAssociatedObject(vc, kSBXNightButtonVC, nightBtnVC,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            nightBtnView = SBXButtonVCView(nightBtnVC);
         }
         if (!whiteMat && white) {
             whiteMat = SBXMakeSideMaterial();
@@ -3222,24 +3322,10 @@ static void SBXLayoutBrightnessSliders(id vc) {
             nightMat = SBXMakeSideMaterial();
             if (nightMat) objc_setAssociatedObject(vc, kSBXNightMaterial, nightMat, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        // 原包只藏原生 glyph package 一个,不全树扫描(会误伤 footer 圆钮 glyph)
-        @try {
-            id packageView = [vc valueForKey:@"_packageView"];
-            if ([packageView isKindOfClass:[UIView class]])
-                [(UIView *)packageView setHidden:YES];
-        } @catch (__unused NSException *e) {}
-        // 层级:材质垫底,滑条其上,按钮最上;原生滑条在父级容器全程不碰
-        for (UIView *v in @[whiteMat ?: [NSNull null], nightMat ?: [NSNull null],
-                            white ?: [NSNull null], night ?: [NSNull null],
-                            whiteBox ?: [NSNull null], nightBox ?: [NSNull null]]) {
-            if (![v isKindOfClass:[UIView class]]) continue;
-            if (v.superview != root) [root addSubview:v];
-            [root bringSubviewToFront:v];
-            [v setHidden:NO];
-        }
         // 原包几何:以展开单模块尺寸 W/H/R 为基准,不用 root.bounds 三等分。
         // 侧滑条 0.66W x 0.66H,中心距中轴 W-7,垂直居中(横屏下移 H/6),
         // 开关按钮在滑条上方 H/12,圆角 0.66R,滑条内无 glyph。
+        // 几何拿不到就回退原生(packageView 恢复、左右件隐藏),不留半成品。
         typedef CGFloat (*SBXDimFn)(void);
         SBXDimFn widthFn = (SBXDimFn)dlsym(RTLD_DEFAULT,
             "CCUISliderExpandedContentModuleWidth");
@@ -3247,9 +3333,17 @@ static void SBXLayoutBrightnessSliders(id vc) {
             "CCUISliderExpandedContentModuleHeight");
         SBXDimFn radiusFn = (SBXDimFn)dlsym(RTLD_DEFAULT,
             "CCUISliderExpandedModuleContinuousCornerRadius");
-        if (!widthFn || !heightFn) return;
-        CGFloat W = widthFn(), H = heightFn();
-        if (!(W > 0) || !(H > 0)) return;
+        CGFloat W = widthFn ? widthFn() : 0;
+        CGFloat H = heightFn ? heightFn() : 0;
+        if (!(W > 0) || !(H > 0) || (!white && !night)) {
+            for (UIView *v in @[white ?: [NSNull null], night ?: [NSNull null],
+                                whiteBtnView ?: [NSNull null],
+                                nightBtnView ?: [NSNull null],
+                                whiteMat ?: [NSNull null], nightMat ?: [NSNull null]])
+                if ([v isKindOfClass:[UIView class]]) [v setHidden:YES];
+            SBXSetPackageViewHidden(vc, NO);
+            return;
+        }
         BOOL portrait = YES;
         typedef BOOL (*SBXPortraitFn)(id);
         SBXPortraitFn portraitFn = (SBXPortraitFn)dlsym(RTLD_DEFAULT,
@@ -3263,6 +3357,7 @@ static void SBXLayoutBrightnessSliders(id vc) {
                                        sliderW, sliderH);
         CGRect nightFrame = CGRectMake(cx + dx - sliderW / 2.0, cy - sliderH / 2.0,
                                        sliderW, sliderH);
+        // 材质与滑条同 frame 垫底,同圆角 0.66R
         SBXSetFrameIfNeeded(whiteMat, whiteFrame);
         SBXSetFrameIfNeeded(nightMat, nightFrame);
         SBXSetFrameIfNeeded(white, whiteFrame);
@@ -3274,32 +3369,53 @@ static void SBXLayoutBrightnessSliders(id vc) {
                 if ([sl respondsToSelector:sel])
                     ((void (*)(id, SEL, CGFloat))objc_msgSend)(sl, sel, r);
             SEL msel = NSSelectorFromString(@"_setContinuousCornerRadius:");
-            for (id m in @[whiteMat ?: [NSNull null], nightMat ?: [NSNull null]])
-                if ([m respondsToSelector:msel])
+            for (UIView *m in @[whiteMat ?: [NSNull null], nightMat ?: [NSNull null]]) {
+                if (![m isKindOfClass:[UIView class]]) continue;
+                if ([m respondsToSelector:msel]) {
                     ((void (*)(id, SEL, CGFloat))objc_msgSend)(m, msel, r);
+                } else {
+                    // 兜底防方角露出:layer 圆角 + continuous + 裁剪
+                    m.layer.cornerRadius = r;
+                    m.layer.cornerCurve = kCACornerCurveContinuous;
+                    m.layer.masksToBounds = YES;
+                }
+            }
         }
-        for (id sl in @[white ?: [NSNull null], night ?: [NSNull null]]) {
-            if (![sl isKindOfClass:[UIView class]]) continue;
-            UIView *glyph = [(UIView *)sl viewWithTag:0x5B58];
-            [glyph setHidden:YES]; // 原包滑条内无 glyph,图标只在上方按钮
-        }
-        // 按钮盒在滑条上方:底边 = 滑条顶 - H/12
-        CGFloat boxH = 64;
-        for (NSArray *pair in @[@[whiteBox ?: [NSNull null], @(CGRectGetMidX(whiteFrame)),
+        SEL glyphSel = NSSelectorFromString(@"setGlyphVisible:");
+        for (id sl in @[white ?: [NSNull null], night ?: [NSNull null]])
+            if ([sl respondsToSelector:glyphSel])
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(sl, glyphSel, NO);
+        // 原生圆钮在滑条上方:centerX=滑条 centerX,底边=滑条顶-H/12,
+        // 宽=styleModeButton.view.width(取不到 64)
+        for (NSArray *pair in @[@[whiteBtnView ?: [NSNull null],
+                                  @(CGRectGetMidX(whiteFrame)),
                                   @(CGRectGetMinY(whiteFrame))],
-                                @[nightBox ?: [NSNull null], @(CGRectGetMidX(nightFrame)),
+                                @[nightBtnView ?: [NSNull null],
+                                  @(CGRectGetMidX(nightFrame)),
                                   @(CGRectGetMinY(nightFrame))]]) {
-            UIView *box = pair[0];
-            if (![box isKindOfClass:[UIView class]]) continue;
+            UIView *btnView = pair[0];
+            if (![btnView isKindOfClass:[UIView class]]) continue;
+            CGSize btnSize = SBXSideButtonSize(vc, btnView);
             CGFloat midX = [pair[1] doubleValue];
             CGFloat top = [pair[2] doubleValue];
-            SBXSetFrameIfNeeded(box, CGRectMake(midX - sliderW / 2.0,
-                                                top - H / 12.0 - boxH, sliderW, boxH));
-            UIButton *button = [box viewWithTag:0x5B59];
-            UILabel *label = [box viewWithTag:0x5B5A];
-            SBXSetFrameIfNeeded(button, CGRectMake((sliderW - 44) / 2, 0, 44, 44));
-            SBXSetFrameIfNeeded(label, CGRectMake(0, 46, sliderW, 16));
+            SBXSetFrameIfNeeded(btnView,
+                CGRectMake(midX - btnSize.width / 2.0,
+                           top - H / 12.0 - btnSize.height,
+                           btnSize.width, btnSize.height));
         }
+        // 层级:材质垫底,滑条其上,按钮最上;原生滑条在父级容器全程不碰。
+        // 布局成功才藏原生 glyph package(只藏它一个,不全树扫描,
+        // 会误伤 footer 圆钮 glyph)
+        for (UIView *v in @[whiteMat ?: [NSNull null], nightMat ?: [NSNull null],
+                            white ?: [NSNull null], night ?: [NSNull null],
+                            whiteBtnView ?: [NSNull null],
+                            nightBtnView ?: [NSNull null]]) {
+            if (![v isKindOfClass:[UIView class]]) continue;
+            if (v.superview != root) [root addSubview:v];
+            [root bringSubviewToFront:v];
+            [v setHidden:NO];
+        }
+        SBXSetPackageViewHidden(vc, YES);
         SBXRefreshBrightnessValues(vc);
     } @catch (__unused NSException *e) {
     } @finally {
@@ -3314,8 +3430,8 @@ static void sbx_whitePointSliderChanged(id self, SEL _cmd, id sender) {
 }
 static void sbx_nightShiftSliderChanged(id self, SEL _cmd, id sender) {
     SBXSetNightShiftStrength(SBXSliderValue(sender), NO);
-    SBXUpdateSideButtonBox(objc_getAssociatedObject(self, kSBXNightButtonBox),
-                           SBXNightShiftEnabled(), [UIColor systemOrangeColor]);
+    SBXUpdateSideButtonVC(objc_getAssociatedObject(self, kSBXNightButtonVC),
+                          SBXNightShiftEnabled());
 }
 static void sbx_sliderEditingDidBegin(id self, SEL _cmd, id sender) {
     objc_setAssociatedObject(sender, kSBXSliderEditing, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -4462,7 +4578,16 @@ void SBXHideBrandingBadges_4595c(id badgedIconView) {
 // SBHelper_0x390d8(968B)：近似。控制中心滑杆百分比标签（%ld%% 确证）。
 static NSHashTable *sbx_ccSliderViews;
 static void SBHelper_0x390d8(id sliderView) {
-    if (objc_getAssociatedObject(sliderView, kSBXOurSliderTag)) return;
+    // 亮度三滑条左右两条也要居中百分比:自家滑条且亮度增强开启时
+    // 不 early-return,复用下面居中/>50 黑字逻辑;关闭时隐藏标签。
+    // 拖动刷新靠 setValue:/layoutSubviews 等 hook 调本 helper。
+    if (objc_getAssociatedObject(sliderView, kSBXOurSliderTag) &&
+        !sb_brightnessEnhanceEnabled) {
+        UILabel *existing = objc_getAssociatedObject(sliderView,
+                                                     &sbxKeySliderPercentLabel);
+        [existing setHidden:YES];
+        return;
+    }
     if (SBXObjectIsDeallocating(sliderView)) return;
     if (![sliderView isKindOfClass:[UIView class]]) return;
     if (!sbx_ccSliderViews)
