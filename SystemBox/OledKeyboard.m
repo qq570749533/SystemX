@@ -22,7 +22,7 @@
 // 系统军刀开关门控:读 com.wkk.systembox 域 oledKeyboardEnabled,通知更新
 static BOOL SBXFeatureEnabled = YES; // 原 OledKeyboard 无开关常开;沙盒读不到门控时默认开,显式关才关
 static void SBXFeatureReload(void) {
-    // 独立 dylib 同原版常开:只有读到显式关(gate=1)才关;
+    // 并入主 dylib 后同原版常开:只有读到显式关(gate=1)才关;
     // 域里残留 false/沙盒读不到都保持开,防开关显示开却恒关
     static int gateToken = -1;
     if (gateToken == -1 &&
@@ -420,7 +420,7 @@ static void OKInstallHooks(void) {
 }
 
 __attribute__((constructor)) static void OKEntry(void) {
-    // 独立 dylib 只滤 UIKit,与原版同注入范围,不做进程门控
+    // 已并入主 dylib(注入含 UIKit,同原版范围),不做进程门控
     SBXFeatureWatch();
     // 键盘类晚加载:每次键盘将出现时补装(幂等,已装跳过)
     [[NSNotificationCenter defaultCenter] addObserverForName:

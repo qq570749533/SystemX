@@ -2534,7 +2534,7 @@ static void SBXRefreshPhotosUI(void) {
 // IMP 0x25910 (reconstructed, see analysis/reconstruction/)
 - (id)init {
     id result = %orig;
-    if ([result isKindOfClass:[NCNotificationStructuredListViewController class]])
+    if ([result isKindOfClass:objc_getClass("NCNotificationStructuredListViewController")])
         SBXSetWeak(&sbx_notifListVC_74400, result);
     return result;
 }
@@ -4433,7 +4433,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             if (!bundleID.length || (![bundlePath hasSuffix:@".app"] &&
                 ![bundlePath hasSuffix:@".appex"])) return;
             SBLoadPrefs();
-            // KBDefault/OledKeyboard 为独立 dylib(只滤 UIKit,同原版),主 dylib 不再装
+            // KBDefault/OledKeyboard 已并入主 dylib,各自 ctor 独立运行
             CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                 SBPreferencesPrefsChanged,
                 CFSTR("com.wkk.systembox.prefschanged"), NULL,
@@ -4558,7 +4558,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
                 }];
         }
         if (isPreferences) {
-            // 内部存储由独立 dylib InternalStorageSettings_CN 接管,主 dylib 不装
+            // 内部存储已并入主 dylib,其 ctor 只在 Preferences 运行
             // Preferences 类/偏好晚就绪:延迟重读,开关重开设置必生效
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                 (int64_t)(0.5 * NSEC_PER_SEC)),

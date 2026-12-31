@@ -15,7 +15,7 @@
 //          取不到再退到 inputModeList；标识相同则跳过写入，避免无谓的偏好刷新。
 
 
-// 系统军刀开关:独立 dylib 与原版同注入范围(只滤 UIKit);默认开,
+// 系统军刀开关:已并入主 dylib(注入范围含 UIKit,同原版);默认开,
 // 只有读到显式关(gate=1)才关,沙盒读不到门控时保持原版常开。
 static BOOL SBXKBEnabled(void) {
     static int gateToken = -1;

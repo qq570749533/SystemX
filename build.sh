@@ -20,42 +20,17 @@ build_tweak() {
 }
 
 clang -arch arm64e -isysroot "$SDK" -miphoneos-version-min=16.0 -O2 -Ivendor -c vendor/fishhook/fishhook.c -o build/gen/fishhook.o
-build_tweak SystemBox SystemBox/Tweak.x build/gen/fishhook.o -x objective-c++ SystemBox/RingVolume.m SystemBox/RingVolumeRingerSliderView.m SystemBox/SafariDownloadClear.m SystemBox/AutoLockSchedule.m \
-  -framework UIKit -framework QuartzCore -framework CoreGraphics \
+# 输入法/OLED/内部存储并入主 dylib,包内只剩 1 个 dylib。主 dylib 注入
+# SpringBoard/Preferences/UIKit 等进程,必须能在沙盒 App/Preferences 里
+# dlopen:私有类一律 objc_getClass/NSClassFromString 动态查找(无私有类
+# 直接引用,下方 CI 断言),非 UIKit 框架全弱链。
+build_tweak SystemBox SystemBox/Tweak.x build/gen/fishhook.o -x objective-c++ SystemBox/RingVolume.m SystemBox/RingVolumeRingerSliderView.m SystemBox/SafariDownloadClear.m SystemBox/AutoLockSchedule.m -x objective-c SystemBox/KBDefault.m SystemBox/OledKeyboard.m SystemBox/InternalStorageSettings_CN.m \
+  -framework UIKit -framework Foundation \
+  -weak_framework QuartzCore -weak_framework CoreGraphics \
   -weak_framework CoreImage -weak_framework CoreMotion -weak_framework Photos \
   -weak_framework PhotosUI -weak_framework AudioToolbox
 cp SystemBox/SystemBox.plist \
    build/root/Library/MobileSubstrate/DynamicLibraries/
-
-# KBDefault/OledKeyboard 独立 dylib:与原版同注入范围(plist 只滤 UIKit)、
-# 只链 UIKit。并入主 dylib 时沙盒 App 里主 dylib 依赖/ctor/多 bundle
-# 过滤任一环节出问题两功能整段失效,拆开后与原版单独装完全一致。
-for pair in "KBDefault SystemBox/KBDefault.m" "OledKeyboard SystemBox/OledKeyboard.m"; do
-  set -- $pair
-  # shellcheck disable=SC2086
-  clang $CFLAGS -dynamiclib "$2" $LDFLAGS -framework UIKit \
-    -o "build/root/Library/MobileSubstrate/DynamicLibraries/$1.dylib"
-  codesign -f -s - --digest-algorithm sha256 -i "$1.dylib" "build/root/Library/MobileSubstrate/DynamicLibraries/$1.dylib"
-  cp "SystemBox/$1.plist" build/root/Library/MobileSubstrate/DynamicLibraries/
-done
-
-# InternalStorageSettings_CN 独立 dylib:同原版只滤 Preferences,只链
-# UIKit/Foundation+fishhook,不带 compat 私有类声明。主 dylib 含
-# SpringBoard 私有类引用,Preferences 里 dlopen 静默失败致内部存储失效。
-# shellcheck disable=SC2086
-clang -arch arm64e -isysroot "$SDK" -miphoneos-version-min=16.0 -O2 -fobjc-arc \
-  -Ivendor -Wno-deprecated-declarations -dynamiclib \
-  SystemBox/InternalStorageSettings_CN.m build/gen/fishhook.o $LDFLAGS \
-  -framework UIKit -framework Foundation \
-  -o build/root/Library/MobileSubstrate/DynamicLibraries/InternalStorageSettings_CN.dylib
-codesign -f -s - --digest-algorithm sha256 -i InternalStorageSettings_CN.dylib \
-  build/root/Library/MobileSubstrate/DynamicLibraries/InternalStorageSettings_CN.dylib
-cp SystemBox/InternalStorageSettings_CN.plist \
-   build/root/Library/MobileSubstrate/DynamicLibraries/
-grep -q '"com.apple.Preferences"' SystemBox/InternalStorageSettings_CN.plist
-if grep -Eq 'com\.apple\.(UIKit|springboard)' SystemBox/InternalStorageSettings_CN.plist; then
-  echo "InternalStorageSettings_CN.plist must filter Preferences only"; exit 1
-fi
 
 # shellcheck disable=SC2086
 clang $CFLAGS -bundle SystemBoxPrefs/SystemBoxPrefs.m $LDFLAGS \
@@ -88,9 +63,6 @@ python3 - <<'PYEOF'
 import glob, struct
 expect = {
     'build/root/Library/MobileSubstrate/DynamicLibraries/SystemBox.dylib': 6,
-    'build/root/Library/MobileSubstrate/DynamicLibraries/KBDefault.dylib': 6,
-    'build/root/Library/MobileSubstrate/DynamicLibraries/OledKeyboard.dylib': 6,
-    'build/root/Library/MobileSubstrate/DynamicLibraries/InternalStorageSettings_CN.dylib': 6,
     'build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs': 8,
 }
 paths = sorted(glob.glob('build/root/**/*.dylib', recursive=True)) + \
@@ -114,12 +86,12 @@ for bin in build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib \
   if [ -n "$undef" ]; then echo "undefined internal symbols in $bin:"; echo "$undef"; exit 1; fi
 done
 
-for bin in build/root/Library/MobileSubstrate/DynamicLibraries/KBDefault.dylib \
-           build/root/Library/MobileSubstrate/DynamicLibraries/OledKeyboard.dylib \
-           build/root/Library/MobileSubstrate/DynamicLibraries/InternalStorageSettings_CN.dylib; do
-  priv=$(nm -u "$bin" 2>/dev/null | grep -E '_OBJC_CLASS_\$_(CS|NC|SB|WG|CC|ST|MT|PX|PU|PH)' || true)
-  if [ -n "$priv" ]; then echo "private classrefs in $bin (dlopen fails in apps):"; echo "$priv"; exit 1; fi
-done
+# 主 dylib 私有类引用断言:出现即沙盒 App/Preferences dlopen 静默失败
+priv=$(nm -u build/root/Library/MobileSubstrate/DynamicLibraries/SystemBox.dylib 2>/dev/null | grep -E '_OBJC_CLASS_\$_(_?(CS|NC|SB|WG|CC|ST|MT|PX|PU|PH|PG|RP|BC|MRU|PL)|AVSystem|CB|DND|MC)' || true)
+if [ -n "$priv" ]; then echo "private classrefs in SystemBox.dylib (dlopen fails in apps):"; echo "$priv"; exit 1; fi
+# 包内只剩 1 个 dylib + 1 个注入 plist
+test "$(ls build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib | wc -l)" -eq 1
+test "$(ls build/root/Library/MobileSubstrate/DynamicLibraries/*.plist | wc -l)" -eq 1
 
 DEB="com.wkk.systembox_${VER}_iphoneos-arm64e.deb"
 bash scripts/pack-deb.sh build/root control "$DEB"
@@ -161,9 +133,11 @@ assert fields.get('Maintainer') == 'wkk', fields
 assert fields.get('Version') == ver and ver, fields
 with tarfile.open(fileobj=io.BytesIO(members['data.tar.xz']), mode='r:xz') as tf:
     names = set(tf.getnames())
-for required in ('./Library/MobileSubstrate/DynamicLibraries/InternalStorageSettings_CN.dylib',
-                 './Library/MobileSubstrate/DynamicLibraries/InternalStorageSettings_CN.plist'):
+for required in ('./Library/MobileSubstrate/DynamicLibraries/SystemBox.dylib',
+                 './Library/MobileSubstrate/DynamicLibraries/SystemBox.plist'):
     assert required in names, f'missing {required} in deb'
+for banned in ('KBDefault', 'OledKeyboard', 'InternalStorageSettings_CN'):
+    assert not any(banned in n for n in names), f'{banned} still in deb'
 print('deb verify ok', deb, len(data))
 PYEOF
 ls -lh *.deb

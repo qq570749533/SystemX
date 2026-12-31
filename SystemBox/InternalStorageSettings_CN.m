@@ -1,13 +1,11 @@
-// InternalStorageSettings_CN — 系统军刀「内部存储设置」独立 dylib。
+// InternalStorageSettings_CN — 系统军刀「内部存储设置」(已并入主 dylib)。
 //
-// 与原版 InternalStorageSettings-CN 同注入方式:plist 只滤
-// com.apple.Preferences,只链 UIKit/Foundation + fishhook,ctor 里
-// fishhook 把 STStorageIsInternalInstall 固定返回真,显示隐藏的内部
-// 存储/调试详情,并对存储调试页做定向汉化(白名单三类,其余面板原样)。
-// 此前合并进主 dylib 时,主 dylib 含 SpringBoard/通知中心私有类直接
-// 引用并硬链多框架,Preferences 进程 dlopen 静默失败,整段功能失效,
-// 故拆回独立 dylib。私有存储类一律 NSClassFromString 按名解析,
-// 本文件不产生任何私有类引用,Preferences 里可正常加载。
+// ctor 只在 com.apple.Preferences 运行,fishhook 把
+// STStorageIsInternalInstall 固定返回真,显示隐藏的内部存储/调试
+// 详情,并对存储调试页做定向汉化(白名单三类,其余面板原样)。
+// 主 dylib 已消除私有类直接引用(改 objc_getClass 动态查找)、
+// 非 UIKit 框架全弱链,Preferences 里可正常 dlopen;CI 断言
+// 主 dylib 出现私有类引用即失败,防回归。
 //
 // 开关门控:读单键 notify gate com.wkk.systembox.gate.internalStorageEnabled
 // (2=开、1=关,由 SpringBoard 与设置页发布,缺键按 UI 默认关发 1);
@@ -451,7 +449,7 @@ static void ISCSwizzle(Class cls, SEL sel, IMP replacement, IMP *origOut) {
 
 __attribute__((constructor)) static void ISCInit(void) {
     @autoreleasepool {
-        // plist 已只滤 Preferences,这里再守一道
+        // 主 dylib 注入范围较宽,这里守只在 Preferences 运行
         if (![[NSBundle mainBundle].bundleIdentifier
                 isEqualToString:@"com.apple.Preferences"])
             return;
