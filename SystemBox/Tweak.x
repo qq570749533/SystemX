@@ -4800,6 +4800,7 @@ static void SBXUpdateFolderTitleSubtitle(id textField) {
     CGFloat alpha = editing ? 0 : 1;
     if ([label alpha] != alpha) [label setAlpha:alpha];
 }
+@interface SBFolderTitleTextField : UITextField @end
 %group GFolderPro
 %hook SBWidgetIcon
 - (BOOL)canBeAddedToMultiItemDrag {
@@ -4830,7 +4831,7 @@ static void SBXUpdateFolderTitleSubtitle(id textField) {
 }
 - (void)didMoveToWindow {
     %orig;
-    if ([self window]) SBXUpdateFolderTitleSubtitle(self);
+    if ([(UIView *)self window]) SBXUpdateFolderTitleSubtitle(self);
 }
 - (void)layoutSubviews {
     %orig;
