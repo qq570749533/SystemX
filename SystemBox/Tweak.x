@@ -14,6 +14,9 @@
 #import <fishhook/fishhook.h>
 #import <math.h>
 #import <limits.h>
+#import <fcntl.h>
+#import <unistd.h>
+#import <stdio.h>
 
 
 // libroothide 的 jbroot(NSString*) 为 C++ 符号 __Z6jbrootP8NSString(0x4dbb0);
@@ -170,7 +173,7 @@ static void SBHelper_0x4a368(id containerView);              // 小组件容器�
 static void SBHelper_0x4a730(id containerView);              // 优雅关闭文件夹:装 tap 手势(364B)
 static BOOL SBHelper_0x4a974(id location);                   // location 含 SBIconLocationRoot(124B)
 static NSMutableDictionary *SBHelper_0x4afa8(void);          // 读图标布局 plist 字典(220B)
-static void SBHelper_0x4b084(NSDictionary *dict);            // 写图标布局 plist(252B)
+static BOOL SBHelper_0x4b084(NSDictionary *dict);            // 写图标布局 plist(252B)
 static BOOL SBHelper_0x4cd0c(id iconView);                   // 文件夹图标判定(isFolderIcon/icon,228B)
 static BOOL SBHelper_0x4cdf0(id iconView);                   // location 为 SBIconLocationFolder(124B)
 // 状态栏电量
@@ -1362,20 +1365,100 @@ static void SBHelper_0x4a730(id containerView) {
 static NSString *SBXIconOrderPlistPath(void) {
     return @"/var/mobile/Library/Preferences/com.wkk.systembox.iconorder.plist";
 }
-// SBHelper_0x4afa8(220B)：近似（selector 确证）。读图标布局 plist。
+// 图标布局备份:旧实现只在 save 时写、load 时从不刷新,且写失败静默,
+// 系统保存被注销/崩溃打断后 load 又优先系统旧状态,新布局偶尔回退。
+// 现备份带时间戳与"系统保存失败"标记,原子写+fsync,load 时按新旧裁决。
+static NSLock *SBXIconOrderLock(void) {
+    static NSLock *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [[NSLock alloc] init]; });
+    return lock;
+}
+static BOOL SBXValidIconState(id state) {
+    return [state isKindOfClass:[NSDictionary class]] &&
+           [(NSDictionary *)state count] > 0 &&
+           [NSPropertyListSerialization propertyList:state
+               isValidForFormat:NSPropertyListBinaryFormat_v1_0];
+}
 static NSMutableDictionary *SBHelper_0x4afa8(void) {
     NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:
                           SBXIconOrderPlistPath()];
-    return dict ? [dict mutableCopy] : [NSMutableDictionary dictionary];
+    return [dict isKindOfClass:[NSDictionary class]] ? [dict mutableCopy]
+                                                      : [NSMutableDictionary dictionary];
 }
-// SBHelper_0x4b084(252B)：近似（selector 确证）。写图标布局 plist。
-static void SBHelper_0x4b084(NSDictionary *dict) {
-    if (!dict) return;
+static BOOL SBHelper_0x4b084(NSDictionary *dict) {
+    if (!dict) return NO;
     NSString *path = SBXIconOrderPlistPath();
     NSString *dir = [path stringByDeletingLastPathComponent];
     [[NSFileManager defaultManager] createDirectoryAtPath:dir
         withIntermediateDirectories:YES attributes:nil error:nil];
-    [dict writeToFile:path atomically:YES];
+    NSError *error = nil;
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:dict
+        format:NSPropertyListBinaryFormat_v1_0 options:0 error:&error];
+    if (!data) return NO;
+    NSString *tmp = [path stringByAppendingFormat:@".tmp-%d", (int)getpid()];
+    int fd = open([tmp fileSystemRepresentation], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return NO;
+    const uint8_t *bytes = data.bytes;
+    NSUInteger left = data.length;
+    BOOL ok = YES;
+    while (left > 0) {
+        ssize_t written = write(fd, bytes, left);
+        if (written <= 0) { ok = NO; break; }
+        bytes += written; left -= (NSUInteger)written;
+    }
+    if (ok && fsync(fd) != 0) ok = NO;
+    if (close(fd) != 0) ok = NO;
+    if (ok && rename([tmp fileSystemRepresentation],
+                     [path fileSystemRepresentation]) != 0) ok = NO;
+    if (!ok) { unlink([tmp fileSystemRepresentation]); return NO; }
+    int dirFd = open([dir fileSystemRepresentation], O_RDONLY);
+    if (dirFd >= 0) { fsync(dirFd); close(dirFd); }
+    return YES;
+}
+static void SBXBackupIconState(id state, BOOL systemSaveFailed) {
+    if (!SBXValidIconState(state)) return;
+    [SBXIconOrderLock() lock];
+    NSMutableDictionary *saved = SBHelper_0x4afa8();
+    saved[@"IconOrder"] = state;
+    saved[@"IconOrderSavedAt"] = [NSDate date];
+    saved[@"IconOrderSystemSaveFailed"] = @(systemSaveFailed);
+    SBHelper_0x4b084(saved);
+    [SBXIconOrderLock() unlock];
+}
+static NSTimeInterval SBXSystemIconStateMTime(id store) {
+    NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithArray:@[
+        @"/var/mobile/Library/SpringBoard/IconState.plist",
+        @"/var/mobile/Library/SpringBoard/DesiredIconState.plist"]];
+    unsigned int count = 0;
+    Ivar *ivars = class_copyIvarList([store class], &count);
+    for (unsigned int i = 0; i < count; i++) {
+        const char *type = ivar_getTypeEncoding(ivars[i]);
+        if (!type || type[0] != '@') continue;
+        id value = object_getIvar(store, ivars[i]);
+        NSString *path = nil;
+        if ([value isKindOfClass:[NSURL class]]) path = [(NSURL *)value path];
+        else if ([value isKindOfClass:[NSString class]]) path = value;
+        if (path.length && [path containsString:@"IconState"] &&
+            ![paths containsObject:path]) [paths addObject:path];
+    }
+    if (ivars) free(ivars);
+    NSTimeInterval newest = 0;
+    for (NSString *path in paths) {
+        NSDate *mtime = [[NSFileManager defaultManager]
+            attributesOfItemAtPath:path error:nil][NSFileModificationDate];
+        if ([mtime isKindOfClass:[NSDate class]])
+            newest = MAX(newest, [mtime timeIntervalSince1970]);
+    }
+    return newest;
+}
+static id SBXMutableIconStateCopy(id state) {
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:state
+        format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    if (!data) return state;
+    id copy = [NSPropertyListSerialization propertyListWithData:data
+        options:NSPropertyListMutableContainersAndLeaves format:nil error:nil];
+    return copy ?: state;
 }
 // ---- 电量/文件夹 crossfade ----
 // SBHelper_0x3855c(164B)：精确结构——清 _percentString ivar 后
@@ -4066,23 +4149,52 @@ static void SBXRefreshSearchPills(void) {
 // IMP 0x2c370 (reconstructed, see analysis/reconstruction/)
 - (id)loadCurrentIconState:(NSError **)arg1 { // arg1 为 NSError** 出参,写 id 会被 ARC retain 栈地址致 SpringBoard 启动崩溃
     id state = %orig(arg1);
+    // 开关通知可能未送达/偏好晚加载,低频路径直读一次防漏备份
+    if (!sb_saveIconLayout)
+        sb_saveIconLayout = SBBool(SBLoadPrefsDict(), @"saveIconLayout");
     if (!sb_saveIconLayout) return state;
+    [SBXIconOrderLock() lock];
     NSMutableDictionary *saved = SBHelper_0x4afa8();
-    if (!saved[@"IconOrder"] && state) {
-        saved[@"IconOrder"] = state;
-        SBHelper_0x4b084(saved);
+    id backup = saved[@"IconOrder"];
+    BOOL backupValid = SBXValidIconState(backup);
+    NSDate *savedAt = saved[@"IconOrderSavedAt"];
+    NSTimeInterval backupTime = [savedAt isKindOfClass:[NSDate class]]
+        ? [savedAt timeIntervalSince1970] : 0;
+    BOOL systemSaveFailed = [saved[@"IconOrderSystemSaveFailed"] boolValue];
+    [SBXIconOrderLock() unlock];
+    if (!SBXValidIconState(state))
+        return backupValid ? SBXMutableIconStateCopy(backup) : state;
+    NSTimeInterval systemTime = SBXSystemIconStateMTime(self);
+    // 上次系统保存失败/被打断,或备份明显新于系统文件:备份才是新布局,
+    // 不能让系统旧状态把刚挪好的图标打回去
+    if (backupValid && (systemSaveFailed ||
+        (backupTime > 0 && systemTime > 0 && backupTime > systemTime + 5))) {
+        SBXBackupIconState(backup, NO);
+        return SBXMutableIconStateCopy(backup);
     }
-    if (!state && saved[@"IconOrder"]) return saved[@"IconOrder"]; // 系统布局丢失时用存档恢复,不能只存不恢复
+    // 系统状态不旧于备份时刷新备份:旧实现从不刷新,功能关闭期间改的
+    // 布局没进备份,之后系统状态偶发丢失会复活很久以前的布局
+    if (!backupValid || backupTime <= systemTime + 5)
+        SBXBackupIconState(state, NO);
     return state;
 }
 // IMP 0x2c458 (reconstructed, see analysis/reconstruction/)
 - (BOOL)saveCurrentIconState:(id)arg1 error:(NSError **)arg2 { // arg2 为 NSError** 出参(ips: objc_retain 栈地址 x20 崩溃)
-    if (sb_saveIconLayout && arg1) {
+    BOOL ok = %orig(arg1, arg2);
+    if (!sb_saveIconLayout)
+        sb_saveIconLayout = SBBool(SBLoadPrefsDict(), @"saveIconLayout");
+    if (sb_saveIconLayout) SBXBackupIconState(arg1, !ok);
+    else if (ok) {
+        // 功能关闭期间系统保存成功:清掉旧失败标记,防重新开启时误恢复旧备份
+        [SBXIconOrderLock() lock];
         NSMutableDictionary *saved = SBHelper_0x4afa8();
-        saved[@"IconOrder"] = arg1;
-        SBHelper_0x4b084(saved);
+        if ([saved[@"IconOrderSystemSaveFailed"] boolValue]) {
+            saved[@"IconOrderSystemSaveFailed"] = @NO;
+            SBHelper_0x4b084(saved);
+        }
+        [SBXIconOrderLock() unlock];
     }
-    return %orig(arg1, arg2);
+    return ok;
 }
 %end
 %end
