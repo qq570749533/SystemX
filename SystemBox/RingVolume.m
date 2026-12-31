@@ -91,6 +91,8 @@ static __weak RingVolumeRingerSliderView *RVLastRv = nil;
 static __weak UIView *RVLastRoot = nil;
 // 喇叭 asset 被挂到 overlay 后不在 bg 子树，缓存实例供后续布局回调复用。
 static __weak UIView *RVLastSpeaker = nil;
+static const void *RVOrigPriFrameKey = &RVOrigPriFrameKey;
+static const void *RVOrigRootClipsKey = &RVOrigRootClipsKey;
 
 static MRUContinuousSliderView *RVSecondarySlider(UIView *root);
 static MRUContinuousSliderView *RVPrimarySlider(UIView *root);
@@ -526,8 +528,6 @@ static UIView *RVSpeakerAsset(UIView *bg) {
 static const void *RVDetachedLayoutKey = &RVDetachedLayoutKey;
 // 喇叭挂到 overlay 前的系统原父级，收起时归还。
 static const void *RVOrigSuperKey = &RVOrigSuperKey;
-static const void *RVOrigPriFrameKey = &RVOrigPriFrameKey;
-static const void *RVOrigRootClipsKey = &RVOrigRootClipsKey;
 
 static void RVDetachFromLayout(UIView *v) {
     @try {

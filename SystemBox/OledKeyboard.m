@@ -79,7 +79,8 @@ static Class kClsUIKeyboard, kClsEmojiSearchInputView, kClsAutoFillInputView, kC
 static BOOL kResolved = NO;
 
 static void OKResolveSymbols(void) {
-    if (kResolved && kClsKeyView) return; // 键盘类晚加载时允许补解析,别把 Nil 钉死
+    if (kResolved && kClsKeyView && kClsEmojiSearchInputView &&
+        kClsAutoFillInputView) return; // 缺哪个补哪个,不把 Nil 钉死
     kResolved = YES;
 
     kSelDark                 = NSSelectorFromString(@"_mapkit_isDarkModeEnabled");
@@ -89,10 +90,12 @@ static void OKResolveSymbols(void) {
     kSelKey                  = NSSelectorFromString(@"key");
     kSelName                 = NSSelectorFromString(@"name");
 
-    kClsUIKeyboard           = NSClassFromString(@"UIKeyboard");
-    kClsKeyView              = NSClassFromString(@"UIKBKeyView");
-    kClsEmojiSearchInputView = NSClassFromString(@"TUIEmojiSearchInputView");
-    kClsAutoFillInputView    = NSClassFromString(@"_SFAutoFillInputView");
+    if (!kClsUIKeyboard) kClsUIKeyboard = NSClassFromString(@"UIKeyboard");
+    if (!kClsKeyView) kClsKeyView = NSClassFromString(@"UIKBKeyView");
+    if (!kClsEmojiSearchInputView)
+        kClsEmojiSearchInputView = NSClassFromString(@"TUIEmojiSearchInputView");
+    if (!kClsAutoFillInputView)
+        kClsAutoFillInputView = NSClassFromString(@"_SFAutoFillInputView");
 }
 
 static inline UIColor *OKBlack(void) { return [UIColor blackColor]; }
@@ -175,6 +178,7 @@ static void (*orig_effectLayout)(id, SEL);
 static void hook_effectLayout(id self, SEL _cmd) {
     if (orig_effectLayout) orig_effectLayout(self, _cmd);
     UIView *v = (UIView *)self;
+    if (!SBXFeatureEnabled) { v.backgroundColor = OKClear(); return; } // 关后恢复
     if (!OKIsDark(v)) return;
     if ([v respondsToSelector:kSelEffects]) {
         ((void (*)(id, SEL, id))objc_msgSend)(v, kSelEffects, nil);
@@ -376,6 +380,13 @@ __attribute__((constructor)) static void OKEntry(void) {
         queue:[NSOperationQueue mainQueue]
         usingBlock:^(__unused NSNotification *note) {
             SBXFeatureReload();
+            OKInstallHooks();
+        }];
+    [[NSNotificationCenter defaultCenter] addObserverForName:
+        UIKeyboardDidShowNotification object:nil
+        queue:[NSOperationQueue mainQueue]
+        usingBlock:^(__unused NSNotification *note) {
+            SBXFeatureReload(); // 类已加载齐,DidShow 再补装一次
             OKInstallHooks();
         }];
     dispatch_async(dispatch_get_main_queue(), ^{

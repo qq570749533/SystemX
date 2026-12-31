@@ -5,6 +5,7 @@
 
 // 系统军刀开关门控:读 com.wkk.systembox 域 safariDownloadClearEnabled,通知更新
 static BOOL SBXFeatureEnabled = NO;
+static void SDCRetryInstall(NSInteger attempt);
 static void SBXFeatureReload(void) {
     CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
     CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("safariDownloadClearEnabled"), CFSTR("com.wkk.systembox"));
@@ -17,7 +18,10 @@ static void SBXFeaturePrefsChanged(CFNotificationCenterRef c, void *o, CFStringR
     SBXFeatureReload();
     // 只读域竞态:通知到达时 cfprefsd 可能还没落盘,延迟重读一次
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ SBXFeatureReload(); });
+                   dispatch_get_main_queue(), ^{
+        SBXFeatureReload();
+        SDCRetryInstall(0); // 开关后开/类晚加载时补装
+    });
 }
 static void SBXFeatureReloadIfStale(void) {
     static NSTimeInterval last = 0;
@@ -166,6 +170,7 @@ static void hook_viewWillAppear(id self, SEL _cmd, BOOL animated) {
 
 static void (*orig_clearAll)(id, SEL);
 static void hook_clearAll(id self, SEL _cmd) {
+    SBXFeatureReloadIfStale();
     NSArray *downloads = SDCDownloads(self);
     if (orig_clearAll) orig_clearAll(self, _cmd);
     SDCDeleteAllFiles(downloads);
@@ -175,6 +180,7 @@ static void hook_clearAll(id self, SEL _cmd) {
 static void (*orig_commit)(id, SEL, id, long long, id);
 static void hook_commit(id self, SEL _cmd, id tableView, long long style, id indexPath) {
     @try {
+        SBXFeatureReloadIfStale();
         if (SBXFeatureEnabled && style == UITableViewCellEditingStyleDelete) {
             NSArray *downloads = SDCDownloads(self);
             NSInteger row = [(NSIndexPath *)indexPath row];
@@ -225,7 +231,7 @@ static BOOL SDCInstallHooks(void) {
     return installed;
 }
 static void SDCRetryInstall(NSInteger attempt) {
-    if (SDCInstallHooks() || attempt >= 20) return;
+    if (SDCInstallHooks() || attempt >= 120) return; // 下载面板类可能很晚才加载,重试约60秒
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ SDCRetryInstall(attempt + 1); });
 }

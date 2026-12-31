@@ -50,7 +50,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>全应用强制画中画支持，视频播放器允许画中画并可自动进入；需重开应用生效。</string>
+			<string>隐藏系统画中画窗口的背景/阴影层，只保留视频内容；开关后重新打开画中画生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -62,7 +62,7 @@
 			<key>key</key>
 			<string>pipHookEnabled</string>
 			<key>label</key>
-			<string>PiP 画中画</string>
+			<string>隐藏画中画背景</string>
 			<key>systemImage</key>
 			<string>pip.fill</string>
 		</dict>

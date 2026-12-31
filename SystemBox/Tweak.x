@@ -3112,26 +3112,64 @@ static void SBXRefreshBrightnessEnhance(void) {
     if (sbx_displayVC) SBXLayoutBrightnessSliders(sbx_displayVC);
 }
 
-// PiP Hook:全应用强制画中画支持。注入 UIKit 的每个应用里只装这一组,
-// AVPictureInPictureController 报告支持、播放器允许 PiP 且可自动进入。
-%group GPiPHook
-%hook AVPictureInPictureController
-+ (BOOL)isPictureInPictureSupported {
-    return sb_pipHookEnabled ? YES : %orig;
+// 隐藏画中画背景(替代原 PiP 强制支持):系统画中画窗口在 SpringBoard
+// 侧托管(PGHostedWindow/PGPictureInPictureViewController),隐藏其
+// 背景/背板/阴影层,只保留视频内容。类名/层级未真机验证,匹配收窄:
+// 只藏类名含 Background/Backdrop/Shadow/Dimming 且不含
+// Video/Content/Player 的子视图,记录原状态,关开关恢复。
+static char sbxKeyPiPOrigState;
+static void SBXApplyPiPBackgroundHidden(UIView *root) {
+    if (![root isKindOfClass:[UIView class]] ||
+        SBXObjectIsDeallocating(root)) return;
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:root];
+    while (stack.count) {
+        UIView *view = stack.lastObject;
+        [stack removeLastObject];
+        for (UIView *sub in [view subviews]) [stack addObject:sub];
+        if (view == root) continue;
+        NSString *cls = NSStringFromClass([view class]);
+        BOOL backgroundLike = [cls containsString:@"Background"] ||
+            [cls containsString:@"Backdrop"] ||
+            [cls containsString:@"Shadow"] ||
+            [cls containsString:@"Dimming"];
+        BOOL contentLike = [cls containsString:@"Video"] ||
+            [cls containsString:@"Content"] ||
+            [cls containsString:@"Player"];
+        if (!backgroundLike || contentLike) continue;
+        if (sb_pipHookEnabled) {
+            if (!objc_getAssociatedObject(view, &sbxKeyPiPOrigState))
+                objc_setAssociatedObject(view, &sbxKeyPiPOrigState, @{
+                    @"hidden": @([view isHidden]), @"alpha": @([view alpha])},
+                    OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [view setHidden:YES];
+            [view setAlpha:0];
+        } else {
+            NSDictionary *orig = objc_getAssociatedObject(view,
+                                                          &sbxKeyPiPOrigState);
+            if ([orig isKindOfClass:[NSDictionary class]]) {
+                objc_setAssociatedObject(view, &sbxKeyPiPOrigState, nil,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [view setHidden:[orig[@"hidden"] boolValue]];
+                [view setAlpha:[orig[@"alpha"] doubleValue]];
+            }
+        }
+    }
 }
+@interface PGHostedWindow : UIWindow @end
+@interface PGPictureInPictureViewController : UIViewController @end
+%group GHidePiPBackground
+%hook PGHostedWindow
+- (void)layoutSubviews { %orig; SBXApplyPiPBackgroundHidden(self); }
+- (void)didMoveToWindow { %orig; SBXApplyPiPBackgroundHidden(self); }
 %end
-%hook AVPlayerViewController
-- (BOOL)allowsPictureInPicturePlayback {
-    return sb_pipHookEnabled ? YES : %orig;
+%hook PGPictureInPictureViewController
+- (void)viewDidLayoutSubviews {
+    %orig;
+    SBXApplyPiPBackgroundHidden([self view]);
 }
-- (void)setAllowsPictureInPicturePlayback:(BOOL)arg1 {
-    %orig(sb_pipHookEnabled ? YES : arg1);
-}
-- (BOOL)canStartPictureInPictureAutomaticallyFromInline {
-    return sb_pipHookEnabled ? YES : %orig;
-}
-- (void)setCanStartPictureInPictureAutomaticallyFromInline:(BOOL)arg1 {
-    %orig(sb_pipHookEnabled ? YES : arg1);
+- (void)viewWillAppear:(BOOL)arg1 {
+    %orig(arg1);
+    SBXApplyPiPBackgroundHidden([self view]);
 }
 %end
 %end
@@ -4402,10 +4440,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             NSString *bundlePath = [NSBundle mainBundle].bundlePath;
             if (!bundleID.length || ![bundlePath hasSuffix:@".app"]) return;
             SBLoadPrefs();
-            SBXInstallKBDefault();
-            if (NSClassFromString(@"AVPictureInPictureController") ||
-                NSClassFromString(@"AVPlayerViewController"))
-                %init(GPiPHook); // 类已加载才装,晚加载需重开应用(脚注已明示)
+            SBXInstallKBDefault(); // 画中画背景在 SpringBoard 侧处理,应用进程不装
             CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                 SBPreferencesPrefsChanged,
                 CFSTR("com.wkk.systembox.prefschanged"), NULL,
@@ -4515,6 +4550,8 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             dlopen("/System/Library/PrivateFrameworks/CoverSheet.framework/CoverSheet", RTLD_LAZY);
             dlopen("/System/Library/PrivateFrameworks/Widgets.framework/Widgets", RTLD_LAZY);
             dlopen("/System/Library/PrivateFrameworks/BatteryCenter.framework/BatteryCenter", RTLD_LAZY);
+            dlopen("/System/Library/PrivateFrameworks/PictureInPicture.framework/PictureInPicture", RTLD_LAZY);
+            %init(GHidePiPBackground);
             %init(GNew_SBIconListFlowExtendedLayout); // SpringBoardHome dlopen 后再装 %new,类未加载时不空装
             %init(G29_SBUIController); // hook 内判 disableLockScreenChargingWake，原版无条件装
             dlopen("/System/Library/Frameworks/ReplayKit.framework/ReplayKit", RTLD_LAZY);
