@@ -1,0 +1,198 @@
+#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+
+// 系统军刀开关门控:读 com.wkk.systembox 域 safariDownloadClearEnabled,通知更新
+static BOOL SBXFeatureEnabled = NO;
+static void SBXFeatureReload(void) {
+    CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
+    CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("safariDownloadClearEnabled"), CFSTR("com.wkk.systembox"));
+    SBXFeatureEnabled = v ? [(__bridge id)v boolValue] : NO;
+    if (v) CFRelease(v);
+}
+static void SBXFeaturePrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef u) { SBXFeatureReload(); }
+static void SBXFeatureWatch(void) {
+    SBXFeatureReload();
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+        SBXFeaturePrefsChanged, CFSTR("com.wkk.systembox.prefschanged"), NULL,
+        CFNotificationSuspensionBehaviorDeliverImmediately);
+}
+
+
+// Safari 下载清除 1.5
+// 左滑删除:删对应下载文件。点清除:删全部下载文件 + 原生清除列表。
+// (1.2-1.4 删整个下载文件夹的尝试已去除:iCloud 文件夹本身删不掉,用户定版就这样)
+
+static id SDCCall(id obj, SEL sel) {
+    if (!obj || ![obj respondsToSelector:sel]) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(obj, sel);
+}
+
+static NSURL *SDCDownloadFileURL(id download) {
+    static SEL urlSels[4], pathSels[3];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        urlSels[0] = NSSelectorFromString(@"completedFileURL");
+        urlSels[1] = NSSelectorFromString(@"fileURL");
+        urlSels[2] = NSSelectorFromString(@"destinationURL");
+        urlSels[3] = NSSelectorFromString(@"url");
+        pathSels[0] = NSSelectorFromString(@"fileDownloadPath");
+        pathSels[1] = NSSelectorFromString(@"downloadPath");
+        pathSels[2] = NSSelectorFromString(@"path");
+    });
+    for (int i = 0; i < 4; i++) {
+        id url = SDCCall(download, urlSels[i]);
+        if ([url isKindOfClass:[NSURL class]] && [(NSURL *)url isFileURL]) return url;
+    }
+    for (int i = 0; i < 3; i++) {
+        id path = SDCCall(download, pathSels[i]);
+        if ([path isKindOfClass:[NSString class]] && [(NSString *)path length])
+            return [NSURL fileURLWithPath:path];
+    }
+    return nil;
+}
+
+static void SDCDeleteDownloadFile(id download) {
+    @try {
+        NSURL *url = SDCDownloadFileURL(download);
+        if (url) {
+            BOOL scoped = [url startAccessingSecurityScopedResource];
+            [[NSFileManager defaultManager] removeItemAtURL:url error:nil];
+            if (scoped) [url stopAccessingSecurityScopedResource];
+        }
+        if ([download respondsToSelector:@selector(removeFromDisk)])
+            ((BOOL (*)(id, SEL))objc_msgSend)(download, @selector(removeFromDisk));
+        if ([download respondsToSelector:@selector(removeDataAndPlaceholderFromDisk)])
+            ((void (*)(id, SEL))objc_msgSend)(download, @selector(removeDataAndPlaceholderFromDisk));
+    } @catch (__unused NSException *e) {}
+}
+
+// 不猜 ivar 名:遍历所有 NSArray ivar,元素能给出文件 URL 的那个就是下载列表
+static NSArray *SDCDownloads(id vc) {
+    @try {
+        unsigned int count = 0;
+        Ivar *ivars = class_copyIvarList([vc class], &count);
+        NSArray *best = nil;
+        for (unsigned int i = 0; i < count; i++) {
+            const char *type = ivar_getTypeEncoding(ivars[i]);
+            if (!type || type[0] != '@') continue;
+            id val = object_getIvar(vc, ivars[i]);
+            if (![val isKindOfClass:[NSArray class]] || ![val count]) continue;
+            if (SDCDownloadFileURL([val firstObject])) { best = [val copy]; break; }
+            if (!best) best = [val copy];
+        }
+        if (ivars) free(ivars);
+        if (best) return best;
+        static SEL listSels[3];
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            listSels[0] = NSSelectorFromString(@"downloads");
+            listSels[1] = NSSelectorFromString(@"downloadItems");
+            listSels[2] = NSSelectorFromString(@"items");
+        });
+        for (int i = 0; i < 3; i++) {
+            id arr = SDCCall(vc, listSels[i]);
+            if ([arr isKindOfClass:[NSArray class]]) return [arr copy];
+        }
+    } @catch (__unused NSException *e) {}
+    return @[];
+}
+
+static dispatch_queue_t SDCQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+    });
+    return queue;
+}
+
+// 后台删文件,不卡界面
+static void SDCDeleteAllFiles(NSArray *downloads) {
+    if (!SBXFeatureEnabled || !downloads.count) return;
+    dispatch_async(SDCQueue(), ^{
+        for (id download in downloads) SDCDeleteDownloadFile(download);
+    });
+}
+
+// 清除按钮接管:保存原 target/action,先抓列表,执行原清除,再删全部文件
+static const void *kOrigTarget = &kOrigTarget;
+static const void *kOrigAction = &kOrigAction;
+static void SDCClearTapped(id self, SEL _cmd, id sender) {
+    NSArray *downloads = SDCDownloads(self);
+    id target = objc_getAssociatedObject(self, kOrigTarget);
+    NSString *actionName = objc_getAssociatedObject(self, kOrigAction);
+    if (target && actionName) {
+        SEL action = NSSelectorFromString(actionName);
+        if ([target respondsToSelector:action])
+            ((void (*)(id, SEL, id))objc_msgSend)(target, action, sender);
+    }
+    SDCDeleteAllFiles(downloads);
+}
+
+static void (*orig_viewWillAppear)(id, SEL, BOOL);
+static void hook_viewWillAppear(id self, SEL _cmd, BOOL animated) {
+    if (orig_viewWillAppear) orig_viewWillAppear(self, _cmd, animated);
+    @try {
+        if (!SBXFeatureEnabled) return;
+        UIBarButtonItem *btn = [(UIViewController *)self navigationItem].rightBarButtonItem;
+        if (btn && btn.action != @selector(sdc_clearTapped:)) {
+            if (btn.target && btn.action) {
+                objc_setAssociatedObject(self, kOrigTarget, btn.target, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(self, kOrigAction, NSStringFromSelector(btn.action), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            btn.target = self;
+            btn.action = @selector(sdc_clearTapped:);
+            btn.enabled = YES;
+        }
+    } @catch (__unused NSException *e) {}
+}
+
+static void (*orig_clearAll)(id, SEL);
+static void hook_clearAll(id self, SEL _cmd) {
+    NSArray *downloads = SDCDownloads(self);
+    if (orig_clearAll) orig_clearAll(self, _cmd);
+    SDCDeleteAllFiles(downloads);
+}
+
+// 正确顺序:tableView, style, indexPath(1.0 写反闪退)
+static void (*orig_commit)(id, SEL, id, long long, id);
+static void hook_commit(id self, SEL _cmd, id tableView, long long style, id indexPath) {
+    @try {
+        if (SBXFeatureEnabled && style == UITableViewCellEditingStyleDelete) {
+            NSArray *downloads = SDCDownloads(self);
+            NSInteger row = [(NSIndexPath *)indexPath row];
+            if (row >= 0 && row < (NSInteger)downloads.count) {
+                id download = downloads[row];
+                dispatch_async(SDCQueue(), ^{ SDCDeleteDownloadFile(download); });
+            }
+        }
+    } @catch (__unused NSException *e) {}
+    if (orig_commit) orig_commit(self, _cmd, tableView, style, indexPath);
+}
+
+__attribute__((constructor)) static void SDCInit(void) {
+    @autoreleasepool {
+        if (![[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.apple.mobilesafari"]) return;
+        SBXFeatureWatch();
+        Class cls = NSClassFromString(@"DownloadsViewController");
+        if (!cls) return;
+        class_addMethod(cls, @selector(sdc_clearTapped:), (IMP)SDCClearTapped, "v@:@");
+        Method m0 = class_getInstanceMethod(cls, @selector(viewWillAppear:));
+        if (m0) {
+            orig_viewWillAppear = (void (*)(id, SEL, BOOL))method_getImplementation(m0);
+            method_setImplementation(m0, (IMP)hook_viewWillAppear);
+        }
+        Method m1 = class_getInstanceMethod(cls, @selector(_clearAllDownloads));
+        if (m1) {
+            orig_clearAll = (void (*)(id, SEL))method_getImplementation(m1);
+            method_setImplementation(m1, (IMP)hook_clearAll);
+        }
+        Method m2 = class_getInstanceMethod(cls, @selector(tableView:commitEditingStyle:forRowAtIndexPath:));
+        if (m2) {
+            orig_commit = (void (*)(id, SEL, id, long long, id))method_getImplementation(m2);
+            method_setImplementation(m2, (IMP)hook_commit);
+        }
+    }
+}
