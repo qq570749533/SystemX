@@ -2749,8 +2749,8 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 %end
 
 // 锁屏底部圆角:此前只有设置项/全局、无 hook,功能失效;在常驻 cover sheet 组补齐
-static void SBXApplyLockScreenBottomCorners(UIViewController *vc) {
-    UIView *view = [vc view];
+static void SBXApplyLockScreenBottomCorners(id vc) {
+    UIView *view = SBXMsg(vc, @selector(view));
     if (!view) return;
     CALayer *layer = [view layer];
     if (sb_lockScreenBottomCornersEnabled && sb_lockScreenBottomCornerRadius > 0) {
