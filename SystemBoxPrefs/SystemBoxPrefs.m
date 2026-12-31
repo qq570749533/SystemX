@@ -68,16 +68,19 @@ static NSString *jbroot(NSString *path) {
     });
     if (fn) return fn(path);
     NSString *bundleDir = @"/var/containers/Bundle/Application";
-    for (NSString *entry in [[NSFileManager defaultManager]
-            contentsOfDirectoryAtPath:bundleDir error:nil]) {
+    NSArray *entries = [[[NSFileManager defaultManager]
+        contentsOfDirectoryAtPath:bundleDir error:nil]
+        sortedArrayUsingSelector:@selector(compare:)];
+    NSString *firstCandidate = nil;
+    for (NSString *entry in entries) {
         if (![entry hasPrefix:@".jbroot-"]) continue;
         NSString *candidate = [[bundleDir stringByAppendingPathComponent:entry]
             stringByAppendingString:path];
-        if ([[NSFileManager defaultManager] fileExistsAtPath:candidate] ||
-            [path hasSuffix:@".plist"])
-            return candidate;
+        if (!firstCandidate) firstCandidate = candidate;
+        if ([[NSFileManager defaultManager] fileExistsAtPath:candidate])
+            return candidate; // 与 Tweak 侧一致:优先已存在文件,避免写进残留 jbroot
     }
-    return path;
+    return firstCandidate ?: path;
 }
 
 static NSString *const kSBPrefsPath = @"/var/mobile/Library/Preferences/com.wkk.systembox.plist";
@@ -98,13 +101,19 @@ static void SBWritePrefsAndNotify(NSDictionary *prefs) {
     NSString *path = jbroot(kSBPrefsPath);
     [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
                               withIntermediateDirectories:YES attributes:nil error:nil];
-    [prefs writeToFile:path atomically:YES];
+    if (![prefs writeToFile:path atomically:YES]) return; // 写失败不发通知,避免 UI 与落盘不一致
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          (__bridge CFStringRef)kSBPrefsChanged, NULL, NULL, YES);
 }
 // sub_8ed8: resolve executable: jbroot(plain) via dlsym("jbroot") if executable,
 // else /var/jb/... path, else plain path; NULL if none is executable (access X_OK).
 static const char *SBResolveExecutable(const char *jbPath, const char *plainPath) {
+    // 与偏好路径同一套 jbroot 解析(C++ 符号+目录扫描),RootHide 随机 jbroot 下也能找到
+    if (plainPath) {
+        NSString *resolved = jbroot([NSString stringWithUTF8String:plainPath]);
+        const char *c = [resolved fileSystemRepresentation];
+        if (c && access(c, X_OK) == 0) return c;
+    }
     typedef const char *(*JBRootFunc)(const char *);
     JBRootFunc jbrootFunc = (JBRootFunc)dlsym(RTLD_DEFAULT, "jbroot");
     if (jbrootFunc && plainPath) {
@@ -162,15 +171,13 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
     for (NSString *path in @[@"/var/jb/var/lib/dpkg/status", @"/var/lib/dpkg/status", @"/Library/dpkg/status"]) {
         if (![paths containsObject:path]) [paths addObject:path];
     }
-    NSString *statusText = nil;
-    for (NSString *path in paths) {
-        NSData *data = [NSData dataWithContentsOfFile:path];
-        if (!data.length) continue;
-        NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-        if (text.length) { statusText = text; break; }
-    }
     BOOL valid = NO;
-    if (statusText.length) {
+    for (NSString *statusPath in paths) {
+      if (valid) break;
+      NSData *data = [NSData dataWithContentsOfFile:statusPath];
+      if (!data.length) continue;
+      NSString *statusText = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+      if (statusText.length) { // 任一候选 status 里有匹配 stanza 即有效,不被残留旧文件锁死
         NSString *normalized = [statusText stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
         for (NSString *paragraph in [normalized componentsSeparatedByString:@"\n\n"]) {
             NSMutableDictionary *fields = [NSMutableDictionary dictionary];
@@ -194,13 +201,15 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
                 fields[key] = value;
                 lastKey = key;
             }
-            if ([fields[@"Package"] isEqualToString:@"com.wkk.systembox"]) {
-                valid = [fields[@"Status"] isEqualToString:@"install ok installed"] &&
-                        [fields[@"Author"] isEqualToString:@"wkk"] &&
-                        [fields[@"Maintainer"] isEqualToString:@"wkk"];
+            if ([fields[@"Package"] isEqualToString:@"com.wkk.systembox"] &&
+                [fields[@"Status"] isEqualToString:@"install ok installed"] &&
+                [fields[@"Author"] isEqualToString:@"wkk"] &&
+                [fields[@"Maintainer"] isEqualToString:@"wkk"]) {
+                valid = YES;
                 break;
             }
         }
+      }
     }
     self.table.userInteractionEnabled = valid;
     self.navigationItem.rightBarButtonItem.enabled = valid;
@@ -250,6 +259,7 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
 // 0x7270 — reflect a mutex change in the visible switch cell without reloading.
 - (void)sb_updateVisibleSwitchForKey:(NSString *)key value:(BOOL)value {
     PSSpecifier *specifier = [self sb_specifierForPreferenceKey:key];
+    if (!specifier) return;
     UITableViewCell *cell = [self cachedCellForSpecifier:specifier];
     if ([cell isKindOfClass:[PSControlTableCell class]]) {
         [(PSControlTableCell *)cell setValue:@(value)];
@@ -264,6 +274,7 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
 // Missing key -> specifier "default" property.
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
     NSString *key = [specifier propertyForKey:@"key"];
+    if (!key) return [specifier propertyForKey:@"default"];
     id value = SBLoadPrefs()[key];
     return value ?: [specifier propertyForKey:@"default"];
 }
@@ -279,19 +290,42 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
         NSInteger v = [value respondsToSelector:@selector(integerValue)] ? [value integerValue] : 0;
         newValue = @(MIN(MAX(v, 0), 100));
     } else if ([key isEqualToString:@"lockScreenBottomCornerRadius"] ||
-               [key isEqualToString:@"folderPreviewIconScale"]) {
-        double fallback = [key isEqualToString:@"lockScreenBottomCornerRadius"] ? 60 : 0.85;
-        double v = [value respondsToSelector:@selector(doubleValue)] ? [value doubleValue] : fallback;
+               [key isEqualToString:@"folderPreviewIconScale"] ||
+               [key isEqualToString:@"dockReflectionGaussianSpacingOffset"] ||
+               [key isEqualToString:@"dockReflectionUltraClearSpacingOffset"]) {
+        double fallback = [key isEqualToString:@"lockScreenBottomCornerRadius"] ? 60
+                        : [key isEqualToString:@"folderPreviewIconScale"] ? 0.85 : 0;
+        NSString *text = [value isKindOfClass:[NSString class]]
+            ? [value stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] : nil;
+        double v = text.length ? [text doubleValue]
+                 : [value respondsToSelector:@selector(doubleValue)] ? [value doubleValue] : fallback;
         if ([key isEqualToString:@"lockScreenBottomCornerRadius"]) v = fmax(v, 0);
         if ([key isEqualToString:@"folderPreviewIconScale"]) v = fmin(fmax(v, 0.6), 1);
+        if ([key hasPrefix:@"dockReflection"]) v = fmin(fmax(v, -100), 100);
         v = round(v * 100) / 100;
         newValue = [NSString stringWithFormat:@"%.2f", v];
+    } else if ([key isEqualToString:@"iPadFloatingDockIconCount"] ||
+               [key isEqualToString:@"iPadFloatingDockRecentCount"]) {
+        NSInteger fallback = [key isEqualToString:@"iPadFloatingDockIconCount"] ? 4 : 3;
+        NSString *text = [value isKindOfClass:[NSString class]]
+            ? [value stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] : nil;
+        NSInteger v = text.length ? [text integerValue]
+                    : [value respondsToSelector:@selector(integerValue)] ? [value integerValue] : fallback;
+        newValue = [NSString stringWithFormat:@"%ld", (long)MIN(MAX(v, 1), 10)];
     }
     NSMutableDictionary *prefs = SBLoadMutablePrefs();
     NSMutableDictionary *changed = [NSMutableDictionary dictionary]; // key -> value, for UI sync
     if (newValue) prefs[key] = newValue; else [prefs removeObjectForKey:key];
 
     BOOL boolValue = [newValue respondsToSelector:@selector(boolValue)] && [newValue boolValue];
+    // Dock 倒影高斯/超清互斥:开一个关另一个,同步可见开关
+    if (boolValue && [key isEqualToString:@"dockReflectionGaussianEnabled"]) {
+        prefs[@"dockReflectionUltraClearEnabled"] = @NO;
+        changed[@"dockReflectionUltraClearEnabled"] = @NO;
+    } else if (boolValue && [key isEqualToString:@"dockReflectionUltraClearEnabled"]) {
+        prefs[@"dockReflectionGaussianEnabled"] = @NO;
+        changed[@"dockReflectionGaussianEnabled"] = @NO;
+    }
     SBWritePrefsAndNotify(prefs);
     [changed enumerateKeysAndObjectsUsingBlock:^(NSString *changedKey, NSNumber *changedValue, BOOL *stop) {
         [self sb_updateVisibleSwitchForKey:changedKey value:changedValue.boolValue];

@@ -110,7 +110,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>关闭锁屏相机入口能力，和相机图标隐藏互相独立。</string>
+			<string>关闭锁屏相机入口能力。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
