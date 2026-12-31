@@ -293,12 +293,7 @@ static NSInteger SBInt(NSDictionary *d, NSString *k, NSInteger def, NSInteger mn
     return MAX(mn, MIN(mx, r)); }
 static double SBDouble(NSDictionary *d, NSString *k, double def) { // 0x36870
     id v = d[k]; return [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : def; }
-    id v = d[k]; double r = 1.0;
-    if ([v isKindOfClass:[NSString class]]) { NSScanner *s = [NSScanner scannerWithString:[v stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]];
-        double parsed; if ([s scanDouble:&parsed] && [s isAtEnd]) r = parsed; }
-    else if ([v respondsToSelector:@selector(doubleValue)]) r = [v doubleValue];
-    if (isnan(r) || isinf(r)) r = 1.0; return MAX(mn, MIN(mx, r)); }
-static void SBLoadPrefs(void) { // 0x17aec,逐键赋值见 main.md §2 表;此处按类型批量生成
+static void SBLoadPrefs(void) {
     NSDictionary *d = SBLoadPrefsDict();
     sb_allowSelectAll = SBBool(d, @"allowSelectAll");
     sb_closeFolderAfterAppLaunch = SBBool(d, @"closeFolderAfterAppLaunch");
@@ -1315,17 +1310,6 @@ static NSString *SBHelper_0x4d128(NSInteger percent) {
 // recognizer 全局为空时视为自家手势(已展开安装 helper 旧路径未写全局,见文件头注)
 static BOOL SBIsOwnGesture(UIGestureRecognizer *gesture, id globalGesture) {
     return !globalGesture || gesture == globalGesture;
-}
-// 0x80d4:touch.view 沿 superview 链是否命中图标类(SBIconView/类名含 IconView/FolderIcon)
-    Class iconViewClass = NSClassFromString(@"SBIconView");
-    for (UIView *view = touch.view; view; view = view.superview) {
-        if (iconViewClass && [view isKindOfClass:iconViewClass]) return YES;
-        // classref 0x737e0 的第二类判定名未解出,原版在此还有一次 isKindOfClass:
-        NSString *className = NSStringFromClass([view class]);
-        if ([className containsString:@"IconView"] ||
-            [className containsString:@"FolderIcon"]) return YES;
-    }
-    return NO;
 }
 // 锁屏(0x9964/0xa558/0xa770 共用尾段):[SpringBoard sharedApplication _simulateLockButtonPress]
 static void SBSimulateLockButtonPress(void) {
