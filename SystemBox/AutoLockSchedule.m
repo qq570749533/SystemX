@@ -26,8 +26,16 @@ static id Pref(NSString *key) {
     CFPropertyListRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)kDomain);
     return CFBridgingRelease(v);
 }
-static BOOL PrefBool(NSString *key, BOOL def) { id v = Pref(key); return v ? [v boolValue] : def; }
-static long long PrefInt(NSString *key, long long def) { id v = Pref(key); return v ? [v longLongValue] : def; }
+static BOOL PrefBool(NSString *key, BOOL def) {
+    id v = Pref(key);
+    return ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]])
+        ? [v boolValue] : def; // 损坏偏好的数组/字典值 boolValue 会崩 SpringBoard
+}
+static long long PrefInt(NSString *key, long long def) {
+    id v = Pref(key);
+    return ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]])
+        ? [v longLongValue] : def;
+}
 
 // 只清不写：旧版写 YES 兜底会持久化残留，禁用/卸载/安全模式/非越狱
 // 都阻止锁屏（电源键/辅助触控/自动全失效）。「永不」只走 MC。

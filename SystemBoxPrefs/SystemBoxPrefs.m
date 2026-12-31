@@ -32,6 +32,7 @@
 - (id)cachedCellForSpecifier:(PSSpecifier *)specifier;
 - (UITableView *)table;
 - (void)reloadSpecifiers;
+- (void)reloadSpecifier:(PSSpecifier *)specifier animated:(BOOL)animated;
 - (id)readPreferenceValue:(PSSpecifier *)specifier;
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier;
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath;
@@ -154,6 +155,477 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
     if (plainPath && access(plainPath, X_OK) == 0) return plainPath;
     return NULL;
 }
+
+
+#pragma mark - 定时自动锁定:开始时间滚轮(规格参照 AutoLockSchedule 1.0.22)
+// 自绘滚轮不用 UIPickerView:设置页背景主题会给 UIPickerView 内部列视图
+// 染色盖字。每列普通 UIScrollView+UILabel,卡片纯白锁定浅色,选中黑粗
+// 浅灰圆角底,无完成按钮,点弹窗外关闭,滑动逐格 tick 声+震动,滑动即生效。
+
+@interface SBXValuePicker : NSObject
++ (void)presentWithTitle:(NSString *)title
+              components:(NSArray<NSArray<NSString *> *> *)components
+             currentRows:(NSArray<NSNumber *> *)currentRows
+       loopingComponents:(NSIndexSet *)loopingComponents
+                  onPick:(void (^)(NSInteger component, NSInteger row))onPick;
+@end
+
+static SBXValuePicker *gSBXPicker = nil;
+static const CGFloat kSBXRowHeight = 36.0;
+static const CGFloat kSBXWheelHeight = 216.0;
+static const NSInteger kSBXLoopRepeat = 8;
+
+@interface SBXValuePicker () <UIScrollViewDelegate>
+@property (nonatomic, copy) NSString *headerTitle;
+@property (nonatomic, copy) NSArray<NSArray<NSString *> *> *components;
+@property (nonatomic, strong) NSIndexSet *loopingComponents;
+@property (nonatomic, strong) NSMutableArray<NSNumber *> *currentRows;
+@property (nonatomic, copy) void (^onPick)(NSInteger component, NSInteger row);
+@property (nonatomic, strong) UIView *host;
+@property (nonatomic, strong) UIView *dim;
+@property (nonatomic, strong) UIView *card;
+@property (nonatomic, strong) NSMutableArray<UIScrollView *> *columns;
+@property (nonatomic, strong) NSMutableArray<NSArray<UILabel *> *> *columnLabels;
+@property (nonatomic, assign) NSInteger *lastStyledCenters;
+@property (nonatomic, assign) NSInteger *lastTickRows;
+@property (nonatomic, strong) UISelectionFeedbackGenerator *feedback;
+@property (nonatomic, assign) BOOL tickArmed;
+@property (nonatomic, assign) BOOL tickSuppressed;
+- (void)sbx_refreshAllStyles;
+- (void)sbx_updateStylesForColumn:(UIScrollView *)col;
+- (void)sbx_updateStylesForColumn:(UIScrollView *)col forceRedraw:(BOOL)forceRedraw;
+- (void)dismissSelf;
+@end
+
+@implementation SBXValuePicker
+
++ (void)presentWithTitle:(NSString *)title
+              components:(NSArray<NSArray<NSString *> *> *)components
+             currentRows:(NSArray<NSNumber *> *)currentRows
+       loopingComponents:(NSIndexSet *)loopingComponents
+                  onPick:(void (^)(NSInteger, NSInteger))onPick {
+    if (!components.count) return;
+    for (NSArray<NSString *> *titles in components) if (!titles.count) return;
+    if (gSBXPicker) [gSBXPicker dismissSelf];
+    UIWindow *win = nil;
+    for (UIWindow *w in [UIApplication sharedApplication].windows)
+        if (w.isKeyWindow) { win = w; break; }
+    if (!win) win = [UIApplication sharedApplication].keyWindow;
+    if (!win) return;
+    SBXValuePicker *p = [[SBXValuePicker alloc] init];
+    p.headerTitle = title.length ? title : @"选择";
+    p.components = components;
+    p.loopingComponents = loopingComponents ?: [NSIndexSet indexSet];
+    p.onPick = onPick;
+    p.currentRows = [NSMutableArray arrayWithCapacity:components.count];
+    for (NSUInteger i = 0; i < components.count; i++) {
+        NSInteger row = (i < currentRows.count) ? currentRows[i].integerValue : 0;
+        if (row < 0 || row >= (NSInteger)components[i].count) row = 0;
+        [p.currentRows addObject:@(row)];
+    }
+    [p showInWindow:win];
+    gSBXPicker = p;
+}
+
+- (BOOL)isLoopingComponent:(NSInteger)component {
+    return component >= 0 && [self.loopingComponents containsIndex:(NSUInteger)component];
+}
+- (NSInteger)displayRowForActualRow:(NSInteger)row inComponent:(NSInteger)component {
+    if (![self isLoopingComponent:component]) return row;
+    NSInteger count = (NSInteger)self.components[component].count;
+    return count * (kSBXLoopRepeat / 2) + row;
+}
+- (NSInteger)actualRowForDisplayRow:(NSInteger)row inComponent:(NSInteger)component {
+    NSInteger count = (NSInteger)self.components[component].count;
+    if (count <= 0) return 0;
+    NSInteger actual = row % count;
+    return actual < 0 ? actual + count : actual;
+}
+- (NSInteger)totalRowsInComponent:(NSInteger)component {
+    NSInteger count = (NSInteger)self.components[component].count;
+    return [self isLoopingComponent:component] ? count * kSBXLoopRepeat : count;
+}
+
+- (void)showInWindow:(UIWindow *)win {
+    CGRect bounds = win.bounds;
+    CGFloat cardWidth = MIN(320.0, bounds.size.width - 48.0);
+    CGFloat cardHeight = 48.0 + kSBXWheelHeight;
+    self.host = [[UIView alloc] initWithFrame:bounds];
+    self.host.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.host.backgroundColor = [UIColor clearColor];
+    self.dim = [[UIView alloc] initWithFrame:bounds];
+    self.dim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.dim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.35];
+    self.dim.alpha = 0;
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
+        initWithTarget:self action:@selector(dismissSelf)];
+    [self.dim addGestureRecognizer:tap];
+    [self.host addSubview:self.dim];
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(
+        (bounds.size.width - cardWidth) / 2.0,
+        (bounds.size.height - cardHeight) / 2.0, cardWidth, cardHeight)];
+    card.backgroundColor = [UIColor whiteColor];
+    card.opaque = YES;
+    card.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+    card.layer.cornerRadius = 20;
+    card.layer.masksToBounds = YES;
+    self.card = card;
+    UILabel *header = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, cardWidth, 48)];
+    header.text = self.headerTitle;
+    header.textAlignment = NSTextAlignmentCenter;
+    header.font = [UIFont boldSystemFontOfSize:17];
+    header.textColor = [UIColor blackColor];
+    header.backgroundColor = [UIColor whiteColor];
+    header.opaque = YES;
+    [card addSubview:header];
+    UIView *hairline = [[UIView alloc] initWithFrame:CGRectMake(0, 48, cardWidth, 0.5)];
+    hairline.backgroundColor = [UIColor colorWithWhite:0.85 alpha:1];
+    [card addSubview:hairline];
+    CGFloat pad = (kSBXWheelHeight - kSBXRowHeight) / 2.0;
+    UIView *selectionPill = [[UIView alloc] initWithFrame:CGRectMake(
+        8, 48 + pad - 2, cardWidth - 16, kSBXRowHeight + 4)];
+    selectionPill.backgroundColor = [UIColor colorWithWhite:0.93 alpha:1];
+    selectionPill.layer.cornerRadius = 10;
+    selectionPill.layer.masksToBounds = YES;
+    selectionPill.userInteractionEnabled = NO;
+    [card addSubview:selectionPill];
+    self.columns = [NSMutableArray array];
+    self.columnLabels = [NSMutableArray array];
+    self.lastStyledCenters = calloc(self.components.count, sizeof(NSInteger));
+    self.lastTickRows = calloc(self.components.count, sizeof(NSInteger));
+    for (NSUInteger i = 0; i < self.components.count; i++) {
+        self.lastStyledCenters[i] = NSIntegerMin / 2;
+        self.lastTickRows[i] = NSIntegerMin / 2;
+    }
+    CGFloat ratios3[3] = {0.28, 0.28, 0.44};
+    CGFloat x = 8.0;
+    CGFloat available = cardWidth - 16.0;
+    for (NSUInteger i = 0; i < self.components.count; i++) {
+        CGFloat w = (self.components.count == 3)
+            ? available * ratios3[i]
+            : available / MAX(1, (NSInteger)self.components.count);
+        UIScrollView *col = [[UIScrollView alloc]
+            initWithFrame:CGRectMake(x, 48, w, kSBXWheelHeight)];
+        col.backgroundColor = [UIColor clearColor];
+        col.opaque = NO;
+        col.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+        col.showsVerticalScrollIndicator = NO;
+        col.showsHorizontalScrollIndicator = NO;
+        col.decelerationRate = UIScrollViewDecelerationRateFast;
+        col.delegate = self;
+        col.tag = (NSInteger)i;
+        NSInteger total = [self totalRowsInComponent:(NSInteger)i];
+        col.contentSize = CGSizeMake(w, total * kSBXRowHeight + pad * 2);
+        NSMutableArray<UILabel *> *labels = [NSMutableArray arrayWithCapacity:(NSUInteger)total];
+        NSArray<NSString *> *titles = self.components[i];
+        NSInteger titleCount = (NSInteger)titles.count;
+        for (NSInteger r = 0; r < total; r++) {
+            UILabel *label = [[UILabel alloc]
+                initWithFrame:CGRectMake(0, pad + r * kSBXRowHeight, w, kSBXRowHeight)];
+            label.text = titles[r % titleCount];
+            label.font = [UIFont systemFontOfSize:21];
+            label.textAlignment = NSTextAlignmentCenter;
+            label.textColor = [UIColor colorWithWhite:0.45 alpha:1];
+            label.alpha = 0.12;
+            label.backgroundColor = [UIColor clearColor];
+            label.opaque = NO;
+            label.layer.zPosition = 10;
+            label.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+            [col addSubview:label];
+            [labels addObject:label];
+        }
+        [self.columnLabels addObject:labels];
+        NSInteger display = [self displayRowForActualRow:self.currentRows[i].integerValue
+                                             inComponent:(NSInteger)i];
+        col.contentOffset = CGPointMake(0, display * kSBXRowHeight);
+        UITapGestureRecognizer *colTap = [[UITapGestureRecognizer alloc]
+            initWithTarget:self action:@selector(columnTapped:)];
+        [col addGestureRecognizer:colTap];
+        [card addSubview:col];
+        [self.columns addObject:col];
+        [self sbx_updateStylesForColumn:col];
+        x += w;
+    }
+    [self.host addSubview:card];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    [NSLayoutConstraint activateConstraints:@[
+        [card.centerXAnchor constraintEqualToAnchor:self.host.centerXAnchor],
+        [card.centerYAnchor constraintEqualToAnchor:self.host.centerYAnchor],
+        [card.widthAnchor constraintEqualToConstant:cardWidth],
+        [card.heightAnchor constraintEqualToConstant:cardHeight],
+    ]];
+    [win addSubview:self.host];
+    [self.host layoutIfNeeded];
+    [self sbx_refreshAllStyles];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf && gSBXPicker == strongSelf) [strongSelf sbx_refreshAllStyles];
+    });
+    for (UIScrollView *col in self.columns)
+        self.lastTickRows[col.tag] = (NSInteger)llround(col.contentOffset.y / kSBXRowHeight);
+    self.feedback = [[UISelectionFeedbackGenerator alloc] init];
+    [self.feedback prepare];
+    self.tickArmed = YES;
+    card.alpha = 0;
+    card.transform = CGAffineTransformMakeScale(0.96, 0.96);
+    [UIView animateWithDuration:0.16 delay:0
+                        options:UIViewAnimationOptionCurveEaseOut
+                     animations:^{
+                         self.dim.alpha = 1;
+                         card.alpha = 1;
+                         card.transform = CGAffineTransformIdentity;
+                     }
+                     completion:^(BOOL finished) {
+                         __strong typeof(weakSelf) strongSelf = weakSelf;
+                         if (strongSelf && gSBXPicker == strongSelf)
+                             [strongSelf sbx_refreshAllStyles];
+                     }];
+}
+
+- (void)dealloc {
+    free(_lastStyledCenters);
+    free(_lastTickRows);
+}
+
+- (void)dismissSelf {
+    UIView *hostView = self.host;
+    UIView *cardView = self.card;
+    [UIView animateWithDuration:0.18 delay:0
+                        options:UIViewAnimationOptionCurveEaseIn
+                     animations:^{
+                         self.dim.alpha = 0;
+                         cardView.alpha = 0;
+                         cardView.transform = CGAffineTransformMakeScale(0.94, 0.94);
+                     }
+                     completion:^(BOOL finished) {
+                         [hostView removeFromSuperview];
+                     }];
+    if (gSBXPicker == self) gSBXPicker = nil;
+}
+
+- (void)sbx_refreshAllStyles {
+    for (UIScrollView *col in self.columns) {
+        NSInteger component = col.tag;
+        if (component >= 0 && component < (NSInteger)self.components.count)
+            self.lastStyledCenters[component] =
+                (NSInteger)llround(col.contentOffset.y / kSBXRowHeight);
+        [self sbx_updateStylesForColumn:col forceRedraw:YES];
+    }
+}
+- (void)sbx_updateStylesForColumn:(UIScrollView *)col {
+    [self sbx_updateStylesForColumn:col forceRedraw:NO];
+}
+- (void)sbx_updateStylesForColumn:(UIScrollView *)col forceRedraw:(BOOL)forceRedraw {
+    NSInteger component = col.tag;
+    if (component < 0 || component >= (NSInteger)self.columnLabels.count) return;
+    NSArray<UILabel *> *labels = self.columnLabels[component];
+    CGFloat center = col.contentOffset.y / kSBXRowHeight;
+    NSInteger c = (NSInteger)llround(center);
+    NSInteger prev = self.lastStyledCenters[component];
+    NSInteger lo = MAX(0, MIN(prev, c) - 6);
+    NSInteger hi = MIN((NSInteger)labels.count - 1, MAX(prev, c) + 6);
+    if (col.layer.contents) col.layer.contents = nil;
+    static UIFont *normalFont = nil;
+    static UIFont *boldFont = nil;
+    static UIColor *grayColor = nil;
+    static dispatch_once_t fontOnce;
+    dispatch_once(&fontOnce, ^{
+        normalFont = [UIFont systemFontOfSize:21];
+        boldFont = [UIFont boldSystemFontOfSize:22];
+        grayColor = [UIColor colorWithWhite:0.45 alpha:1];
+    });
+    for (NSInteger r = lo; r <= hi; r++) {
+        UILabel *label = labels[r];
+        if (label.layer.contents) {
+            label.layer.contents = nil;
+            [label setNeedsDisplay];
+        } else if (forceRedraw) {
+            [label setNeedsDisplay];
+            [label.layer setNeedsDisplay];
+        }
+        CGFloat d = fabs((CGFloat)r - center);
+        if (d >= 1.0) {
+            if (label.textColor != grayColor) label.textColor = grayColor;
+        } else {
+            label.textColor = [UIColor colorWithWhite:0.45 * d alpha:1];
+        }
+        CGFloat alpha = MAX(0.12, exp(-0.65 * d));
+        if (label.alpha != alpha) label.alpha = alpha;
+        UIFont *font = (d < 0.5) ? boldFont : normalFont;
+        if (label.font != font) label.font = font;
+        CGFloat sy = MAX(0.3, 1.0 - 0.07 * d - 0.06 * d * d);
+        CGFloat sx = 1.0 + 0.1 * MAX(0.0, 1.0 - d);
+        CGAffineTransform transform = CGAffineTransformMakeScale(sx, sy);
+        if (!CGAffineTransformEqualToTransform(label.transform, transform))
+            label.transform = transform;
+    }
+    self.lastStyledCenters[component] = c;
+}
+
+- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
+    [self sbx_updateStylesForColumn:scrollView];
+    if (!self.tickArmed || self.tickSuppressed) return;
+    NSInteger component = scrollView.tag;
+    if (component < 0 || component >= (NSInteger)self.components.count) return;
+    NSInteger row = (NSInteger)llround(scrollView.contentOffset.y / kSBXRowHeight);
+    if (row != self.lastTickRows[component]) {
+        self.lastTickRows[component] = row;
+        // 1157 = 原生滚轮每格 tick 声;AudioToolbox 未链入设置页,动态解析防未定义符号
+        static void (*playSound)(unsigned int) = NULL;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            dlopen("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox", RTLD_LAZY);
+            playSound = (void (*)(unsigned int))dlsym(RTLD_DEFAULT, "AudioServicesPlaySystemSound");
+        });
+        if (playSound) playSound(1157);
+        [self.feedback selectionChanged];
+        [self.feedback prepare];
+    }
+}
+
+- (void)columnTapped:(UITapGestureRecognizer *)tap {
+    UIScrollView *col = (UIScrollView *)tap.view;
+    CGFloat pad = (kSBXWheelHeight - kSBXRowHeight) / 2.0;
+    CGPoint p = [tap locationInView:col];
+    NSInteger row = (NSInteger)llround((p.y - pad - kSBXRowHeight / 2.0) / kSBXRowHeight);
+    [self snapColumn:col toDisplayRow:row animated:YES];
+}
+- (void)snapColumn:(UIScrollView *)col toDisplayRow:(NSInteger)row animated:(BOOL)animated {
+    NSInteger component = col.tag;
+    NSInteger total = [self totalRowsInComponent:component];
+    row = MAX(0, MIN(total - 1, row));
+    [col setContentOffset:CGPointMake(0, row * kSBXRowHeight) animated:animated];
+    if (!animated) [self commitColumn:col displayRow:row];
+}
+- (void)commitColumn:(UIScrollView *)col displayRow:(NSInteger)row {
+    NSInteger component = col.tag;
+    if (component < 0 || component >= (NSInteger)self.components.count) return;
+    NSInteger actual = [self actualRowForDisplayRow:row inComponent:component];
+    if ([self isLoopingComponent:component]) {
+        NSInteger count = (NSInteger)self.components[component].count;
+        if (row < count * 2 || row >= count * (kSBXLoopRepeat - 2)) {
+            NSInteger mid = [self displayRowForActualRow:actual inComponent:component];
+            self.tickSuppressed = YES;
+            col.contentOffset = CGPointMake(0, mid * kSBXRowHeight);
+            self.tickSuppressed = NO;
+            self.lastTickRows[component] = mid;
+        }
+    }
+    if (self.currentRows[component].integerValue != actual) {
+        self.currentRows[component] = @(actual);
+        if (self.onPick) self.onPick(component, actual);
+    }
+}
+- (void)settleColumn:(UIScrollView *)col {
+    NSInteger row = (NSInteger)llround(col.contentOffset.y / kSBXRowHeight);
+    [self snapColumn:col toDisplayRow:row animated:YES];
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || col.isDragging || col.isDecelerating) return;
+        NSInteger settled = (NSInteger)llround(col.contentOffset.y / kSBXRowHeight);
+        NSInteger total = [strongSelf totalRowsInComponent:col.tag];
+        settled = MAX(0, MIN(total - 1, settled));
+        if (fabs(col.contentOffset.y - settled * kSBXRowHeight) > 0.5)
+            col.contentOffset = CGPointMake(0, settled * kSBXRowHeight);
+        [strongSelf commitColumn:col displayRow:settled];
+    });
+}
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
+    if (!decelerate) [self settleColumn:scrollView];
+}
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    [self settleColumn:scrollView];
+}
+
+@end
+
+// 合并行 cell:左标签,右固定列宽「07:00 · 永不」+ 箭头,两行严格对齐
+@interface SBXAutoLockTimeCell : PSTableCell {
+    UILabel *_sbxTimeLabel;
+    UILabel *_sbxDotLabel;
+    UILabel *_sbxTimeoutLabel;
+}
+@end
+
+@implementation SBXAutoLockTimeCell
+- (UILabel *)sbx_makeDetailLabel {
+    UILabel *label = [[UILabel alloc] init];
+    label.backgroundColor = [UIColor clearColor];
+    label.opaque = NO;
+    label.textColor = self.detailTextLabel.textColor ?: [UIColor secondaryLabelColor];
+    [self.contentView addSubview:label];
+    return label;
+}
+- (instancetype)initWithStyle:(UITableViewCellStyle)style
+              reuseIdentifier:(NSString *)reuseIdentifier
+                    specifier:(PSSpecifier *)specifier {
+    self = [super initWithStyle:UITableViewCellStyleValue1
+                reuseIdentifier:reuseIdentifier
+                      specifier:specifier];
+    if (self) {
+        CGFloat size = self.detailTextLabel.font.pointSize ?: 17.0;
+        _sbxTimeLabel = [self sbx_makeDetailLabel];
+        _sbxTimeLabel.font = [UIFont monospacedDigitSystemFontOfSize:size
+                                                              weight:UIFontWeightRegular];
+        _sbxTimeLabel.textAlignment = NSTextAlignmentRight;
+        _sbxDotLabel = [self sbx_makeDetailLabel];
+        _sbxDotLabel.font = [UIFont systemFontOfSize:size];
+        _sbxDotLabel.textAlignment = NSTextAlignmentCenter;
+        _sbxDotLabel.text = @"·";
+        _sbxTimeoutLabel = [self sbx_makeDetailLabel];
+        _sbxTimeoutLabel.font = [UIFont systemFontOfSize:size];
+        _sbxTimeoutLabel.textAlignment = NSTextAlignmentRight;
+        self.detailTextLabel.hidden = YES;
+    }
+    return self;
+}
+- (void)refreshCellContentsWithSpecifier:(PSSpecifier *)specifier {
+    [super refreshCellContentsWithSpecifier:specifier];
+    id label = [specifier propertyForKey:@"label"];
+    if ([label isKindOfClass:[NSString class]]) self.textLabel.text = label;
+    id time = [specifier propertyForKey:@"sbxTime"];
+    id timeout = [specifier propertyForKey:@"sbxTimeout"];
+    if (![time isKindOfClass:[NSString class]] || ![timeout isKindOfClass:[NSString class]]) {
+        id value = [specifier propertyForKey:@"value"];
+        NSArray *parts = [value isKindOfClass:[NSString class]]
+            ? [value componentsSeparatedByString:@" · "] : @[];
+        time = parts.count > 0 ? parts[0] : @"";
+        timeout = parts.count > 1 ? parts[1] : @"";
+    }
+    _sbxTimeLabel.text = time;
+    _sbxTimeoutLabel.text = timeout;
+    self.detailTextLabel.text = @"";
+    self.detailTextLabel.hidden = YES;
+    self.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    [self setNeedsLayout];
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    self.detailTextLabel.hidden = YES;
+    CGRect bounds = self.contentView.bounds;
+    static CGFloat cachedSize = 0, cachedTimeoutWidth = 0, cachedTimeWidth = 0;
+    CGFloat fontSize = _sbxTimeoutLabel.font.pointSize;
+    if (fontSize != cachedSize) {
+        cachedSize = fontSize;
+        cachedTimeoutWidth = ceil([@"5分钟" sizeWithAttributes:
+            @{NSFontAttributeName: _sbxTimeoutLabel.font}].width);
+        cachedTimeWidth = ceil([@"23:59" sizeWithAttributes:
+            @{NSFontAttributeName: _sbxTimeLabel.font}].width);
+    }
+    CGFloat x = CGRectGetMaxX(bounds);
+    _sbxTimeoutLabel.frame = CGRectMake(x - cachedTimeoutWidth, 0,
+                                        cachedTimeoutWidth, bounds.size.height);
+    x -= cachedTimeoutWidth;
+    _sbxDotLabel.frame = CGRectMake(x - 20.0, 0, 20.0, bounds.size.height);
+    x -= 20.0;
+    _sbxTimeLabel.frame = CGRectMake(x - cachedTimeWidth, 0,
+                                     cachedTimeWidth, bounds.size.height);
+}
+@end
+
 
 #pragma mark - SystemBoxRootListController (0x1e030, superclass PSListController)
 
@@ -455,6 +927,132 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
     [super viewDidLoad];
     self.title = @"扩展功能";
     self.navigationItem.title = @"扩展功能";
+    [self sbx_refreshAutoLockValues];
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self sbx_refreshAutoLockValues];
+    UITableView *table = nil;
+    if ([self respondsToSelector:@selector(table)]) {
+        id v = [self table];
+        if ([v isKindOfClass:[UITableView class]]) table = v;
+    }
+    [table reloadData];
+}
+// 定时自动锁定偏好键与 AutoLockSchedule.m 一致(autoLockDay/Night*),
+// 默认 07:00 永不、23:00 起 5 分钟;写文件+域+通知,与其它开关同一通道
+- (long long)sbx_intForKey:(NSString *)key default:(long long)def {
+    id v = SBLoadPrefs()[key];
+    return ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]])
+        ? [v longLongValue] : def;
+}
+- (void)sbx_setInt:(long long)value forKey:(NSString *)key {
+    NSMutableDictionary *prefs = SBLoadMutablePrefs();
+    prefs[key] = @(value);
+    SBWritePrefsAndNotify(prefs);
+}
+- (NSArray<NSString *> *)sbx_timeoutTitles {
+    static NSArray *titles = nil;
+    if (!titles) titles = @[@"30秒", @"1分钟", @"2分钟", @"3分钟", @"4分钟", @"5分钟", @"永不"];
+    return titles;
+}
+- (NSArray<NSNumber *> *)sbx_timeoutValues {
+    static NSArray *values = nil;
+    if (!values) values = @[@30, @60, @120, @180, @240, @300, @2147483647];
+    return values;
+}
+- (NSUInteger)sbx_timeoutRowForValue:(long long)timeout {
+    switch (timeout) {
+        case 30: return 0;
+        case 60: return 1;
+        case 120: return 2;
+        case 180: return 3;
+        case 240: return 4;
+        case 300: return 5;
+        default: return 6;
+    }
+}
+- (BOOL)sbx_isNightPrefix:(NSString *)prefix {
+    return [prefix isEqualToString:@"autoLockNight"];
+}
+- (void)sbx_updateSpecifier:(PSSpecifier *)spec prefix:(NSString *)prefix {
+    BOOL night = [self sbx_isNightPrefix:prefix];
+    long long hour = [self sbx_intForKey:[prefix stringByAppendingString:@"Hour"]
+                                 default:(night ? 23 : 7)];
+    long long minute = [self sbx_intForKey:[prefix stringByAppendingString:@"Minute"] default:0];
+    long long timeout = [self sbx_intForKey:[prefix stringByAppendingString:@"Timeout"]
+                                    default:(night ? 300 : 2147483647)];
+    NSString *time = [NSString stringWithFormat:@"%02lld:%02lld", hour, minute];
+    NSString *timeoutTitle = [self sbx_timeoutTitles][[self sbx_timeoutRowForValue:timeout]];
+    [spec setProperty:[NSString stringWithFormat:@"%@ · %@", time, timeoutTitle] forKey:@"value"];
+    [spec setProperty:time forKey:@"sbxTime"];
+    [spec setProperty:timeoutTitle forKey:@"sbxTimeout"];
+}
+- (void)sbx_refreshAutoLockValues {
+    for (PSSpecifier *spec in self.specifiers) {
+        if ([[spec propertyForKey:@"sbxPicker"] isEqualToString:@"timeTimeout"]) {
+            NSString *prefix = [spec propertyForKey:@"sbxPrefix"];
+            if ([prefix isKindOfClass:[NSString class]])
+                [self sbx_updateSpecifier:spec prefix:prefix];
+        }
+    }
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
+    id kind = [spec propertyForKey:@"sbxPicker"];
+    if (!spec || ![kind isEqualToString:@"timeTimeout"]) {
+        if ([PSListController instancesRespondToSelector:@selector(tableView:didSelectRowAtIndexPath:)])
+            [super tableView:tableView didSelectRowAtIndexPath:indexPath];
+        return;
+    }
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    [self sbx_presentTimePickerForSpecifier:spec];
+}
+// 三列滚轮:小时(0点-23点循环)/分钟(00分-59分循环)/自动锁定,滑动即生效,无完成按钮
+- (void)sbx_presentTimePickerForSpecifier:(PSSpecifier *)spec {
+    NSString *prefix = [spec propertyForKey:@"sbxPrefix"];
+    if (![prefix isKindOfClass:[NSString class]]) return;
+    BOOL night = [self sbx_isNightPrefix:prefix];
+    static NSArray<NSString *> *hourTitles = nil;
+    static NSArray<NSString *> *minuteTitles = nil;
+    if (!hourTitles) {
+        NSMutableArray *h = [NSMutableArray arrayWithCapacity:24];
+        for (NSInteger i = 0; i < 24; i++) [h addObject:[NSString stringWithFormat:@"%ld点", (long)i]];
+        hourTitles = [h copy];
+        NSMutableArray *m = [NSMutableArray arrayWithCapacity:60];
+        for (NSInteger i = 0; i < 60; i++) [m addObject:[NSString stringWithFormat:@"%02ld分", (long)i]];
+        minuteTitles = [m copy];
+    }
+    NSArray<NSString *> *timeoutTitles = [self sbx_timeoutTitles];
+    NSArray<NSNumber *> *timeoutValues = [self sbx_timeoutValues];
+    long long hour = [self sbx_intForKey:[prefix stringByAppendingString:@"Hour"]
+                                 default:(night ? 23 : 7)];
+    long long minute = [self sbx_intForKey:[prefix stringByAppendingString:@"Minute"] default:0];
+    long long timeout = [self sbx_intForKey:[prefix stringByAppendingString:@"Timeout"]
+                                    default:(night ? 300 : 2147483647)];
+    NSUInteger timeoutRow = [self sbx_timeoutRowForValue:timeout];
+    __weak typeof(self) weakSelf = self;
+    [SBXValuePicker presentWithTitle:@"开始时间 / 自动锁定"
+                          components:@[hourTitles, minuteTitles, timeoutTitles]
+                         currentRows:@[@(hour), @(minute), @(timeoutRow)]
+                   loopingComponents:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0, 2)]
+                              onPick:^(NSInteger component, NSInteger row) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        if (component == 0) {
+            [strongSelf sbx_setInt:row forKey:[prefix stringByAppendingString:@"Hour"]];
+        } else if (component == 1) {
+            [strongSelf sbx_setInt:row forKey:[prefix stringByAppendingString:@"Minute"]];
+        } else if (component == 2 && row >= 0 && row < (NSInteger)timeoutValues.count) {
+            [strongSelf sbx_setInt:timeoutValues[row].longLongValue
+                            forKey:[prefix stringByAppendingString:@"Timeout"]];
+        } else {
+            return;
+        }
+        [strongSelf sbx_updateSpecifier:spec prefix:prefix];
+        if ([strongSelf respondsToSelector:@selector(reloadSpecifier:animated:)])
+            [strongSelf reloadSpecifier:spec animated:YES];
+    }];
 }
 @end
 

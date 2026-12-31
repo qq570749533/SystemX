@@ -22,13 +22,21 @@
 
 // 系统军刀开关门控:读 com.wkk.systembox 域 ringVolumeEnabled,通知更新
 static BOOL SBXFeatureEnabled = NO;
+static void RVRetryInstall(NSInteger attempt);
 static void SBXFeatureReload(void) {
     CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
     CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("ringVolumeEnabled"), CFSTR("com.wkk.systembox"));
-    SBXFeatureEnabled = v ? [(__bridge id)v boolValue] : NO;
+    id value = (__bridge id)v;
+    SBXFeatureEnabled = ([value isKindOfClass:[NSNumber class]] ||
+                         [value isKindOfClass:[NSString class]]) ? [value boolValue] : NO;
     if (v) CFRelease(v);
 }
-static void SBXFeaturePrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef u) { SBXFeatureReload(); }
+static void SBXFeaturePrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef u) {
+    SBXFeatureReload();
+    // 开关后开时补装 hook:旧版 ctor 时关着就永不安装,开开关不注销必失效
+    if (SBXFeatureEnabled)
+        dispatch_async(dispatch_get_main_queue(), ^{ RVRetryInstall(0); });
+}
 static void SBXFeatureWatch(void) {
     SBXFeatureReload();
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
@@ -694,6 +702,15 @@ static void RVAttachRingerView(id vc) {
     @try {
         // 门禁：只处理音量模块自身的控制器与内容视图。
         if ([vc class] != MRUVolumeVCClass()) return;
+        if (!SBXFeatureEnabled) {
+            // hook 常驻安装、开关在 hook 内判定;关闭时藏铃声卡并恢复系统第二滑条
+            UIView *root0 = [(UIViewController *)vc view];
+            RingVolumeRingerSliderView *existing = root0 ? RVExistingRinger(root0) : nil;
+            if (existing) existing.hidden = YES;
+            MRUContinuousSliderView *sec0 = root0 ? RVSecondarySlider(root0) : nil;
+            if (sec0 && sec0.hidden) sec0.hidden = NO;
+            return;
+        }
         // 模块出现时再补装静音控制钩子（构造函数阶段类可能尚未 realized）。
         RVInstallRingerHooks();
 
@@ -988,7 +1005,7 @@ static void RVRetryInstall(NSInteger attempt) {
 __attribute__((constructor)) static void RVInstall(void) {
     if (![[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.apple.springboard"]) return;
     SBXFeatureWatch();
-    if (!SBXFeatureEnabled) return;
-    if (RVInstallAllHooks()) return;
+    // 不在 ctor 同步 swizzle/碰私有类:延迟到主队列,开关判定在 hook 内,
+    // ctor 时关着、之后开开关也能生效(偏好通知会再补装)。
     dispatch_async(dispatch_get_main_queue(), ^{ RVRetryInstall(0); });
 }

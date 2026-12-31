@@ -8,7 +8,9 @@ static BOOL SBXFeatureEnabled = NO;
 static void SBXFeatureReload(void) {
     CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
     CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("safariDownloadClearEnabled"), CFSTR("com.wkk.systembox"));
-    SBXFeatureEnabled = v ? [(__bridge id)v boolValue] : NO;
+    id value = (__bridge id)v;
+    SBXFeatureEnabled = ([value isKindOfClass:[NSNumber class]] ||
+                         [value isKindOfClass:[NSString class]]) ? [value boolValue] : NO;
     if (v) CFRelease(v);
 }
 static void SBXFeaturePrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef u) { SBXFeatureReload(); }
@@ -172,27 +174,41 @@ static void hook_commit(id self, SEL _cmd, id tableView, long long style, id ind
     if (orig_commit) orig_commit(self, _cmd, tableView, style, indexPath);
 }
 
+static BOOL SDCInstallHooks(void) {
+    static BOOL installed = NO;
+    if (installed) return YES;
+    Class cls = NSClassFromString(@"DownloadsViewController");
+    if (!cls) return NO;
+    if (![cls instancesRespondToSelector:@selector(sdc_clearTapped:)])
+        class_addMethod(cls, @selector(sdc_clearTapped:), (IMP)SDCClearTapped, "v@:@");
+    Method m0 = class_getInstanceMethod(cls, @selector(viewWillAppear:));
+    if (m0 && method_getImplementation(m0) != (IMP)hook_viewWillAppear) {
+        orig_viewWillAppear = (void (*)(id, SEL, BOOL))method_getImplementation(m0);
+        method_setImplementation(m0, (IMP)hook_viewWillAppear);
+    }
+    Method m1 = class_getInstanceMethod(cls, @selector(_clearAllDownloads));
+    if (m1 && method_getImplementation(m1) != (IMP)hook_clearAll) {
+        orig_clearAll = (void (*)(id, SEL))method_getImplementation(m1);
+        method_setImplementation(m1, (IMP)hook_clearAll);
+    }
+    Method m2 = class_getInstanceMethod(cls, @selector(tableView:commitEditingStyle:forRowAtIndexPath:));
+    if (m2 && method_getImplementation(m2) != (IMP)hook_commit) {
+        orig_commit = (void (*)(id, SEL, id, long long, id))method_getImplementation(m2);
+        method_setImplementation(m2, (IMP)hook_commit);
+    }
+    installed = m0 != NULL;
+    return installed;
+}
+static void SDCRetryInstall(NSInteger attempt) {
+    if (SDCInstallHooks() || attempt >= 20) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ SDCRetryInstall(attempt + 1); });
+}
 __attribute__((constructor)) static void SDCInit(void) {
     @autoreleasepool {
         if (![[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.apple.mobilesafari"]) return;
         SBXFeatureWatch();
-        Class cls = NSClassFromString(@"DownloadsViewController");
-        if (!cls) return;
-        class_addMethod(cls, @selector(sdc_clearTapped:), (IMP)SDCClearTapped, "v@:@");
-        Method m0 = class_getInstanceMethod(cls, @selector(viewWillAppear:));
-        if (m0) {
-            orig_viewWillAppear = (void (*)(id, SEL, BOOL))method_getImplementation(m0);
-            method_setImplementation(m0, (IMP)hook_viewWillAppear);
-        }
-        Method m1 = class_getInstanceMethod(cls, @selector(_clearAllDownloads));
-        if (m1) {
-            orig_clearAll = (void (*)(id, SEL))method_getImplementation(m1);
-            method_setImplementation(m1, (IMP)hook_clearAll);
-        }
-        Method m2 = class_getInstanceMethod(cls, @selector(tableView:commitEditingStyle:forRowAtIndexPath:));
-        if (m2) {
-            orig_commit = (void (*)(id, SEL, id, long long, id))method_getImplementation(m2);
-            method_setImplementation(m2, (IMP)hook_commit);
-        }
+        // 类晚加载时补装,旧版 ctor 取不到类直接 return 永久失效
+        dispatch_async(dispatch_get_main_queue(), ^{ SDCRetryInstall(0); });
     }
 }

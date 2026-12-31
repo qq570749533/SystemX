@@ -23,7 +23,9 @@ static BOOL SBXFeatureEnabled = NO;
 static void SBXFeatureReload(void) {
     CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
     CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("oledKeyboardEnabled"), CFSTR("com.wkk.systembox"));
-    SBXFeatureEnabled = v ? [(__bridge id)v boolValue] : NO;
+    id value = (__bridge id)v;
+    SBXFeatureEnabled = ([value isKindOfClass:[NSNumber class]] ||
+                         [value isKindOfClass:[NSString class]]) ? [value boolValue] : NO;
     if (v) CFRelease(v);
 }
 static void SBXFeaturePrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef u) { SBXFeatureReload(); }
@@ -73,7 +75,7 @@ static Class kClsUIKeyboard, kClsEmojiSearchInputView, kClsAutoFillInputView, kC
 static BOOL kResolved = NO;
 
 static void OKResolveSymbols(void) {
-    if (kResolved) return;
+    if (kResolved && kClsKeyView) return; // 键盘类晚加载时允许补解析,别把 Nil 钉死
     kResolved = YES;
 
     kSelDark                 = NSSelectorFromString(@"_mapkit_isDarkModeEnabled");
@@ -321,41 +323,52 @@ static void OKScanKeyClasses(void) {
 
 #pragma mark - 安装
 
+// 幂等补装:类晚加载时重复调用补齐,已装的跳过(旧版只在 ctor 后试一次,
+// 类没到就永久失效)。只 swizzle,不创建 UIKit 对象。
+static void OKInstallHooks(void) {
+    OKResolveSymbols();
+    static BOOL predDone = NO, dockDone = NO, inputDone = NO, effectDone = NO, kbDone = NO;
+    Class pred   = NSClassFromString(@"UIPredictionViewController");
+    Class dock   = NSClassFromString(@"UIKeyboardDockView");
+    Class input  = NSClassFromString(@"UIInputView");
+    Class effect = NSClassFromString(@"UIKBVisualEffectView");
+    if (kClsUIKeyboard && !kbDone) {
+        orig_displayLayer = (void (*)(id, SEL, id))
+            OKSwapOwn(kClsUIKeyboard, sel_registerName("displayLayer:"), (IMP)hook_displayLayer);
+        kbDone = orig_displayLayer != NULL;
+    }
+    if (pred && !predDone) {
+        orig_suggestions = (id (*)(id, SEL))
+            OKSwapOwn(pred, sel_registerName("_currentTextSuggestions"), (IMP)hook_suggestions);
+        predDone = orig_suggestions != NULL;
+    }
+    if (dock && !dockDone) {
+        orig_dockLayout = (void (*)(id, SEL))
+            OKSwapOwn(dock, @selector(layoutSubviews), (IMP)hook_dockLayout);
+        dockDone = orig_dockLayout != NULL;
+    }
+    if (input && !inputDone) {
+        orig_inputLayout = (void (*)(id, SEL))
+            OKSwapOwn(input, @selector(layoutSubviews), (IMP)hook_inputLayout);
+        inputDone = orig_inputLayout != NULL;
+    }
+    if (effect && !effectDone) {
+        orig_effectLayout = (void (*)(id, SEL))
+            OKSwapOwn(effect, @selector(layoutSubviews), (IMP)hook_effectLayout);
+        effectDone = orig_effectLayout != NULL;
+    }
+    OKScanKeyClasses();
+}
+
 __attribute__((constructor)) static void OKEntry(void) {
     SBXFeatureWatch();
     dispatch_async(dispatch_get_main_queue(), ^{
-        OKResolveSymbols();
-
-        Class pred   = NSClassFromString(@"UIPredictionViewController");
-        Class dock   = NSClassFromString(@"UIKeyboardDockView");
-        Class input  = NSClassFromString(@"UIInputView");
-        Class effect = NSClassFromString(@"UIKBVisualEffectView");
-
-        if (kClsUIKeyboard) {
-            orig_displayLayer = (void (*)(id, SEL, id))
-                OKSwapOwn(kClsUIKeyboard, sel_registerName("displayLayer:"), (IMP)hook_displayLayer);
-        }
-        if (pred) {
-            orig_suggestions = (id (*)(id, SEL))
-                OKSwapOwn(pred, sel_registerName("_currentTextSuggestions"), (IMP)hook_suggestions);
-        }
-        if (dock) {
-            orig_dockLayout = (void (*)(id, SEL))
-                OKSwapOwn(dock, @selector(layoutSubviews), (IMP)hook_dockLayout);
-        }
-        if (input) {
-            orig_inputLayout = (void (*)(id, SEL))
-                OKSwapOwn(input, @selector(layoutSubviews), (IMP)hook_inputLayout);
-        }
-        if (effect) {
-            orig_effectLayout = (void (*)(id, SEL))
-                OKSwapOwn(effect, @selector(layoutSubviews), (IMP)hook_effectLayout);
-        }
-
-        OKScanKeyClasses();
+        OKInstallHooks();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(OKRescanShort * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ OKScanKeyClasses(); });
+                       dispatch_get_main_queue(), ^{ OKInstallHooks(); });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(OKRescanLate * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ OKScanKeyClasses(); });
+                       dispatch_get_main_queue(), ^{ OKInstallHooks(); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ OKInstallHooks(); });
     });
 }

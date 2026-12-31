@@ -28,7 +28,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>按比例抬高背光等级突破系统亮度上限，等级填 100-160（百分比）；长时间高亮度会发热耗电，关闭即恢复。</string>
+			<string>长按控制中心亮度模块展开三滑条：左侧降低白点强度、中间亮度、右侧夜览强度，左右带对应开关按钮。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -43,24 +43,6 @@
 			<string>亮度增强</string>
 			<key>systemImage</key>
 			<string>sun.max.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSEditTextCell</string>
-			<key>default</key>
-			<string>130</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>brightnessEnhanceLevel</string>
-			<key>keyboardType</key>
-			<integer>8</integer>
-			<key>label</key>
-			<string>增强等级</string>
-			<key>placeholder</key>
-			<string>130</string>
-			<key>systemImage</key>
-			<string>sun.max</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -206,7 +188,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>每天循环：07:00 起自动锁定永不，23:00 起 5 分钟（默认）。手动锁屏不受影响。</string>
+			<string>每天循环，到达开始时间后切换为该时段的自动锁定；点开始时间可改小时、分钟与自动锁定。手动锁屏不受影响。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -221,6 +203,38 @@
 			<string>定时自动锁定</string>
 			<key>systemImage</key>
 			<string>timer</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>cellClass</key>
+			<string>SBXAutoLockTimeCell</string>
+			<key>label</key>
+			<string>开始时间</string>
+			<key>sbxPicker</key>
+			<string>timeTimeout</string>
+			<key>sbxPrefix</key>
+			<string>autoLockDay</string>
+			<key>systemImage</key>
+			<string>sunrise.fill</string>
+			<key>value</key>
+			<string>07:00 · 永不</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>cellClass</key>
+			<string>SBXAutoLockTimeCell</string>
+			<key>label</key>
+			<string>开始时间</string>
+			<key>sbxPicker</key>
+			<string>timeTimeout</string>
+			<key>sbxPrefix</key>
+			<string>autoLockNight</string>
+			<key>systemImage</key>
+			<string>sunset.fill</string>
+			<key>value</key>
+			<string>23:00 · 5分钟</string>
 		</dict>
 	</array>
 </dict>
