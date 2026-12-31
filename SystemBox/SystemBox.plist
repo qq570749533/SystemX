@@ -6,7 +6,8 @@
 			"com.apple.mobileslideshow",
 			"com.apple.mobilephone",
 			"com.apple.MobileSMS",
-			"com.apple.UIKit"
+			"com.apple.UIKit",
+			"com.apple.mobilesafari"
 		);
 	};
 }
