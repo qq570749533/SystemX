@@ -4,5 +4,5 @@ export ARCHS = arm64e
 export TARGET = iphone:clang:latest:16.0
 export THEOS_PACKAGE_SCHEME = roothide
 include $(THEOS)/makefiles/common.mk
-SUBPROJECTS += SystemBox SystemBoxClockGlass SystemBoxClockGlassBackboardd SystemBoxLiquidGlassDockBackboardd SystemBoxPrefs
+SUBPROJECTS += SystemBox SystemBoxClockGlass SystemBoxClockGlassBackboardd SystemBoxPrefs
 include $(THEOS_MAKE_PATH)/aggregate.mk

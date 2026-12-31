@@ -12,39 +12,11 @@
 			<key>footerText</key>
 			<string>隐藏锁屏左下角手电筒快捷按钮。</string>
 		</dict>
-			<dict>
-				<key>cell</key>
-				<string>PSSwitchCell</string>
-				<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>disableFlashlight</string>
-			<key>label</key>
-			<string>隐藏锁屏手电筒</string>
-			<key>systemImage</key>
-			<string>flashlight.off.fill</string>
-		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
 			<string>隐藏锁屏右下角相机快捷按钮。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>disableCamera</string>
-			<key>label</key>
-			<string>隐藏锁屏相机</string>
-			<key>systemImage</key>
-			<string>camera.fill</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -74,37 +46,9 @@
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>hideHomeBar</string>
-			<key>label</key>
-			<string>隐藏 Home Bar</string>
-			<key>systemImage</key>
-			<string>rectangle.bottomthird.inset.filled</string>
-		</dict>
-		<dict>
-			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
 			<string>隐藏桌面所有的 APP 图标角标，即使来通知了也没有，不影响来通知。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>hideAllBadges</string>
-			<key>label</key>
-			<string>隐藏所有角标</string>
-			<key>systemImage</key>
-			<string>app.badge</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -134,37 +78,9 @@
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>hideHomePageDots</string>
-			<key>label</key>
-			<string>隐藏桌面翻页点</string>
-			<key>systemImage</key>
-			<string>ellipsis.circle.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
 			<string>隐藏桌面小组件下方显示的名称，不影响小组件内容。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>hideWidgetLabels</string>
-			<key>label</key>
-			<string>隐藏小组件名称</string>
-			<key>systemImage</key>
-			<string>rectangle.stack.badge.minus</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -172,20 +88,6 @@
 			<key>footerText</key>
 			<string>隐藏桌面 App 和文件夹图标下方显示的名称，和小组件名称独立控制。</string>
 		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>hideHomeIconLabels</string>
-			<key>label</key>
-			<string>隐藏桌面图标名称</string>
-				<key>systemImage</key>
-				<string>app.dashed</string>
-			</dict>
 			<dict>
 				<key>cell</key>
 				<string>PSGroupCell</string>
@@ -254,37 +156,9 @@
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>hideChargingAlert</string>
-			<key>label</key>
-			<string>隐藏充电提醒</string>
-			<key>systemImage</key>
-			<string>battery.100.bolt</string>
-		</dict>
-		<dict>
-			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
 			<string>隐藏“设置”App 各级页面右侧的竖向滚动条，不影响上下滚动和触控操作。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>hideSettingsScrollIndicators</string>
-			<key>label</key>
-			<string>隐藏设置滚动条</string>
-			<key>systemImage</key>
-			<string>scroll.fill</string>
 		</dict>
 	</array>
 </dict>

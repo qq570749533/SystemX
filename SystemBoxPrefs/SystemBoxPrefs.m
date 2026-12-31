@@ -110,14 +110,6 @@ static double SBDoublePref(NSDictionary *prefs, NSString *key, double fallback) 
     id v = prefs[key];
     return [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : fallback;
 }
-// sub_5a0c / sub_5c84 / sub_5efc: RGBA component keys -> UIColor (default 0,0,0,1).
-static UIColor *SBColorFromComponentKeys(NSString *prefix) {
-    NSDictionary *prefs = SBLoadPrefs();
-    return [UIColor colorWithRed:SBDoublePref(prefs, [prefix stringByAppendingString:@"Red"], 0)
-                           green:SBDoublePref(prefs, [prefix stringByAppendingString:@"Green"], 0)
-                            blue:SBDoublePref(prefs, [prefix stringByAppendingString:@"Blue"], 0)
-                           alpha:SBDoublePref(prefs, [prefix stringByAppendingString:@"Alpha"], 1)];
-}
 // sub_cff0: parse "p3:r,g,b,a" / "srgb:r,g,b,a" / "#RRGGBB" / "#RRGGBBAA"; nil/invalid -> fallback.
 // Components are clamped to 0..1 (NaN handling in original at 0xd270-0xd2bc; simplified here).
 static UIColor *SBColorFromString(NSString *string, UIColor *fallback) {
@@ -189,8 +181,7 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
 
 #pragma mark - SystemBoxRootListController (0x1e030, superclass PSListController)
 
-@interface SystemBoxRootListController : PSListController <UIColorPickerViewControllerDelegate>
-@property (nonatomic, assign) NSInteger colorPickerTarget; // 0=VPN, 1=run indicator, 2=desktop text
+@interface SystemBoxRootListController : PSListController
 - (NSString *)sb_specifierPlistName;
 @end
 
@@ -279,9 +270,7 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
 }
 
 // 0x5128 — super cell, then: systemImage -> SF Symbol (18pt, template, tint rgb .45/.5/.74),
-// subtitle -> detailTextLabel (0 lines, secondary), action==choose*Color -> 24x24 circular
-// color accessory (tags 0x67df VPN / 0x67e1 run / 0x67e6 desktop, inner inset 3, r=9),
-// Stale color accessories are removed on reuse (0x5904-0x5a08).
+// subtitle -> detailTextLabel (0 lines, secondary).
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     PSSpecifier *specifier = [self specifierAtIndexPath:indexPath];
     UITableViewCell *cell = [super tableView:tableView cellForRowAtIndexPath:indexPath];
@@ -299,33 +288,6 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
         cell.detailTextLabel.text = subtitle;
         cell.detailTextLabel.numberOfLines = 0;
         cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
-    }
-    NSString *action = [specifier propertyForKey:@"action"];
-    struct { NSString *action; NSInteger tag; NSString *prefix; } colorRows[] = {
-        {@"chooseVPNStatusBarColor", 0x67df, @"vpnStatusBarColor"},
-        {@"chooseRunIndicatorColor", 0x67e1, @"runIndicatorColor"},
-        {@"chooseDesktopTextColor", 0x67e6, @"desktopTextColor"},
-    };
-    BOOL isColorRow = NO;
-    for (int i = 0; i < 3; i++) {
-        if (![action isEqual:colorRows[i].action]) continue;
-        isColorRow = YES;
-        UIView *accessory = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 24, 24)];
-        accessory.tag = colorRows[i].tag;
-        accessory.userInteractionEnabled = NO;
-        accessory.layer.cornerRadius = 12;
-        accessory.layer.borderWidth = 1;
-        accessory.layer.borderColor = [UIColor separatorColor].CGColor;
-        UIView *inner = [[UIView alloc] initWithFrame:CGRectInset(accessory.bounds, 3, 3)];
-        inner.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        inner.layer.cornerRadius = 9;
-        inner.backgroundColor = SBColorFromComponentKeys(colorRows[i].prefix);
-        [accessory addSubview:inner];
-        cell.accessoryView = accessory;
-    }
-    if (!isColorRow && (cell.accessoryView.tag == 0x67df || cell.accessoryView.tag == 0x67e1 ||
-                        cell.accessoryView.tag == 0x67e6)) {
-        cell.accessoryView = nil;
     }
     cell.textLabel.textColor = [UIColor labelColor];
     cell.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
@@ -361,15 +323,6 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
     }
 }
 
-// 0x73b0 — recolor the inner circle of a visible color accessory.
-- (void)sb_updateVisibleColorAccessoryForAction:(NSString *)action tag:(NSInteger)tag color:(UIColor *)color {
-    PSSpecifier *specifier = [self sb_specifierForAction:action];
-    UITableViewCell *cell = [self cachedCellForSpecifier:specifier];
-    if (cell.accessoryView.tag == tag) {
-        cell.accessoryView.subviews.firstObject.backgroundColor = color;
-    }
-}
-
 // 0x74b0 — prefs are read straight from the plist file (jbroot path), not NSUserDefaults.
 // Missing key -> specifier "default" property.
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
@@ -389,167 +342,23 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
         NSInteger v = [value respondsToSelector:@selector(integerValue)] ? [value integerValue] : 0;
         newValue = @(MIN(MAX(v, 0), 100));
     } else if ([key isEqualToString:@"lockScreenBottomCornerRadius"] ||
-               [key isEqualToString:@"homeIconScale"] ||
-               [key isEqualToString:@"folderPreviewIconScale"] ||
-               [key isEqualToString:@"desktopIconShadowScale"]) {
-        double fallback = [key isEqualToString:@"lockScreenBottomCornerRadius"] ? 60 :
-                          [key isEqualToString:@"homeIconScale"] ? 1 :
-                          [key isEqualToString:@"folderPreviewIconScale"] ? 0.85 : 0;
+               [key isEqualToString:@"folderPreviewIconScale"]) {
+        double fallback = [key isEqualToString:@"lockScreenBottomCornerRadius"] ? 60 : 0.85;
         double v = [value respondsToSelector:@selector(doubleValue)] ? [value doubleValue] : fallback;
         if ([key isEqualToString:@"lockScreenBottomCornerRadius"]) v = fmax(v, 0);
-        if ([key isEqualToString:@"homeIconScale"]) v = fmin(fmax(v, 0.5), 2);
         if ([key isEqualToString:@"folderPreviewIconScale"]) v = fmin(fmax(v, 0.6), 1);
-        if ([key isEqualToString:@"desktopIconShadowScale"]) v = fmin(fmax(v, -20), 20);
         v = round(v * 100) / 100;
         newValue = [NSString stringWithFormat:@"%.2f", v];
-    } else if ([key isEqualToString:@"switcherClearButtonFontSize"] ||
-               [key isEqualToString:@"switcherClearButtonSize"]) {
-        double fallback = [key isEqualToString:@"switcherClearButtonFontSize"] ? 16 : 80;
-        double v = [value respondsToSelector:@selector(doubleValue)] ? [value doubleValue] : fallback;
-        v = [key isEqualToString:@"switcherClearButtonFontSize"] ? fmin(fmax(v, 8), 40)
-                                                                 : fmin(fmax(v, 50), 160);
-        newValue = [NSString stringWithFormat:@"%.0f", v];
     }
     NSMutableDictionary *prefs = SBLoadMutablePrefs();
     NSMutableDictionary *changed = [NSMutableDictionary dictionary]; // key -> value, for UI sync
     if (newValue) prefs[key] = newValue; else [prefs removeObjectForKey:key];
 
     BOOL boolValue = [newValue respondsToSelector:@selector(boolValue)] && [newValue boolValue];
-    // Icon-replacement trio is mutually exclusive; enabling batch/irregular creates its folder.
-    NSArray<NSString *> *iconTrio = @[@"changeDesktopIcons", @"batchChangeDesktopIcons", @"irregularChangeDesktopIcons"];
-    if (boolValue && [iconTrio containsObject:key]) {
-        for (NSString *other in iconTrio) {
-            if (![other isEqualToString:key]) { prefs[other] = @NO; changed[other] = @NO; }
-        }
-        if ([key isEqualToString:@"batchChangeDesktopIcons"]) {
-            [[NSFileManager defaultManager] createDirectoryAtPath:@"/var/mobile/Documents/SystemBox/BatchIcons"
-                                      withIntermediateDirectories:YES attributes:nil error:nil];
-        } else if ([key isEqualToString:@"irregularChangeDesktopIcons"]) {
-            [[NSFileManager defaultManager] createDirectoryAtPath:@"/var/mobile/Documents/SystemBox/IrregularIcons"
-                                      withIntermediateDirectories:YES attributes:nil error:nil];
-        }
-    }
-    // Simple mutex pairs (only when turning ON): set the other to NO.
-    NSDictionary<NSString *, NSString *> *mutex = @{
-        @"homePullDownControlCenter": @"homePullDownNotificationCenter",
-        @"homePullDownNotificationCenter": @"homePullDownControlCenter",
-        @"homePullUpNotificationCenter": @"homePullUpControlCenter",
-        @"homePullUpControlCenter": @"homePullUpNotificationCenter",
-        @"desktopIconShadowStyle1": @"desktopIconShadowStyle2",
-        @"desktopIconShadowStyle2": @"desktopIconShadowStyle1",
-        @"desktopBadgeCustom": @"desktopBadgeTint",
-        @"desktopBadgeTint": @"desktopBadgeCustom",
-    };
-    if (boolValue && mutex[key]) { prefs[mutex[key]] = @NO; changed[mutex[key]] = @NO; }
-    // Shadow styles: turning one OFF while the other is also OFF forces the other ON (0x7a24-0x7b8c),
-    // and enabling desktopIconShadow with both styles OFF forces style1 ON.
-    if ([key isEqualToString:@"desktopIconShadowStyle1"] && !boolValue &&
-        ![prefs[@"desktopIconShadowStyle2"] boolValue]) {
-        prefs[@"desktopIconShadowStyle2"] = @YES; changed[@"desktopIconShadowStyle2"] = @YES;
-    } else if ([key isEqualToString:@"desktopIconShadowStyle2"] && !boolValue &&
-               ![prefs[@"desktopIconShadowStyle1"] boolValue]) {
-        prefs[@"desktopIconShadowStyle1"] = @YES; changed[@"desktopIconShadowStyle1"] = @YES;
-    } else if ([key isEqualToString:@"desktopIconShadow"] && boolValue &&
-               ![prefs[@"desktopIconShadowStyle1"] boolValue] &&
-               ![prefs[@"desktopIconShadowStyle2"] boolValue]) {
-        prefs[@"desktopIconShadowStyle1"] = @YES; changed[@"desktopIconShadowStyle1"] = @YES;
-    }
     SBWritePrefsAndNotify(prefs);
     [changed enumerateKeysAndObjectsUsingBlock:^(NSString *changedKey, NSNumber *changedValue, BOOL *stop) {
         [self sb_updateVisibleSwitchForKey:changedKey value:changedValue.boolValue];
     }];
-}
-
-// 0x7f28 — create folder, try Filza (filza://view<percent-escaped path>);
-// on failure copy path to pasteboard and show an alert. Creation failure shows its own alert.
-- (void)sb_openIconDirectory:(NSString *)path {
-    NSError *error = nil;
-    [[NSFileManager defaultManager] createDirectoryAtPath:path withIntermediateDirectories:YES
-                                               attributes:nil error:&error];
-    if (error) {
-        UIAlertController *alert = [UIAlertController
-            alertControllerWithTitle:@"无法创建目录"
-                             message:error.localizedDescription ?: @"请检查目录权限。"
-                      preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
-        [self presentViewController:alert animated:YES completion:nil];
-        return;
-    }
-    NSString *escaped = [path stringByAddingPercentEncodingWithAllowedCharacters:
-                         [NSCharacterSet URLPathAllowedCharacterSet]];
-    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"filza://view%@", escaped]];
-    [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:^(BOOL success) {
-        if (success) return;
-        [UIPasteboard generalPasteboard].string = path;
-        UIAlertController *alert = [UIAlertController
-            alertControllerWithTitle:@"目录路径已复制"
-                             message:[NSString stringWithFormat:
-                                      @"没有检测到可直接打开目录的 Filza。请在文件管理器中打开：\n\n%@", path]
-                      preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
-        [self presentViewController:alert animated:YES completion:nil];
-    }];
-}
-- (void)openBatchIconDirectory { // 0x82bc
-    [self sb_openIconDirectory:@"/var/mobile/Documents/SystemBox/BatchIcons"];
-}
-- (void)openIrregularIconDirectory { // 0x82c8
-    [self sb_openIconDirectory:@"/var/mobile/Documents/SystemBox/IrregularIcons"];
-}
-
-// Color pickers (Root-level): UIColorPickerViewController, supportsAlpha=YES,
-// delegate=self; target enum distinguishes the three. Saved on every change + on finish.
-- (void)sb_presentColorPickerWithTarget:(NSInteger)target title:(NSString *)title prefix:(NSString *)prefix {
-    self.colorPickerTarget = target;
-    UIColorPickerViewController *picker = [[UIColorPickerViewController alloc] init];
-    picker.delegate = self;
-    picker.selectedColor = SBColorFromComponentKeys(prefix);
-    picker.supportsAlpha = YES;
-    picker.title = title;
-    [self presentViewController:picker animated:YES completion:nil];
-}
-- (void)chooseVPNStatusBarColor { // 0x82d4, target 0
-    [self sb_presentColorPickerWithTarget:0 title:@"VPN 颜色选择" prefix:@"vpnStatusBarColor"];
-}
-- (void)chooseRunIndicatorColor { // 0x8778, target 1
-    [self sb_presentColorPickerWithTarget:1 title:@"指示点颜色选择" prefix:@"runIndicatorColor"];
-}
-- (void)chooseDesktopTextColor { // 0x8a40, target 2
-    [self sb_presentColorPickerWithTarget:2 title:@"文字颜色选择" prefix:@"desktopTextColor"];
-}
-- (void)sb_saveColorFromActivePicker:(UIColor *)color { // 0x8384
-    if (self.colorPickerTarget == 1) [self sb_saveRunIndicatorColor:color];
-    else if (self.colorPickerTarget == 2) [self sb_saveDesktopTextColor:color];
-    else [self sb_saveVPNStatusBarColor:color];
-}
-- (void)colorPickerViewControllerDidSelectColor:(UIColorPickerViewController *)viewController { // 0x8408
-    [self sb_saveColorFromActivePicker:viewController.selectedColor];
-}
-- (void)colorPickerViewControllerDidFinish:(UIColorPickerViewController *)viewController { // 0x845c
-    [self sb_saveColorFromActivePicker:viewController.selectedColor];
-    self.colorPickerTarget = 0; // 0x84b8 x2=0 尾调用 setColorPickerTarget:（高置信）
-}
-// 0x84bc / 0x8828 / 0x8af0 — getRed:green:blue:alpha: -> 4 double keys, write+notify,
-// refresh the visible accessory circle.
-- (void)sb_saveColor:(UIColor *)color prefix:(NSString *)prefix action:(NSString *)action tag:(NSInteger)tag {
-    CGFloat r = 0, g = 0, b = 0, a = 1;
-    [color getRed:&r green:&g blue:&b alpha:&a];
-    NSMutableDictionary *prefs = SBLoadMutablePrefs();
-    prefs[[prefix stringByAppendingString:@"Red"]] = @(r);
-    prefs[[prefix stringByAppendingString:@"Green"]] = @(g);
-    prefs[[prefix stringByAppendingString:@"Blue"]] = @(b);
-    prefs[[prefix stringByAppendingString:@"Alpha"]] = @(a);
-    SBWritePrefsAndNotify(prefs);
-    [self sb_updateVisibleColorAccessoryForAction:action tag:tag color:color];
-}
-- (void)sb_saveVPNStatusBarColor:(UIColor *)color {
-    [self sb_saveColor:color prefix:@"vpnStatusBarColor" action:@"chooseVPNStatusBarColor" tag:0x67df];
-}
-- (void)sb_saveRunIndicatorColor:(UIColor *)color {
-    [self sb_saveColor:color prefix:@"runIndicatorColor" action:@"chooseRunIndicatorColor" tag:0x67e1];
-}
-- (void)sb_saveDesktopTextColor:(UIColor *)color {
-    [self sb_saveColor:color prefix:@"desktopTextColor" action:@"chooseDesktopTextColor" tag:0x67e6];
 }
 
 // 0x8d08 — confirm alert; 确定 (destructive) runs sbreload, falling back to killall -9 SpringBoard
@@ -609,11 +418,6 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
 - (NSString *)sb_specifierPlistName { return @"Desktop"; } // 0x920c
 @end
 
-@interface SystemBoxDateTimeListController : SystemBoxRootListController @end
-@implementation SystemBoxDateTimeListController
-- (NSString *)sb_specifierPlistName { return @"DateTime"; } // 0x9218 (links to Clock page)
-@end
-
 @interface SystemBoxFolderListController : SystemBoxRootListController @end
 @implementation SystemBoxFolderListController
 - (NSString *)sb_specifierPlistName { return @"Folder"; } // 0x9224
@@ -649,307 +453,6 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
 @interface SystemBoxHideListController : SystemBoxRootListController @end
 @implementation SystemBoxHideListController
 - (NSString *)sb_specifierPlistName { return @"Hide"; } // 0x938c
-@end
-
-#pragma mark - SBWhitelistCell (0x1e2b0, superclass PSTableCell)
-
-@interface SBWhitelistCell : PSTableCell
-@property (nonatomic, strong) UISwitch *whitelistSwitch;
-@property (nonatomic, copy) NSString *appBundleID;
-@property (nonatomic, copy) NSString *iconLoadToken;
-@end
-@implementation SBWhitelistCell
-// 0x9398
-- (id)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier
-          specifier:(PSSpecifier *)specifier {
-    self = [super initWithStyle:style reuseIdentifier:reuseIdentifier specifier:specifier];
-    if (self) {
-        _whitelistSwitch = [[UISwitch alloc] init];
-        self.accessoryView = _whitelistSwitch;
-        [_whitelistSwitch addTarget:self action:@selector(switchToggled:)
-                   forControlEvents:UIControlEventValueChanged];
-    }
-    return self;
-}
-// 0x9464
-- (void)prepareForReuse {
-    [super prepareForReuse];
-    self.imageView.image = nil;
-    self.iconLoadToken = nil;
-}
-// 0x94d8 — name / bundleID from specifier, switch from performGetter, app icon loaded
-// async on a global queue via private UIImage _applicationIconImageForBundleIdentifier:format:scale:
-// (format 0，batch4 #101/#102 高置信), applied on main queue only if iconLoadToken matches.
-- (void)refreshCellContentsWithSpecifier:(PSSpecifier *)specifier {
-    [super refreshCellContentsWithSpecifier:specifier];
-    NSString *bundleID = [specifier propertyForKey:@"bundleID"];
-    self.appBundleID = bundleID;
-    self.textLabel.text = specifier.name;
-    self.detailTextLabel.text = bundleID;
-    self.whitelistSwitch.on = [[specifier performGetter] boolValue];
-    self.imageView.image = nil;
-    self.iconLoadToken = bundleID;
-    NSString *token = bundleID;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        UIImage *icon = [UIImage _applicationIconImageForBundleIdentifier:bundleID
-                                                                    format:0 // 0x9744 mov w3,#0，scale=mainScreen.scale（高置信）
-                                                                     scale:[UIScreen mainScreen].scale];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if ([self.iconLoadToken isEqualToString:token]) {
-                self.imageView.image = icon;
-                [self setNeedsLayout];
-            }
-        });
-    });
-}
-// 0x9920
-- (void)switchToggled:(UISwitch *)sender {
-    [self.specifier performSetterWithValue:@(sender.isOn)];
-}
-@end
-
-#pragma mark - SystemBoxWhitelistController (0x1e300, superclass PSListController)
-
-@interface SystemBoxWhitelistController : PSListController <UISearchResultsUpdating>
-@property (nonatomic, strong) NSMutableSet<NSString *> *selectedBundleIDs;
-@property (nonatomic, strong) NSSet<NSString *> *pinnedBundleIDs; // selection at entry, sorted first
-@property (nonatomic, strong) NSArray<NSDictionary *> *allApps;    // @{bundleID, name}
-@property (nonatomic, strong) NSArray<NSDictionary *> *filteredApps;
-@property (nonatomic, strong) UISearchController *searchController;
-@end
-// batch4 #105 动态选择器 helper（sub_c158 串行试探）
-static BOOL SBBoolBySelector(id obj, NSString *name) {
-    SEL sel = NSSelectorFromString(name);
-    return [obj respondsToSelector:sel] &&
-        ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel);
-}
-static NSString *SBStringBySelectors(id obj, NSArray<NSString *> *names) {
-    for (NSString *name in names) {
-        SEL sel = NSSelectorFromString(name);
-        if ([obj respondsToSelector:sel]) {
-            id value = ((id (*)(id, SEL))objc_msgSend)(obj, sel);
-            if ([value isKindOfClass:[NSString class]] && [value length]) return value;
-        }
-    }
-    return nil;
-}
-@implementation SystemBoxWhitelistController
-
-// 0x9a88 — enumerate installed apps（batch4 #103 中置信：结构依报告 §1.3，
-// 精确分支顺序未逐指令还原，函数 0x16a8B；以下三段 #104-106 分段补全）。
-//  1. dlopen CoreServices + MobileCoreServices, LSApplicationWorkspace defaultWorkspace;
-//     merge allApplications / allInstalledApplications / unrestrictedApplications,
-//     else enumerateApplicationsOfType:block: / applicationsOfType: for User+System.
-//  2. Filter proxies: isPlaceholder/isLaunchProhibited/isWatchKitApp, applicationType,
-//     appTags containing "hidden", bundleURL pathExtension == "app".
-//     Name from localizedName/localizedShortName/itemName, ID from
-//     applicationIdentifier/bundleIdentifier (sub_c158 tries selector names in order).
-//  3. Filesystem fallback: scan /Applications, /var/containers/Bundle/Application,
-//     /private/var/containers/Bundle/Application, TrollStore dirs,
-//     /var/mobile/Containers/Bundle/Application (+/private variant) for .app bundles;
-//     require CFBundlePackageType == APPL (or bundleIdentifier), executable exists,
-//     SBAppTags without "hidden"; name from localizedInfoDictionary/infoDictionary
-//     CFBundleDisplayName/CFBundleName.
-//  4. Dedupe by bundleID, sort by name (localizedCaseInsensitiveCompare:, then bundleID).
-- (NSArray<NSDictionary *> *)allApps {
-    if (_allApps) return _allApps;
-    NSMutableDictionary<NSString *, NSDictionary *> *byBundleID = [NSMutableDictionary dictionary];
-    dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY);
-    dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY);
-    Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
-    id workspace = nil;
-    SEL defaultWorkspace = NSSelectorFromString(@"defaultWorkspace");
-    if ([workspaceClass respondsToSelector:defaultWorkspace]) {
-        workspace = ((id (*)(id, SEL))objc_msgSend)(workspaceClass, defaultWorkspace);
-    }
-    NSMutableArray *proxies = [NSMutableArray array];
-    for (NSString *selectorName in @[@"allApplications", @"allInstalledApplications", @"unrestrictedApplications"]) {
-        SEL selector = NSSelectorFromString(selectorName);
-        if ([workspace respondsToSelector:selector]) {
-            id result = ((id (*)(id, SEL))objc_msgSend)(workspace, selector);
-            if ([result isKindOfClass:[NSArray class]]) [proxies addObjectsFromArray:result];
-            else if ([result isKindOfClass:[NSSet class]]) [proxies addObjectsFromArray:[result allObjects]];
-        }
-    }
-    if (!proxies.count && workspace) {
-        // #104 0x9c8c-0x9e98（中置信，type 字符串为 cfstr 推断）
-        for (NSString *type in @[@"User", @"System"]) {
-            SEL sel = NSSelectorFromString(@"enumerateApplicationsOfType:block:");
-            if ([workspace respondsToSelector:sel])
-                ((void (*)(id, SEL, id, id))objc_msgSend)(workspace, sel, type,
-                    ^(id proxy, BOOL *stop) { [proxies addObject:proxy]; });
-        }
-        if (!proxies.count)
-            for (NSString *type in @[@"User", @"System"]) {
-                SEL sel = NSSelectorFromString(@"applicationsOfType:");
-                if ([workspace respondsToSelector:sel]) {
-                    id r = ((id (*)(id, SEL, id))objc_msgSend)(workspace, sel, type);
-                    if ([r isKindOfClass:[NSArray class]]) [proxies addObjectsFromArray:r];
-                    else if ([r isKindOfClass:[NSSet class]])
-                        [proxies addObjectsFromArray:[r allObjects]];
-                }
-            }
-    }
-    for (id proxy in proxies) {
-        // #105 0x9e98-0xa450（中置信：过滤项清单依报告，确切顺序/组合未逐分支核）
-        if (SBBoolBySelector(proxy, @"isPlaceholder")) continue;
-        if (SBBoolBySelector(proxy, @"isLaunchProhibited")) continue;
-        if (SBBoolBySelector(proxy, @"isWatchKitApp")) continue;
-        // isInstalled/applicationType/appTags(含 hidden)/bundleURL.pathExtension==app
-        // 逐项动态检查：
-        SEL installedSel = NSSelectorFromString(@"isInstalled");
-        if ([proxy respondsToSelector:installedSel] &&
-            !((BOOL (*)(id, SEL))objc_msgSend)(proxy, installedSel)) continue;
-        SEL tagsSel = NSSelectorFromString(@"appTags");
-        if ([proxy respondsToSelector:tagsSel]) {
-            id tags = ((id (*)(id, SEL))objc_msgSend)(proxy, tagsSel);
-            if ([tags respondsToSelector:@selector(containsObject:)] &&
-                [tags containsObject:@"hidden"]) continue;
-        }
-        SEL urlSel = NSSelectorFromString(@"bundleURL");
-        if ([proxy respondsToSelector:urlSel]) {
-            NSURL *url = ((id (*)(id, SEL))objc_msgSend)(proxy, urlSel);
-            if (url && ![url.pathExtension isEqualToString:@"app"]) continue;
-        }
-        NSString *bundleID = SBStringBySelectors(proxy,
-            @[@"applicationIdentifier", @"bundleIdentifier"]);
-        NSString *name = SBStringBySelectors(proxy,
-            @[@"localizedName", @"localizedShortName", @"itemName"]);
-        if (bundleID.length && !byBundleID[bundleID])
-            byBundleID[bundleID] = @{@"bundleID": bundleID, @"name": name ?: bundleID};
-    }
-    if (!byBundleID.count) {
-        // #106 0xa450-0xb02c 文件系统兜底（中置信：确切嵌套顺序未逐指令核）
-        for (NSString *dir in @[@"/Applications",
-                @"/var/containers/Bundle/Application",
-                @"/private/var/containers/Bundle/Application",
-                @"/var/containers/Bundle/TrollStore",
-                @"/private/var/containers/Bundle/TrollStore",
-                @"/var/mobile/Containers/Bundle/Application",
-                @"/private/var/mobile/Containers/Bundle/Application"]) {
-            for (NSString *item in [[NSFileManager defaultManager]
-                     contentsOfDirectoryAtPath:dir error:nil]) {
-                if (![item.pathExtension isEqualToString:@"app"]) continue;
-                NSString *path = [dir stringByAppendingPathComponent:item];
-                NSBundle *b = [NSBundle bundleWithPath:path];
-                NSDictionary *info = b.infoDictionary;
-                if (![info[@"CFBundlePackageType"] isEqualToString:@"APPL"]) continue;
-                NSString *bid = info[@"CFBundleIdentifier"];
-                NSString *exe = info[@"CFBundleExecutable"];
-                if (!bid.length || !exe.length) continue;
-                if (![[NSFileManager defaultManager] fileExistsAtPath:
-                        [path stringByAppendingPathComponent:exe]]) continue;
-                if ([info[@"SBAppTags"] containsObject:@"hidden"]) continue;
-                NSString *name = b.localizedInfoDictionary[@"CFBundleDisplayName"]
-                    ?: info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"] ?: bid;
-                if (!byBundleID[bid]) byBundleID[bid] = @{@"bundleID": bid, @"name": name};
-            }
-        }
-    }
-    _allApps = [[byBundleID allValues] sortedArrayUsingComparator:
-        ^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-            NSComparisonResult result = [a[@"name"] localizedCaseInsensitiveCompare:b[@"name"]];
-            return result != NSOrderedSame ? result : [a[@"bundleID"] compare:b[@"bundleID"]];
-        }];
-    return _allApps;
-}
-
-// 0xb130 — specifier property "whitelistPreferenceKey", default killBackgroundWhitelist
-// (Desktop.plist: first whitelist entry omits the property, second sets it explicitly).
-- (NSString *)whitelistPreferenceKey {
-    NSString *key = [self.specifier propertyForKey:@"whitelistPreferenceKey"];
-    if ([key isKindOfClass:[NSString class]] && key.length) return key;
-    return @"killBackgroundWhitelist";
-}
-// 0xb1c8 — custom getter: filtered list defaults to all apps.
-- (NSArray<NSDictionary *> *)filteredApps {
-    return _filteredApps ?: self.allApps;
-}
-// 0xb22c — pinned (initially selected) apps first, then name, then bundleID.
-- (NSArray<NSDictionary *> *)appsWithSelectedFirst:(NSArray<NSDictionary *> *)apps {
-    return [apps sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-        BOOL aPinned = [self.pinnedBundleIDs containsObject:a[@"bundleID"]];
-        BOOL bPinned = [self.pinnedBundleIDs containsObject:b[@"bundleID"]];
-        if (aPinned != bPinned) return aPinned ? NSOrderedAscending : NSOrderedDescending;
-        NSComparisonResult result = [a[@"name"] localizedCaseInsensitiveCompare:b[@"name"]];
-        return result != NSOrderedSame ? result : [a[@"bundleID"] compare:b[@"bundleID"]];
-    }];
-}
-// sub_b680: load saved array for whitelistPreferenceKey (non-array -> empty).
-static NSArray<NSString *> *SBLoadWhitelist(NSString *key) {
-    id value = SBLoadPrefs()[key];
-    return [value isKindOfClass:[NSArray class]] ? value : @[];
-}
-// 0xb48c
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    NSArray<NSString *> *saved = SBLoadWhitelist([self whitelistPreferenceKey]);
-    self.selectedBundleIDs = [NSMutableSet setWithArray:saved];
-    self.pinnedBundleIDs = [NSSet setWithArray:saved];
-    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
-    self.title = @"自定义白名单";
-    self.searchController = [[UISearchController alloc] initWithSearchResultsController:nil];
-    self.searchController.searchResultsUpdater = self;
-    self.searchController.obscuresBackgroundDuringPresentation = NO;
-    self.navigationItem.searchController = self.searchController;
-    self.definesPresentationContext = YES;
-}
-// 0xb764 — re-read selection from disk on every appearance (pinned re-snapshotted too).
-- (void)viewWillAppear:(BOOL)animated {
-    [super viewWillAppear:animated];
-    NSArray<NSString *> *saved = SBLoadWhitelist([self whitelistPreferenceKey]);
-    self.selectedBundleIDs = [NSMutableSet setWithArray:saved];
-    self.pinnedBundleIDs = [NSSet setWithArray:saved];
-    [self reloadSpecifiers];
-}
-// 0xb84c — filter by name or bundleID, localized case-insensitive contains.
-- (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
-    NSString *query = searchController.searchBar.text;
-    if (query.length) {
-        NSPredicate *predicate = [NSPredicate predicateWithBlock:
-            ^BOOL(NSDictionary *app, NSDictionary *bindings) {
-                return [app[@"name"] localizedCaseInsensitiveContainsString:query] ||
-                       [app[@"bundleID"] localizedCaseInsensitiveContainsString:query];
-            }];
-        self.filteredApps = [self.allApps filteredArrayUsingPredicate:predicate];
-    } else {
-        self.filteredApps = self.allApps;
-    }
-    [self reloadSpecifiers];
-}
-// 0xba64 — one specifier per app, built in code (no plist). Cell class SBWhitelistCell
-// via PSCellClassKey, getter/setter are whitelistValue:/setWhitelistValue:specifier:.
-- (NSMutableArray *)specifiers {
-    NSMutableArray *specifiers = [NSMutableArray array];
-    for (NSDictionary *app in [self appsWithSelectedFirst:self.filteredApps]) {
-        PSSpecifier *specifier = [PSSpecifier preferenceSpecifierNamed:app[@"name"]
-                                                               target:self
-                                                                  set:@selector(setWhitelistValue:specifier:)
-                                                                  get:@selector(whitelistValue:)
-                                                               detail:nil
-                                                                 cell:6 /* PSSwitchCell，0xbbc0 mov w7,#6（高置信） */
-                                                                 edit:nil];
-        [specifier setProperty:app[@"bundleID"] forKey:@"bundleID"];
-        [specifier setProperty:@NO forKey:@"default"];
-        [specifier setProperty:[SBWhitelistCell class] forKey:PSCellClassKey];
-        [specifiers addObject:specifier];
-    }
-    _specifiers = specifiers;
-    return _specifiers;
-}
-// 0xbce0
-- (NSNumber *)whitelistValue:(PSSpecifier *)specifier {
-    return @([self.selectedBundleIDs containsObject:[specifier propertyForKey:@"bundleID"]]);
-}
-// 0xbd88 — toggle in set, persist whole set as array under whitelistPreferenceKey, notify.
-- (void)setWhitelistValue:(NSNumber *)value specifier:(PSSpecifier *)specifier {
-    NSString *bundleID = [specifier propertyForKey:@"bundleID"];
-    if (value.boolValue) [self.selectedBundleIDs addObject:bundleID];
-    else [self.selectedBundleIDs removeObject:bundleID];
-    NSMutableDictionary *prefs = SBLoadMutablePrefs();
-    prefs[[self whitelistPreferenceKey]] = [self.selectedBundleIDs allObjects];
-    SBWritePrefsAndNotify(prefs);
-}
 @end
 
 #pragma mark - Clock cells

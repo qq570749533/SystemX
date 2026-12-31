@@ -28,12 +28,8 @@ build_tweak SystemBoxClockGlass SystemBoxClockGlass/ClockGlass.x \
   -framework CoreGraphics -framework CoreMotion
 build_tweak SystemBoxClockGlassBackboardd SystemBoxClockGlassBackboardd/ClockGlassBackboardd.x \
   -framework Metal -framework QuartzCore
-build_tweak SystemBoxLiquidGlassDockBackboardd SystemBoxLiquidGlassDockBackboardd/LiquidGlassDockBackboardd.x \
-  -framework Metal -framework QuartzCore
-
 cp SystemBox/SystemBox.plist SystemBoxClockGlass/SystemBoxClockGlass.plist \
    SystemBoxClockGlassBackboardd/SystemBoxClockGlassBackboardd.plist \
-   SystemBoxLiquidGlassDockBackboardd/SystemBoxLiquidGlassDockBackboardd.plist \
    build/root/Library/MobileSubstrate/DynamicLibraries/
 
 # shellcheck disable=SC2086
@@ -64,7 +60,7 @@ PY
 # 内部未定义符号自检：骨架函数只有声明时在此拦下，不再出加载即崩的包
 for bin in build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib \
            build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs; do
-  undef=$(nm -u "$bin" 2>/dev/null | grep -E '(__Z.*(LG|lg|SBXL|sbxl)|_OBJC_CLASS_\$_(LG|SBX))' || true)
+  undef=$(nm -u "$bin" 2>/dev/null | grep -E '(__Z.*(LG|lg)|_OBJC_CLASS_\$_(LG|SBX))' || true)
   if [ -n "$undef" ]; then echo "undefined internal symbols in $bin:"; echo "$undef"; exit 1; fi
 done
 

@@ -24,13 +24,13 @@
 			<key>cell</key>
 			<string>PSLinkCell</string>
 			<key>detail</key>
-			<string>SystemBoxDateTimeListController</string>
+			<string>SystemBoxClockListController</string>
 			<key>isController</key>
 			<true/>
 			<key>label</key>
-			<string>时间日期</string>
+			<string>锁屏时间大字体</string>
 			<key>systemImage</key>
-			<string>calendar.badge.clock</string>
+			<string>clock.fill</string>
 		</dict>
 		<dict>
 			<key>cell</key>
