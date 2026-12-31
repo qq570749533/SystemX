@@ -202,6 +202,9 @@ static BOOL sb_hideZoomLevelControl; // hideZoomLevelControl default=NO global=0
 static double sb_lockScreenBottomCornerRadius; // lockScreenBottomCornerRadius default=60 global=0x74228
 static BOOL sb_lockScreenBottomCornersEnabled; // lockScreenBottomCornersEnabled default=NO global=0x757ce
 static BOOL sb_lockScreenTimeSeconds; // lockScreenTimeSeconds default=NO
+static BOOL sb_magSafeChargingAnimation; // magSafeChargingAnimation default=NO
+static BOOL sb_brightnessEnhanceEnabled; // brightnessEnhanceEnabled default=NO
+static double sb_brightnessEnhanceLevel = 130; // brightnessEnhanceLevel 百分比
 static BOOL sb_noLockAfterRespring; // noLockAfterRespring default=NO
 static BOOL sb_markAlbumsAsNotUserCreated; // markAlbumsAsNotUserCreated default=NO global=0x75842
 static BOOL sb_saveIconLayout; // saveIconLayout default=NO global=0x75568
@@ -371,6 +374,9 @@ static void SBLoadPrefs(void) {
     sb_lockScreenBottomCornerRadius = MAX(0, MIN(200, SBDouble(d, @"lockScreenBottomCornerRadius", 60)));
     sb_lockScreenBottomCornersEnabled = SBBool(d, @"lockScreenBottomCornersEnabled");
     sb_lockScreenTimeSeconds = SBBool(d, @"lockScreenTimeSeconds");
+    sb_magSafeChargingAnimation = SBBool(d, @"magSafeChargingAnimation");
+    sb_brightnessEnhanceEnabled = SBBool(d, @"brightnessEnhanceEnabled");
+    sb_brightnessEnhanceLevel = MAX(100, MIN(160, SBDouble(d, @"brightnessEnhanceLevel", 130)));
     sb_noLockAfterRespring = SBBool(d, @"noLockAfterRespring");
     sb_markAlbumsAsNotUserCreated = SBBool(d, @"markAlbumsAsNotUserCreated");
     sb_saveIconLayout = SBBool(d, @"saveIconLayout");
@@ -2379,6 +2385,76 @@ static void SBXRefreshLockScreenSeconds(void) {
 %end
 %end
 
+// MagSafe 充电动画(机制参考 MagSafeEnabler,干净自写):有线/普通无线
+// 充电也显示原生 MagSafe 圆环动画。CSPowerChangeObserver 更新后把
+// 无线充电标记置真,充电动画类型固定为 MagSafe 圆环(1)。
+@interface CSPowerChangeObserver : NSObject
+- (void)setIsConnectedToWirelessInternalCharger:(BOOL)arg1;
+@end
+%group GMagSafeAnimation
+%hook CSPowerChangeObserver
+- (void)update {
+    %orig;
+    if (sb_magSafeChargingAnimation &&
+        [self respondsToSelector:@selector(setIsConnectedToWirelessInternalCharger:)])
+        [self setIsConnectedToWirelessInternalCharger:YES];
+}
+%end
+%hook CSLockScreenChargingSettings
+- (NSInteger)wirelessChargingAnimationType {
+    return sb_magSafeChargingAnimation ? 1 : %orig;
+}
+- (void)setWirelessChargingAnimationType:(NSInteger)arg1 {
+    %orig(sb_magSafeChargingAnimation ? 1 : arg1);
+}
+%end
+%end
+
+// 亮度增强:经 IOKit AppleARMBacklight 注册表属性把背光等级按比例
+// 抬高到系统上限以上(backlight-level/brightness 为 16.16 定点分数,
+// 0x10000=100%)。backboardd 改亮度时会覆盖,开启期间每 2 秒重申;
+// 关闭时写回 UIScreen 当前亮度恢复。等级限幅 100-160%,防过热。
+static NSTimer *sbx_brightnessTimer;
+static void SBXSetBacklightLevel(double fraction) {
+    typedef unsigned int io_object_t;
+    static io_object_t (*getMatching)(unsigned int, CFDictionaryRef);
+    static CFMutableDictionaryRef (*matching)(const char *);
+    static int (*setProperty)(io_object_t, CFStringRef, CFTypeRef);
+    static int (*releaseObj)(io_object_t);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        getMatching = dlsym(RTLD_DEFAULT, "IOServiceGetMatchingService");
+        matching = dlsym(RTLD_DEFAULT, "IOServiceMatching");
+        setProperty = dlsym(RTLD_DEFAULT, "IORegistryEntrySetCFProperty");
+        releaseObj = dlsym(RTLD_DEFAULT, "IOObjectRelease");
+    });
+    if (!getMatching || !matching || !setProperty) return;
+    io_object_t service = getMatching(0, matching("AppleARMBacklight"));
+    if (!service) return;
+    int32_t fixed = (int32_t)lround(fraction * 65536.0);
+    NSNumber *value = @(fixed);
+    setProperty(service, CFSTR("backlight-level"), (__bridge CFTypeRef)value);
+    setProperty(service, CFSTR("brightness"), (__bridge CFTypeRef)value);
+    if (releaseObj) releaseObj(service);
+}
+static void SBXApplyBrightnessEnhance(void) {
+    double base = [[UIScreen mainScreen] brightness];
+    if (sb_brightnessEnhanceEnabled)
+        SBXSetBacklightLevel(base * sb_brightnessEnhanceLevel / 100.0);
+    else
+        SBXSetBacklightLevel(base);
+}
+static void SBXRefreshBrightnessEnhance(void) {
+    [sbx_brightnessTimer invalidate];
+    sbx_brightnessTimer = nil;
+    SBXApplyBrightnessEnhance();
+    if (!sb_brightnessEnhanceEnabled) return;
+    sbx_brightnessTimer = [NSTimer scheduledTimerWithTimeInterval:2.0
+        repeats:YES block:^(NSTimer *timer) {
+            if (sb_brightnessEnhanceEnabled) SBXApplyBrightnessEnhance();
+        }];
+}
+
 // segment=SpringBoard gate=(常驻)
 %group G148_CSCoverSheetViewController
 %hook CSCoverSheetViewController
@@ -3045,6 +3121,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
         SBXRefreshDockReflections(); // Dock 双阴影开/关即时增删对应层,不等重排/注销
         SBXRefreshSearchPills(); // 搜索椭圆开/关即时隐藏/恢复
         SBXRefreshLockScreenSeconds(); // 锁屏秒开/关即时启停定时器并恢复格式
+        SBXRefreshBrightnessEnhance(); // 亮度增强开/关即时生效/恢复
         if (sbx_coverSheetVC2_743f8)
             SBXApplyLockScreenBottomCorners(sbx_coverSheetVC2_743f8);
         for (id v in [sb_batteryPercentViews allObjects]) {
@@ -3176,6 +3253,8 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             dlopen("/System/Library/PrivateFrameworks/SpringBoardHome.framework/SpringBoardHome", RTLD_LAZY);
             %init(GSearchPill);
             %init(GLockScreenSeconds);
+            %init(GMagSafeAnimation);
+            SBXRefreshBrightnessEnhance();
             %init(G212_SBFolderContainerView); // gate gracefulCloseFolder
             %init(G214_SBDefaultIconModelStore); // gate saveIconLayout
             %init(G215_SBIconListFlowLayout); // gate enableFolder4x4
