@@ -5,28 +5,42 @@
 #import <objc/message.h>
 
 // 系统军刀开关门控:读 com.wkk.systembox 域 safariDownloadClearEnabled,通知更新
-static BOOL SBXFeatureEnabled = NO;
+static BOOL SBXFeatureEnabled = YES; // 原版无开关常开:只有显式关才关
 static void SDCRetryInstall(NSInteger attempt);
 static void SBXFeatureReload(void) {
-    // 沙盒进程域读被拒,notify 状态优先(设置页/SpringBoard 发布)
-    {
-        static int gateToken = -1;
-        if (gateToken == -1 &&
-                notify_register_check("com.wkk.systembox.gate.safariDownloadClearEnabled", &gateToken) != NOTIFY_STATUS_OK)
-                gateToken = -1;
-        uint64_t gateState = 0;
-        if (gateToken != -1 &&
-            notify_get_state(gateToken, &gateState) == NOTIFY_STATUS_OK && gateState) {
-            SBXFeatureEnabled = gateState == 2;
+    // 1) jbroot 偏好文件直读为准(PhotoX/内部存储已证明沙盒可读)
+    NSString *plistPath = @"/var/mobile/Library/Preferences/com.wkk.systembox.plist";
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    [paths addObject:[@"/var/jb" stringByAppendingString:plistPath]];
+    for (NSString *entry in [[NSFileManager defaultManager]
+            contentsOfDirectoryAtPath:@"/var/containers/Bundle/Application" error:nil]) {
+        if (![entry hasPrefix:@".jbroot-"]) continue;
+        [paths addObject:[[@"/var/containers/Bundle/Application"
+            stringByAppendingPathComponent:entry]
+            stringByAppendingString:plistPath]];
+    }
+    [paths addObject:plistPath];
+    for (NSString *path in paths) {
+        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:path];
+        id v = [d isKindOfClass:[NSDictionary class]] ? d[@"safariDownloadClearEnabled"] : nil;
+        if ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]]) {
+            SBXFeatureEnabled = [v boolValue];
             return;
         }
+        if (d) { SBXFeatureEnabled = YES; return; } // 文件可读缺键按原版常开
     }
-    CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
-    CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("safariDownloadClearEnabled"), CFSTR("com.wkk.systembox"));
-    id value = (__bridge id)v;
-    SBXFeatureEnabled = ([value isKindOfClass:[NSNumber class]] ||
-                         [value isKindOfClass:[NSString class]]) ? [value boolValue] : NO;
-    if (v) CFRelease(v);
+    // 2) 文件读不到才看 notify gate:1=显式关,2/0/失败=开
+    static int gateToken = -1;
+    if (gateToken == -1 &&
+            notify_register_check("com.wkk.systembox.gate.safariDownloadClearEnabled", &gateToken) != NOTIFY_STATUS_OK)
+            gateToken = -1;
+    uint64_t gateState = 0;
+    if (gateToken != -1 &&
+        notify_get_state(gateToken, &gateState) == NOTIFY_STATUS_OK && gateState) {
+        SBXFeatureEnabled = gateState != 1;
+        return;
+    }
+    SBXFeatureEnabled = YES;
 }
 static void SBXFeaturePrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef u) {
     SBXFeatureReload();

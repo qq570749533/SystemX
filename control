@@ -7,5 +7,5 @@ Section: Tweaks
 Depends: mobilesubstrate, preferenceloader, firmware (>= 16.0)
 Architecture: iphoneos-arm64e
 Version: 1.5.9
-Conflicts: com.fan.ring, com.local.kbdefault, com.dvntm.oledkeyboards, com.safaridownloadclear, com.autolockschedule, com.wkk.photohide, com.tk.fiveglogo, com.nathan.internalstoragesettings
-Replaces: com.fan.ring, com.local.kbdefault, com.dvntm.oledkeyboards, com.safaridownloadclear, com.autolockschedule, com.wkk.photohide, com.tk.fiveglogo, com.nathan.internalstoragesettings
+Conflicts: com.fan.ring, com.local.kbdefault, com.dvntm.oledkeyboards, com.safaridownloadclear, com.autolockschedule, com.wkk.photohide, com.tk.fiveglogo, com.nathan.internalstoragesettings, com.love.betterccbrightness, com.wkk.piphook, com.wkk.photox
+Replaces: com.fan.ring, com.local.kbdefault, com.dvntm.oledkeyboards, com.safaridownloadclear, com.autolockschedule, com.wkk.photohide, com.tk.fiveglogo, com.nathan.internalstoragesettings, com.love.betterccbrightness, com.wkk.piphook, com.wkk.photox

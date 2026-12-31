@@ -247,15 +247,23 @@ static NSDictionary *SBLoadPrefsDict(void) {
             CFRelease(keys);
         }
         NSString *plistPath = @"/var/mobile/Library/Preferences/com.wkk.systembox.plist";
-        for (NSString *path in @[SBJBRootPath(plistPath) ?: @"",
-                                 [@"/var/jb" stringByAppendingString:plistPath],
-                                 plistPath]) {
-            if (!path.length) continue;
+        NSMutableArray<NSString *> *paths = [NSMutableArray array];
+        NSString *jbPath = SBJBRootPath(plistPath);
+        if (jbPath.length) [paths addObject:jbPath];
+        [paths addObject:[@"/var/jb" stringByAppendingString:plistPath]];
+        // PhotoX 原包相册内直读 jbroot 文件已证明可通;RootHide 随机目录扫描兜底
+        for (NSString *entry in [[NSFileManager defaultManager]
+                contentsOfDirectoryAtPath:@"/var/containers/Bundle/Application" error:nil]) {
+            if (![entry hasPrefix:@".jbroot-"]) continue;
+            [paths addObject:[[@"/var/containers/Bundle/Application"
+                stringByAppendingPathComponent:entry]
+                stringByAppendingString:plistPath]];
+        }
+        [paths addObject:plistPath];
+        for (NSString *path in paths) {
             NSDictionary *fileDict = [NSDictionary dictionaryWithContentsOfFile:path];
-            if ([fileDict isKindOfClass:[NSDictionary class]]) {
-                [dict addEntriesFromDictionary:fileDict];
-                break;
-            }
+            if ([fileDict isKindOfClass:[NSDictionary class]])
+                return fileDict; // 文件为准,不与域旧值合并
         }
         return dict;
     }
@@ -486,6 +494,11 @@ static void SBLoadPrefs(void) {
     NSMutableDictionary *d = [SBLoadPrefsDict() mutableCopy];
     if (!d[@"kbDefaultEnabled"]) d[@"kbDefaultEnabled"] = @YES;
     if (!d[@"oledKeyboardEnabled"]) d[@"oledKeyboardEnabled"] = @YES;
+    // 原版常开五项同款:缺键种子开,显式关才关,防发布端误发显式关
+    if (!d[@"brightnessEnhanceEnabled"]) d[@"brightnessEnhanceEnabled"] = @YES;
+    if (!d[@"pipHookEnabled"]) d[@"pipHookEnabled"] = @YES;
+    if (!d[@"photoHideEnabled"]) d[@"photoHideEnabled"] = @YES;
+    if (!d[@"safariDownloadClearEnabled"]) d[@"safariDownloadClearEnabled"] = @YES;
     SBMirrorPrefsToDomain(d);
     sb_allowSelectAll = SBBool(d, @"allowSelectAll");
     sb_controlCenterPercentEnabled = SBBool(d, @"controlCenterPercentEnabled");
@@ -550,6 +563,7 @@ static void SBLoadPrefs(void) {
             };
             NSArray<NSString *> *keys = SBXGateKeys();
             for (NSUInteger i = 0; i < sizeof(slots)/sizeof(slots[0]); i++) {
+                if (d[slots[i].key]) continue; // 文件/域已读到的键为准,旧掩码不得覆盖(相册全失效根因)
                 NSUInteger idx = [keys indexOfObject:slots[i].key];
                 if (idx != NSNotFound && idx < 63)
                     *slots[i].slot = (mask >> idx) & 1;
@@ -1929,9 +1943,18 @@ static void SBXRefreshPhotosUI(void) {
     if (type == 9 && subtype == 200) return NO;
     return orig;
 }
-// containsAnyAssets/_containsAnyAssets 已删除:旧实现对任意相簿无条件
-// 返回 YES/NO,会误判无关相簿;人物与地点隐藏靠 includePeopleAlbum 与
-// _shouldIncludeCollection 的 subtype 判定,不再猜 collection 相关性。
+// PhotoX 原包一对:人物地点开时 _containsAnyAssets 恒 NO、
+// containsAnyAssets 恒 YES(方向相反),与 includePeopleAlbum 并存才完整
+- (BOOL)_containsAnyAssets:(id)arg1 {
+    SBRefreshPhotosPrefsIfStale();
+    if (sb_hidePeopleAndPlaces) return NO;
+    return %orig(arg1);
+}
+- (BOOL)containsAnyAssets:(id)arg1 {
+    SBRefreshPhotosPrefsIfStale();
+    if (sb_hidePeopleAndPlaces) return YES;
+    return %orig(arg1);
+}
 %end
 %end
 
@@ -2874,6 +2897,33 @@ static void SBXResolveBrightnessAPIs(void) {
     if (!sbxCBClient) {
         dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness", RTLD_LAZY);
         @try {
+            // 原包走 SBHarmonyController 现有 client,不新建 CBClient
+            Class harmonyCls = NSClassFromString(@"SBHarmonyController");
+            id harmony = nil;
+            for (NSString *name in @[@"sharedInstance", @"sharedController"]) {
+                SEL sel = NSSelectorFromString(name);
+                if ([harmonyCls respondsToSelector:sel]) {
+                    harmony = ((id (*)(id, SEL))objc_msgSend)(harmonyCls, sel);
+                    if (harmony) break;
+                }
+            }
+            for (NSString *name in @[@"blueLightClient", @"harmonyClient", @"client"]) {
+                SEL sel = NSSelectorFromString(name);
+                if ([harmony respondsToSelector:sel]) {
+                    id c = ((id (*)(id, SEL))objc_msgSend)(harmony, sel);
+                    if ([c respondsToSelector:NSSelectorFromString(@"getStrength:")]) {
+                        sbxCBClient = c;
+                        break;
+                    }
+                }
+            }
+            if (!sbxCBClient &&
+                [harmony respondsToSelector:NSSelectorFromString(@"getStrength:")])
+                sbxCBClient = harmony;
+        } @catch (__unused NSException *e) {}
+    }
+    if (!sbxCBClient) {
+        @try {
             Class cls = NSClassFromString(@"CBClient");
             id client = cls ? [[cls alloc] init] : nil;
             // getStrength:/setStrength:commit: 在 blueLightClient 上,
@@ -2902,16 +2952,16 @@ static BOOL SBXWhitePointAvailable(void) {
 static BOOL SBXWhitePointEnabled(void) {
     return SBXWhitePointAvailable() && sbxAXSGetWhitePoint();
 }
-// 滑条 0-1 映射强度 0.25-1.0(系统设置降低白点强度下限 25%)
+// 原包反向映射:滑条上=强度小,值=1-(强度-0.25)/0.75
 static float SBXWhitePointSliderValue(void) {
     if (!SBXWhitePointAvailable()) return 0;
     float intensity = sbxMAGetWhiteIntensity();
     if (!isfinite(intensity)) intensity = 0.25f;
-    return MAX(0.0f, MIN(1.0f, (intensity - 0.25f) / 0.75f));
+    return MAX(0.0f, MIN(1.0f, 1.0f - (intensity - 0.25f) / 0.75f));
 }
 static void SBXSetWhitePointSliderValue(float value) {
     if (!SBXWhitePointAvailable() || !isfinite(value)) return;
-    float intensity = 0.25f + MAX(0.0f, MIN(1.0f, value)) * 0.75f;
+    float intensity = 0.25f + (1.0f - MAX(0.0f, MIN(1.0f, value))) * 0.75f;
     sbxMASetWhiteIntensity(intensity);
     if (!sbxAXSGetWhitePoint()) sbxAXSSetWhitePoint(YES); // 滑动即开启
 }
@@ -3130,18 +3180,13 @@ static void SBXLayoutBrightnessSliders(id vc) {
             [whiteBox setHidden:YES]; [nightBox setHidden:YES];
             return;
         }
-        BOOL whiteOK = SBXWhitePointAvailable();
-        BOOL nightOK = SBXNightShiftAvailable();
-        if (!whiteOK && !nightOK) { // 接口全缺失 fail-closed:不改原生布局
-            [white setHidden:YES]; [night setHidden:YES];
-            [whiteBox setHidden:YES]; [nightBox setHidden:YES];
-            return;
-        }
-        if (!white && whiteOK) {
+        // 原包无条件建滑条:接口解析失败只禁用动作,不藏滑条
+        (void)SBXWhitePointAvailable(); (void)SBXNightShiftAvailable();
+        if (!white) {
             white = SBXMakeSideSlider(vc, @"eye.fill", @selector(sbx_whitePointSliderChanged:));
             if (white) objc_setAssociatedObject(vc, kSBXWhiteSlider, white, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        if (!night && nightOK) {
+        if (!night) {
             night = SBXMakeSideSlider(vc, @"moon.fill", @selector(sbx_nightShiftSliderChanged:));
             if (night) objc_setAssociatedObject(vc, kSBXNightSlider, night, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
@@ -3154,6 +3199,16 @@ static void SBXLayoutBrightnessSliders(id vc) {
             nightBox = SBXMakeSideButtonBox(vc, @"moon.fill", @"夜览",
                                             @selector(sbx_nightShiftButtonPressed:));
             objc_setAssociatedObject(vc, kSBXNightButtonBox, nightBox, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        // 原包展开时隐藏原生 glyph package,免得盖住左右滑条
+        {
+            NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:root];
+            while (stack.count) {
+                UIView *v = stack.lastObject; [stack removeLastObject];
+                for (UIView *sub in [v subviews]) [stack addObject:sub];
+                if (v != root && [NSStringFromClass([v class]) containsString:@"GlyphPackage"])
+                    [v setHidden:YES];
+            }
         }
         UIView *host = root;
         for (UIView *v in @[white ?: [NSNull null], night ?: [NSNull null],
@@ -3250,6 +3305,7 @@ static void sbx_nightShiftButtonPressed(id self, SEL _cmd, id sender) {
     SBXRefreshBrightnessValues(self);
 }
 
+static IMP sbx_origDisplayUpdateConstraints = NULL;
 static IMP sbx_origDisplayViewDidLoad = NULL;
 static IMP sbx_origDisplayViewWillAppear = NULL;
 static IMP sbx_origDisplayViewDidLayout = NULL;
@@ -3264,6 +3320,12 @@ static void sbx_displayViewWillAppear(id self, SEL _cmd, BOOL animated) {
     sbx_displayVC = self;
     SBLoadPrefs();
     dispatch_async(dispatch_get_main_queue(), ^{ SBXLayoutBrightnessSliders(self); });
+}
+static void sbx_displayUpdateConstraints(id self, SEL _cmd) {
+    if (sbx_origDisplayUpdateConstraints)
+        ((void (*)(id, SEL))sbx_origDisplayUpdateConstraints)(self, _cmd);
+    sbx_displayVC = self;
+    SBXLayoutBrightnessSliders(self); // 原包在 updateViewConstraints 布局
 }
 static void sbx_displayViewDidLayout(id self, SEL _cmd) {
     if (sbx_origDisplayViewDidLayout)
@@ -3317,6 +3379,8 @@ static BOOL SBXInstallBrightnessHooks(void) {
                        (IMP)sbx_displayViewWillAppear, &sbx_origDisplayViewWillAppear) && ok;
     ok = SBXSwizzleOwn(cls, @selector(viewDidLayoutSubviews),
                        (IMP)sbx_displayViewDidLayout, &sbx_origDisplayViewDidLayout) && ok;
+    SBXSwizzleOwn(cls, @selector(updateViewConstraints),
+                  (IMP)sbx_displayUpdateConstraints, &sbx_origDisplayUpdateConstraints);
     sbx_brightnessHookInstalled = ok;
     return ok;
 }
@@ -3352,12 +3416,31 @@ static void SBXRefreshBrightnessEnhance(void) {
     if (sbx_displayVC) SBXLayoutBrightnessSliders(sbx_displayVC);
 }
 
-// 隐藏画中画背景(替代原 PiP 强制支持):系统画中画窗口在 SpringBoard
-// 侧托管(PGHostedWindow/PGPictureInPictureViewController),隐藏其
-// 背景/背板/阴影层,只保留视频内容。类名/层级未真机验证,匹配收窄:
-// 只藏类名含 Background/Backdrop/Shadow/Dimming 且不含
-// Video/Content/Player 的子视图,记录原状态,关开关恢复。
-static char sbxKeyPiPOrigState;
+// 隐藏画中画背景(按 piphook 1.0-1 逆向机制自写):原包 hook 的是
+// PGPortalView/PGBackdropView/PGStashView + 全局 UIView setAlpha/
+// layoutSubviews,把背景层 alpha 压到 0.002(非 0 非 hidden),系统动画
+// 恢复 alpha 时拦截再压;portal 内靠右箭头图保持 alpha=1 染白。
+static BOOL SBXPiPIsBackgroundView(UIView *view) {
+    static Class portalCls, backdropCls, stashCls;
+    if (!portalCls) portalCls = NSClassFromString(@"PGPortalView");
+    if (!backdropCls) backdropCls = NSClassFromString(@"PGBackdropView");
+    if (!stashCls) stashCls = NSClassFromString(@"PGStashView");
+    Class cls = [view class];
+    return (portalCls && cls == portalCls) ||
+           (backdropCls && cls == backdropCls) ||
+           (stashCls && cls == stashCls);
+}
+static BOOL SBXPiPInBackgroundTree(UIView *view) {
+    for (UIView *v = view; v; v = v.superview)
+        if (SBXPiPIsBackgroundView(v)) return YES;
+    return NO;
+}
+static BOOL SBXPiPIsArrow(UIView *view) {
+    if (![view isKindOfClass:[UIImageView class]]) return NO;
+    UIView *parent = view.superview;
+    if (!parent || !SBXPiPIsBackgroundView(parent)) return NO;
+    return CGRectGetMidX(view.frame) > parent.bounds.size.width / 2.0;
+}
 static void SBXApplyPiPBackgroundHidden(UIView *root) {
     if (![root isKindOfClass:[UIView class]] ||
         SBXObjectIsDeallocating(root)) return;
@@ -3366,50 +3449,54 @@ static void SBXApplyPiPBackgroundHidden(UIView *root) {
         UIView *view = stack.lastObject;
         [stack removeLastObject];
         for (UIView *sub in [view subviews]) [stack addObject:sub];
-        if (view == root) continue;
-        NSString *cls = NSStringFromClass([view class]);
-        BOOL backgroundLike = [cls containsString:@"Background"] ||
-            [cls containsString:@"Backdrop"] ||
-            [cls containsString:@"Shadow"] ||
-            [cls containsString:@"Dimming"];
-        BOOL contentLike = [cls containsString:@"Video"] ||
-            [cls containsString:@"Content"] ||
-            [cls containsString:@"Player"];
-        if (!backgroundLike || contentLike) continue;
-        if (sb_pipHookEnabled) {
-            if (!objc_getAssociatedObject(view, &sbxKeyPiPOrigState))
-                objc_setAssociatedObject(view, &sbxKeyPiPOrigState, @{
-                    @"hidden": @([view isHidden]), @"alpha": @([view alpha])},
-                    OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            [view setHidden:YES];
-            [view setAlpha:0];
-        } else {
-            NSDictionary *orig = objc_getAssociatedObject(view,
-                                                          &sbxKeyPiPOrigState);
-            if ([orig isKindOfClass:[NSDictionary class]]) {
-                objc_setAssociatedObject(view, &sbxKeyPiPOrigState, nil,
-                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                [view setHidden:[orig[@"hidden"] boolValue]];
-                [view setAlpha:[orig[@"alpha"] doubleValue]];
+        if (SBXPiPIsArrow(view)) {
+            if (sb_pipHookEnabled) {
+                [view setAlpha:1];
+                [(UIImageView *)view setTintColor:[UIColor whiteColor]];
             }
+            continue;
+        }
+        if (sb_pipHookEnabled) {
+            if (view.alpha > 0.002) [view setAlpha:0.002];
+        } else if (view.alpha == 0.002) {
+            [view setAlpha:1]; // 关开关恢复(原 alpha 近似为 1)
         }
     }
 }
-@interface PGHostedWindow : UIWindow @end
-@interface PGPictureInPictureViewController : UIViewController @end
+@interface PGPortalView : UIView @end
+@interface PGBackdropView : UIView @end
+@interface PGStashView : UIView @end
 %group GHidePiPBackground
-%hook PGHostedWindow
-- (void)layoutSubviews { %orig; SBXApplyPiPBackgroundHidden(self); }
-- (void)didMoveToWindow { %orig; SBXApplyPiPBackgroundHidden(self); }
-%end
-%hook PGPictureInPictureViewController
-- (void)viewDidLayoutSubviews {
-    %orig;
-    SBXApplyPiPBackgroundHidden([self view]);
+%hook PGPortalView
+- (id)initWithFrame:(CGRect)arg1 {
+    id r = %orig(arg1);
+    if (sb_pipHookEnabled) [r setAlpha:0.002];
+    return r;
 }
-- (void)viewWillAppear:(BOOL)arg1 {
+- (void)layoutSubviews { %orig; SBXApplyPiPBackgroundHidden(self); }
+%end
+%hook PGBackdropView
+- (id)initWithFrame:(CGRect)arg1 {
+    id r = %orig(arg1);
+    if (sb_pipHookEnabled) [r setAlpha:0.002];
+    return r;
+}
+- (void)layoutSubviews { %orig; SBXApplyPiPBackgroundHidden(self); }
+%end
+%hook PGStashView
+- (void)layoutSubviews { %orig; SBXApplyPiPBackgroundHidden(self); }
+%end
+%hook UIView
+- (void)setAlpha:(double)arg1 {
+    if (sb_pipHookEnabled && arg1 > 0.002 &&
+        SBXPiPInBackgroundTree(self) && !SBXPiPIsArrow(self))
+        arg1 = 0.002;
     %orig(arg1);
-    SBXApplyPiPBackgroundHidden([self view]);
+}
+- (void)layoutSubviews {
+    %orig;
+    if (sb_pipHookEnabled && SBXPiPIsBackgroundView(self))
+        SBXApplyPiPBackgroundHidden(self);
 }
 %end
 %end

@@ -155,6 +155,10 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
     // kb/oled 缺键种子默认开:与 UI default/读者默认一致,防发布显式关
     if (!filtered[@"kbDefaultEnabled"]) filtered[@"kbDefaultEnabled"] = @YES;
     if (!filtered[@"oledKeyboardEnabled"]) filtered[@"oledKeyboardEnabled"] = @YES;
+    if (!filtered[@"brightnessEnhanceEnabled"]) filtered[@"brightnessEnhanceEnabled"] = @YES;
+    if (!filtered[@"pipHookEnabled"]) filtered[@"pipHookEnabled"] = @YES;
+    if (!filtered[@"photoHideEnabled"]) filtered[@"photoHideEnabled"] = @YES;
+    if (!filtered[@"safariDownloadClearEnabled"]) filtered[@"safariDownloadClearEnabled"] = @YES;
     prefs = filtered;
     NSString *path = jbroot(kSBPrefsPath);
     [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
