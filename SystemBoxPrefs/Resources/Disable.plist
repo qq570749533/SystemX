@@ -50,24 +50,6 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>禁止 App 资源库页面通过下拉进入搜索展开状态。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>禁止在主屏幕下拉呼出搜索。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>禁用设置顶部的搜索。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
 			<string>开启此功能后，桌面长按APP或者文件夹，可以禁止/允许打开APP或者文件夹，防止小孩乱点误入。</string>
 		</dict>
 		<dict>
@@ -168,12 +150,6 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>解锁进入桌面时，不播放图标飞入动画。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
 			<string>运行快捷指令时不再在灵动岛显示运行状态，不影响快捷指令本身执行。适用于带灵动岛的 iOS 16 与 iOS 17 设备。</string>
 		</dict>
 		<dict>
@@ -229,12 +205,6 @@
 			<string>禁用左上角返回</string>
 			<key>systemImage</key>
 			<string>arrow.uturn.left.circle.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>禁用设置和3D Touch长按菜单的分割线。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

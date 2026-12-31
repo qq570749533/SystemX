@@ -10,18 +10,6 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>隐藏锁屏左下角手电筒快捷按钮。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>隐藏锁屏右下角相机快捷按钮。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
 			<string>隐藏锁屏右上角控制中心下拉横条。</string>
 		</dict>
 		<dict>
@@ -42,18 +30,6 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>隐藏屏幕底部手势横条，不影响手势操作。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>隐藏桌面所有的 APP 图标角标，即使来通知了也没有，不影响来通知。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
 			<string>隐藏通知图标中右下角标。</string>
 		</dict>
 		<dict>
@@ -69,24 +45,6 @@
 			<string>隐藏横幅角标</string>
 			<key>systemImage</key>
 			<string>app.badge</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>隐藏桌面和文件夹内的翻页点。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>隐藏桌面小组件下方显示的名称，不影响小组件内容。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>隐藏桌面 App 和文件夹图标下方显示的名称，和小组件名称独立控制。</string>
 		</dict>
 			<dict>
 				<key>cell</key>
@@ -147,18 +105,6 @@
 			<string>隐藏低电量提醒</string>
 			<key>systemImage</key>
 			<string>battery.25</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>禁用充电时的弹窗和声音提醒。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>隐藏“设置”App 各级页面右侧的竖向滚动条，不影响上下滚动和触控操作。</string>
 		</dict>
 	</array>
 </dict>

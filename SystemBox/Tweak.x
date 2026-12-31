@@ -1665,7 +1665,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     %orig;
 }
 // IMP 0x19910 (reconstructed, see analysis/reconstruction/)
-- (void)setSelectedZoomLevel:(id)arg1 {
+- (void)setSelectedZoomLevel:(NSInteger)arg1 { // zoom level 为枚举,避免 ARC retain
     if (sb_hideZoomLevelControl) {
         [self setHidden:YES];
         [self setAlpha:0];
@@ -1750,7 +1750,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 // segment=SpringBoard gate=disableLockScreenChargingWake
 %group G29_SBUIController
 %hook SBUIController
-- (void)possiblyWakeForPowerStatusChangeWithUnlockSource:(id)arg1 { // IMP 0x1b51c orig 0x746d8
+- (void)possiblyWakeForPowerStatusChangeWithUnlockSource:(NSInteger)arg1 { // source 为枚举,避免 ARC retain // IMP 0x1b51c orig 0x746d8
     if (sb_disableLockScreenChargingWake) return;
     %orig(arg1);
 }
@@ -1798,8 +1798,8 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     return %orig;
 }
 // IMP 0x1b998 (reconstructed, see analysis/reconstruction/)
-- (void)setIgnoresOverscrollOnLastPageOrientations:(NSInteger)arg1 {
-    %orig(sb_disableAppLibrary ? 0 : arg1);
+- (void)setIgnoresOverscrollOnLastPageOrientations:(BOOL)arg1 {
+    %orig(sb_disableAppLibrary ? NO : arg1);
 }
 %end
 %end
@@ -2238,7 +2238,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 %group G95_SBBacklightController
 %hook SBBacklightController
 // IMP 0x1b5c0 (reconstructed, see analysis/reconstruction/)
-- (void)turnOnScreenFullyWithBacklightSource:(id)arg1 {
+- (void)turnOnScreenFullyWithBacklightSource:(NSInteger)arg1 { // source 为枚举,避免 ARC retain
     if (sb_disableLockScreenChargingWake && sbx_chargingWakeDepth != 0) return;
     %orig(arg1);
 }
@@ -2333,7 +2333,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 // segment=SpringBoard gate=disableLockScreenTodayView
 %group G119_SBMainDisplayPolicyAggregator
 %hook SBMainDisplayPolicyAggregator
-- (BOOL)_allowsCapabilityLockScreenTodayViewWithExplanation:(id)arg1 { // IMP 0x241dc orig 0x74e78
+- (BOOL)_allowsCapabilityLockScreenTodayViewWithExplanation:(void *)arg1 { // explanation 为出参/非对象,避免 ARC retain // IMP 0x241dc orig 0x74e78
     if (sb_disableLockScreenTodayView) return NO;
     return %orig(arg1);
 }
@@ -2668,7 +2668,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     %orig(arg1, arg2, arg3);
 }
 // IMP 0x25860 (reconstructed, see analysis/reconstruction/)
-- (void)setPasscodeLockVisible:(BOOL)arg1 animated:(BOOL)arg2 forceBiometricPresentation:(id)arg3 completion:(id /*block*/)arg4 {
+- (void)setPasscodeLockVisible:(BOOL)arg1 animated:(BOOL)arg2 forceBiometricPresentation:(BOOL)arg3 completion:(id /*block*/)arg4 {
     sbx_passcodeVisible_75778 = arg1;
     %orig(arg1, arg2, arg3, arg4);
 }
@@ -2771,7 +2771,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     %orig(arg1, arg2, arg3);
 }
 // IMP 0x25c3c (reconstructed, see analysis/reconstruction/)
-- (void)setPasscodeLockVisible:(BOOL)arg1 animated:(BOOL)arg2 forceBiometricPresentation:(id)arg3 completion:(id /*block*/)arg4 {
+- (void)setPasscodeLockVisible:(BOOL)arg1 animated:(BOOL)arg2 forceBiometricPresentation:(BOOL)arg3 completion:(id /*block*/)arg4 {
     sbx_passcodeVisible_75778 = arg1;
     %orig(arg1, arg2, arg3, arg4);
 }
@@ -2862,7 +2862,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 %group G173_STUIStatusBarCellularNetworkTypeView
 %hook STUIStatusBarCellularNetworkTypeView
 // IMP 0x27ee4 (reconstructed, see analysis/reconstruction/)
-- (void)setText:(id)arg1 prefixLength:(id)arg2 withStyleAttributes:(id)arg3 forType:(id)arg4 animated:(BOOL)arg5 {
+- (void)setText:(id)arg1 prefixLength:(NSInteger)arg2 withStyleAttributes:(id)arg3 forType:(NSInteger)arg4 animated:(BOOL)arg5 { // prefixLength/forType 为整数,写 id 会被 ARC retain
     BOOL force5GA = sb_force5GAStatusBar && SBHelper_0x480b8(arg1);
     %orig(arg1, arg2, arg3, arg4, arg5);
     if (force5GA) SBHelper_0x48354([self stringView]); // 文本改写为 5GA
@@ -2961,14 +2961,14 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 %group G189_UIContextMenuInteraction
 %hook UIContextMenuInteraction
 // IMP 0x29b14 (reconstructed, see analysis/reconstruction/)
-- (id)activationStyleForClickPresentationInteraction:(id)arg1 {
+- (NSInteger)activationStyleForClickPresentationInteraction:(id)arg1 { // 返回枚举,写 id 会被 ARC retain 枚举值 2 致卡注销(ips 实锤)
     if (sb_touch3DAcceleration && [[self view] isKindOfClass:objc_getClass("SBIconView")])
-        return (__bridge id)(void *)(uintptr_t)2; // 立即激活样式(枚举值 2)
+        return 2; // 立即激活样式(枚举值 2)
     return %orig(arg1);
 }
 // IMP 0x29bf0 (reconstructed, see analysis/reconstruction/)
-- (id)_clickPresentationInteractionEnded:(id)arg1 forPresentation:(id)arg2 reason:(long)arg3 {
-    id result = %orig(arg1, arg2, arg3);
+- (NSInteger)_clickPresentationInteractionEnded:(id)arg1 forPresentation:(id)arg2 reason:(long)arg3 { // 返回值非对象,避免 ARC retain
+    NSInteger result = %orig(arg1, arg2, arg3);
     if (sb_touch3DAcceleration && [[self view] isKindOfClass:objc_getClass("SBIconView")]) {
         dispatch_async(dispatch_get_main_queue(), ^{
             // block invoke 0x49374:对 self.view 做高亮复位(细节见 5.8 同类逻辑)
