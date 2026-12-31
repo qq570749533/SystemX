@@ -19,7 +19,8 @@ build_tweak() {
   codesign -f -s - "build/root/Library/MobileSubstrate/DynamicLibraries/$name.dylib"
 }
 
-build_tweak SystemBox SystemBox/Tweak.x vendor/fishhook/fishhook.c SystemBox/RingVolume.m SystemBox/RingVolumeRingerSliderView.m SystemBox/OledKeyboard.m SystemBox/SafariDownloadClear.m SystemBox/AutoLockSchedule.m \
+clang -arch arm64e -isysroot "$SDK" -miphoneos-version-min=16.0 -O2 -Ivendor -c vendor/fishhook/fishhook.c -o build/gen/fishhook.o
+build_tweak SystemBox SystemBox/Tweak.x build/gen/fishhook.o -x objective-c++ SystemBox/RingVolume.m SystemBox/RingVolumeRingerSliderView.m SystemBox/OledKeyboard.m SystemBox/SafariDownloadClear.m SystemBox/AutoLockSchedule.m \
   -framework UIKit -framework QuartzCore -framework CoreGraphics \
   -framework CoreImage -framework CoreMotion -framework Photos \
   -framework PhotosUI -framework AudioToolbox
