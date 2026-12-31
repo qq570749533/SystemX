@@ -95,6 +95,7 @@ static id sbx_twoFingerClearGesture_743b8;
 // ---- 本批新增声明（进程/状态全局）----
 static BOOL sb_dndWasActiveBeforeRecording;  // 0x75898
 static BOOL sb_dndAssertionTaken;            // 0x75899
+static NSString *sb_dndModeBeforeRecording; // 录屏前专注模式标识,停止后恢复
 
 // ---- 内部 helper 原型（命名为语义推断,地址为反汇编实址）----
 BOOL SBIsDNDActive(void);                                       // 0x3cd54
@@ -431,6 +432,17 @@ BOOL SBIsDNDActive(void) {
     if ([app respondsToSelector:NSSelectorFromString(@"isDoNotDisturbEnabled")])
         return SBXMsgBool(app, NSSelectorFromString(@"isDoNotDisturbEnabled"));
     return NO;
+}
+
+// 当前专注模式标识(nil=无专注);录屏勿扰按标识判定,不能只看任意专注 isActive
+static NSString *SBActiveDNDModeIdentifier(void) {
+    dlopen("/System/Library/PrivateFrameworks/DoNotDisturb.framework/DoNotDisturb", RTLD_LAZY);
+    dlopen("/System/Library/PrivateFrameworks/DoNotDisturbKit.framework/DoNotDisturbKit", RTLD_LAZY);
+    Class stateCls = SBXCls(@"DNDStateService");
+    id service = SBXMsg(stateCls, NSSelectorFromString(@"sharedService"));
+    id state = SBXMsg(service, NSSelectorFromString(@"currentState"));
+    id mode = SBXMsg(state, NSSelectorFromString(@"activeModeIdentifier"));
+    return [mode isKindOfClass:[NSString class]] && [mode length] ? mode : nil;
 }
 
 // SBGetDNDAssertionService 0x3ced4(136B)：近似。dlopen DoNotDisturb 后
@@ -1485,31 +1497,63 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     %orig(arg1);
     if (arg1) {
         if (!sb_screenRecordingDND) return;
-        sb_dndWasActiveBeforeRecording = SBIsDNDActive();
+        // 按 DNDMyRecording 修复逻辑:只判模式标识。已是默认勿扰才跳过;
+        // 其它专注模式要保存原模式、切默认勿扰,停止后恢复原模式
+        // (原版只判任意专注 isActive,其它专注下不切勿扰也不恢复)
+        NSString *mode = SBActiveDNDModeIdentifier();
+        sb_dndWasActiveBeforeRecording =
+            [mode isEqualToString:@"com.apple.donotdisturb.mode.default"];
+        sb_dndModeBeforeRecording = sb_dndWasActiveBeforeRecording ? nil : mode;
         sb_dndAssertionTaken = NO;
         if (sb_dndWasActiveBeforeRecording) return;
         Class detailsCls = NSClassFromString(@"DNDModeAssertionDetails");
-        id service = SBGetDNDAssertionService();
         SEL detailsSel = NSSelectorFromString(@"userRequestedAssertionDetailsWithIdentifier:modeIdentifier:lifetime:");
         SEL takeSel = NSSelectorFromString(@"takeModeAssertionWithDetails:error:");
-        if (!detailsCls || !service) return;
-        if (![detailsCls respondsToSelector:detailsSel] || ![service respondsToSelector:takeSel]) return;
+        if (!detailsCls || ![detailsCls respondsToSelector:detailsSel]) return;
         id details = ((id (*)(id, SEL, id, id, NSInteger))objc_msgSend)(detailsCls, detailsSel,
             @"com.apple.control-center.manual-toggle",
             @"com.apple.donotdisturb.mode.default", 0);
         if (!details) return;
-        NSError *error = nil;
-        BOOL ok = ((BOOL (*)(id, SEL, id, NSError **))objc_msgSend)(service, takeSel, details, &error);
-        sb_dndAssertionTaken = ok && !error;
+        // 自有 client 被 DND 服务拒时回退控制中心 client(DNDMyRecording 同款)
+        for (NSString *client in @[@"com.wkk.systembox",
+                                   @"com.apple.control-center.module.do-not-disturb",
+                                   @"com.apple.control-center.manual-toggle"]) {
+            Class svcCls = NSClassFromString(@"DNDModeAssertionService");
+            SEL svcSel = NSSelectorFromString(@"serviceForClientIdentifier:");
+            id service = (svcCls && [svcCls respondsToSelector:svcSel])
+                ? SBXMsgId(svcCls, svcSel, client) : nil;
+            if (!service || ![service respondsToSelector:takeSel]) continue;
+            NSError *error = nil;
+            BOOL ok = ((BOOL (*)(id, SEL, id, NSError **))objc_msgSend)(service, takeSel, details, &error);
+            if (ok && !error) { sb_dndAssertionTaken = YES; break; }
+        }
     } else {
         if (!sb_dndAssertionTaken) return;
         sb_dndAssertionTaken = NO;
-        if (sb_dndWasActiveBeforeRecording) return;
-        if (!SBIsDNDActive()) return;
+        NSString *restoreMode = sb_dndModeBeforeRecording;
+        sb_dndModeBeforeRecording = nil;
         id service = SBGetDNDAssertionService();
         SEL invalidateSel = NSSelectorFromString(@"invalidateAllActiveModeAssertionsWithError:");
         if (service && [service respondsToSelector:invalidateSel])
             ((void (*)(id, SEL, NSError **))objc_msgSend)(service, invalidateSel, nil);
+        // 恢复录屏前的专注模式(无原模式则保持关闭,不再查 isActive 误判)
+        if (restoreMode.length &&
+            ![restoreMode isEqualToString:@"com.apple.donotdisturb.mode.default"]) {
+            Class detailsCls = NSClassFromString(@"DNDModeAssertionDetails");
+            SEL detailsSel = NSSelectorFromString(@"userRequestedAssertionDetailsWithIdentifier:modeIdentifier:lifetime:");
+            if (detailsCls && [detailsCls respondsToSelector:detailsSel]) {
+                id details = ((id (*)(id, SEL, id, id, NSInteger))objc_msgSend)(detailsCls, detailsSel,
+                    @"com.apple.control-center.manual-toggle", restoreMode, 0);
+                SEL activateSel = NSSelectorFromString(@"activateModeWithDetails:");
+                SEL takeSel = NSSelectorFromString(@"takeModeAssertionWithDetails:error:");
+                if (details && service && [service respondsToSelector:activateSel]) {
+                    ((void (*)(id, SEL, id))objc_msgSend)(service, activateSel, details);
+                } else if (details && service && [service respondsToSelector:takeSel]) {
+                    NSError *error = nil;
+                    ((BOOL (*)(id, SEL, id, NSError **))objc_msgSend)(service, takeSel, details, &error);
+                }
+            }
+        }
     }
 }
 %end
