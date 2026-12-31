@@ -225,7 +225,7 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
             @"disableAppLibrary", @"folderExpandedTitleEnabled",
             @"folderMultiItemDrag", @"widgetMultiItemDrag",
             @"hideFolderTitleBackground",
-            @"appStoreAdEnabled", @"noCShareEnabled", @"batmanEnabled", @"filesBrowsingOnlyEnabled", @"rippleEnabled", @"silkCursorEnabled", @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled", @"recordAnywhereEnabled"];
+            @"appStoreAdEnabled", @"noCShareEnabled", @"batmanEnabled", @"filesBrowsingOnlyEnabled", @"rippleEnabled", @"silkCursorEnabled", @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled", @"recordAnywhereEnabled", @"calcLogEnabled", @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"quickAppsKillButtonEnabled", @"quickAppsKillGestureEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"psCameraTapConfigEnabled", @"autoScrollEnabled", @"recorderBubbleEnabled"];
         uint64_t mask = (uint64_t)1 << 63;
         for (NSUInteger i = 0; i < gateKeys.count && i < 63; i++) {
             id v = prefs[gateKeys[i]];
@@ -243,7 +243,9 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
             notify_set_state(maskToken, mask);
             notify_post("com.wkk.systembox.gates");
         }
-        static int gateTokens[14] = {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
+        static int gateTokens[64];
+        static BOOL gateTokensInit = NO;
+        if (!gateTokensInit) { for (int i = 0; i < 64; i++) gateTokens[i] = -1; gateTokensInit = YES; }
         NSArray<NSString *> *singleKeys = @[@"kbDefaultEnabled", @"oledKeyboardEnabled",
                                             @"safariDownloadClearEnabled",
                                             @"internalStorageEnabled",
@@ -252,13 +254,13 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
                                             @"rippleEnabled", @"silkCursorEnabled",
                                             @"lensLockEnabled", @"alarmSearchEnabled",
                                             @"hideUpdateEraseEnabled",
-                                            @"recordAnywhereEnabled"];
+                                            @"recordAnywhereEnabled", @"calcLogEnabled", @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"quickAppsKillButtonEnabled", @"quickAppsKillGestureEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"psCameraTapConfigEnabled", @"autoScrollEnabled", @"recorderBubbleEnabled"];
         for (NSUInteger i = 0; i < singleKeys.count; i++) {
             NSString *name = [@"com.wkk.systembox.gate." stringByAppendingString:singleKeys[i]];
             id v = prefs[singleKeys[i]];
             BOOL on = v ? (([v isKindOfClass:[NSNumber class]] ||
                        [v isKindOfClass:[NSString class]]) && [v boolValue])
-                        : (i != 3); // kb/oled 缺键默认开防误发显式关;internal 缺键按 UI 默认关发 1,true 发 2
+                        : !((i == 3) || [@[@"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"quickAppsKillButtonEnabled", @"quickAppsKillGestureEnabled", @"psCameraTapConfigEnabled"] containsObject:singleKeys[i]]); // 缺键默认开;默认关子项缺键发关
             if (gateTokens[i] == -1 &&
                 notify_register_check(name.UTF8String, &gateTokens[i]) != NOTIFY_STATUS_OK)
                 gateTokens[i] = -1;

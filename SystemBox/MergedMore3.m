@@ -1,0 +1,1617 @@
+// 系统军刀并入四项(机制逆向自用户提供的原包,干净自写):
+// 相册视频进度条 / 透明小组件 / 备忘录只读 / 键盘滑动移光标。
+// 门控与 swizzle 工具在 MergedMore.h/.m:MMOn 默认开,MMOnDefaultOff 默认关,
+// MMSwizzle/MMAddMethod/MMGateInit/MMBundleID 照约定使用。
+// 私有类一律 objc_getClass,禁止直接引用私有类符号;标量/结构体签名写准
+// (BOOL/double/NSInteger/CGRect/CMTime),写 id 会崩。
+#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
+#import <CoreMedia/CoreMedia.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#import <math.h>
+#import <string.h>
+#import "MergedMore.h"
+
+#pragma mark - 通用小工具
+
+static Class MM3Cls(const char *name) { return objc_getClass(name); }
+
+// orig 注册表:同一 selector 在多个类(常为继承关系)上 hook 时,
+// 按对象实际类向上找第一个不是本 replacement 的 orig,避免子类 hook
+// 捕获到父类已 hook 的 IMP 后自递归。
+static NSMutableDictionary<NSString *, NSValue *> *mm3Origs;
+static NSMutableSet<NSString *> *mm3Installed;
+
+static NSString *MM3Key(Class cls, SEL sel) {
+    return [NSString stringWithFormat:@"%@|%@", NSStringFromClass(cls),
+            NSStringFromSelector(sel)];
+}
+
+static BOOL MM3Swizzle(Class cls, SEL sel, IMP imp) {
+    if (!cls || !sel || !imp) return NO;
+    if (!mm3Origs) mm3Origs = [NSMutableDictionary dictionary];
+    if (!mm3Installed) mm3Installed = [NSMutableSet set];
+    NSString *key = MM3Key(cls, sel);
+    if ([mm3Installed containsObject:key]) return YES;
+    if (!class_getInstanceMethod(cls, sel)) return NO; // 方法不存在,延迟重试
+    IMP orig = NULL;
+    if (!MMSwizzle(cls, sel, imp, &orig)) return NO;
+    [mm3Installed addObject:key];
+    if (orig && orig != imp)
+        mm3Origs[key] = [NSValue valueWithPointer:(void *)orig];
+    return YES;
+}
+
+static IMP MM3Orig(id self, SEL sel, IMP cur) {
+    for (Class c = [self class]; c; c = class_getSuperclass(c)) {
+        NSValue *v = mm3Origs[MM3Key(c, sel)];
+        if (v && [v pointerValue] && [v pointerValue] != (void *)cur)
+            return (IMP)[v pointerValue];
+    }
+    return NULL;
+}
+
+static id MM3Prop(id obj, NSString *name) {
+    if (!obj || !name) return nil;
+    SEL sel = NSSelectorFromString(name);
+    if (![obj respondsToSelector:sel]) return nil;
+    @try { return ((id (*)(id, SEL))objc_msgSend)(obj, sel); }
+    @catch (__unused NSException *e) { return nil; }
+}
+
+static BOOL MM3BoolProp(id obj, NSString *name) {
+    if (!obj || !name) return NO;
+    SEL sel = NSSelectorFromString(name);
+    if (![obj respondsToSelector:sel]) return NO;
+    @try { return ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel); }
+    @catch (__unused NSException *e) { return NO; }
+}
+
+static NSString *MM3StringProp(id obj, NSString *name) {
+    id v = MM3Prop(obj, name);
+    return [v isKindOfClass:[NSString class]] ? v : nil;
+}
+
+static BOOL MM3IsKind(id obj, const char *clsName) {
+    Class c = MM3Cls(clsName);
+    return c && obj && [obj isKindOfClass:c];
+}
+
+static BOOL MM3NameContains(id obj, NSString *token) {
+    return obj && [NSStringFromClass([obj class]) containsString:token];
+}
+
+static NSArray<UIWindow *> *MM3AllWindows(void) {
+    NSMutableArray<UIWindow *> *out = [NSMutableArray array];
+    UIApplication *app = [UIApplication sharedApplication];
+    if (!app) return out;
+    for (UIScene *scene in app.connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows)
+            if (![out containsObject:w]) [out addObject:w];
+    }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    for (UIWindow *w in app.windows)
+        if (![out containsObject:w]) [out addObject:w];
+#pragma clang diagnostic pop
+    return out;
+}
+
+static UIWindow *MM3KeyWindow(void) {
+    for (UIWindow *w in MM3AllWindows()) if (w.isKeyWindow) return w;
+    return MM3AllWindows().firstObject;
+}
+
+// 开关缓存(小组件热路径 layoutSubviews/RBLayer 只查缓存 BOOL,
+// prefs 变更通知与 MMInstallMore3 时刷新)。
+static BOOL mm3CacheWidgetOn = YES;
+static BOOL mm3CacheWidgetMaterialOn = NO;
+static BOOL mm3CacheWidgetDarkOn = NO;
+static BOOL mm3IsSpringBoard = NO;
+static BOOL mm3IsRenderer = NO; // chronod / WidgetRenderer-*
+
+static void MM3RefreshCaches(void) {
+    mm3CacheWidgetOn = MMOn(@"removeWidgetBGEnabled");
+    mm3CacheWidgetMaterialOn = MMOnDefaultOff(@"removeWidgetBGMaterialEnabled");
+    mm3CacheWidgetDarkOn = MMOnDefaultOff(@"removeWidgetBGDarkEnabled");
+}
+
+#pragma mark - 1. 相册视频进度条(slideshowProgressEnabled)
+
+static NSString *MM3FormatTime(double seconds) {
+    if (!isfinite(seconds) || seconds < 0) seconds = 0;
+    long total = (long)llround(seconds);
+    long h = total / 3600, m = (total % 3600) / 60, s = total % 60;
+    if (h > 0) return [NSString stringWithFormat:@"%ld:%02ld:%02ld", h, m, s];
+    return [NSString stringWithFormat:@"%ld:%02ld", m, s];
+}
+
+@interface MM3SlideshowManager : NSObject
+@property (nonatomic, strong) UIView *container;
+@property (nonatomic, strong) UILabel *currentLabel;
+@property (nonatomic, strong) UILabel *totalLabel;
+@property (nonatomic, strong) UISlider *slider;
+@property (nonatomic, strong) CADisplayLink *displayLink;
+@property (nonatomic, strong) NSTimer *timer;
+@property (nonatomic, weak) CALayer *playerLayer;
+@property (nonatomic, weak) id player;
+@property (nonatomic, weak) UIWindow *hostWindow;
+@property (nonatomic, assign) BOOL scrubbing;
+@property (nonatomic, assign) BOOL wasPlaying;
+@property (nonatomic, assign) NSUInteger seekSession;
+@property (nonatomic, assign) double duration;
+@property (nonatomic, assign) double lastSeekTarget;
+@property (nonatomic, assign) NSTimeInterval lastScan;
++ (instancetype)shared;
+- (void)requestRefresh;
+- (void)hideAndStop;
+@end
+
+@implementation MM3SlideshowManager
+
++ (instancetype)shared {
+    static MM3SlideshowManager *mgr;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ mgr = [[MM3SlideshowManager alloc] init]; });
+    return mgr;
+}
+
+- (void)buildBarIfNeeded {
+    if (self.container) return;
+    UIView *bar = [[UIView alloc] initWithFrame:CGRectZero];
+    bar.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.46];
+    bar.layer.cornerRadius = 12.0;
+    bar.layer.masksToBounds = YES;
+    bar.autoresizingMask = UIViewAutoresizingFlexibleWidth |
+                           UIViewAutoresizingFlexibleTopMargin;
+    bar.hidden = YES;
+
+    UIFont *font = [UIFont monospacedDigitSystemFontOfSize:11.0
+                                                    weight:UIFontWeightRegular];
+    UILabel *cur = [[UILabel alloc] initWithFrame:CGRectZero];
+    cur.font = font;
+    cur.textColor = [UIColor whiteColor];
+    cur.textAlignment = NSTextAlignmentCenter;
+    cur.text = @"0:00";
+    UILabel *tot = [[UILabel alloc] initWithFrame:CGRectZero];
+    tot.font = font;
+    tot.textColor = [UIColor whiteColor];
+    tot.textAlignment = NSTextAlignmentCenter;
+    tot.text = @"0:00";
+
+    UISlider *slider = [[UISlider alloc] initWithFrame:CGRectZero];
+    slider.minimumValue = 0.0f;
+    slider.maximumValue = 1.0f;
+    slider.value = 0.0f;
+    slider.minimumTrackTintColor = [UIColor whiteColor];
+    slider.maximumTrackTintColor =
+        [[UIColor whiteColor] colorWithAlphaComponent:0.35];
+    slider.thumbTintColor = [UIColor whiteColor];
+    [slider addTarget:self action:@selector(sliderTouchDown:)
+        forControlEvents:UIControlEventTouchDown];
+    [slider addTarget:self action:@selector(sliderValueChanged:)
+        forControlEvents:UIControlEventValueChanged];
+    [slider addTarget:self action:@selector(sliderTouchUp:)
+        forControlEvents:UIControlEventTouchUpInside |
+                         UIControlEventTouchUpOutside |
+                         UIControlEventTouchCancel];
+
+    [bar addSubview:cur];
+    [bar addSubview:slider];
+    [bar addSubview:tot];
+    self.container = bar;
+    self.currentLabel = cur;
+    self.totalLabel = tot;
+    self.slider = slider;
+}
+
+- (void)layoutBar {
+    UIWindow *win = self.hostWindow ?: MM3KeyWindow();
+    if (!win || !self.container) return;
+    if (self.container.superview != win) [win addSubview:self.container];
+    CGFloat w = CGRectGetWidth(win.bounds);
+    CGFloat h = CGRectGetHeight(win.bounds);
+    CGFloat bottom = win.safeAreaInsets.bottom;
+    self.container.frame = CGRectMake(12.0, h - bottom - 44.0, w - 24.0, 32.0);
+    CGFloat bw = CGRectGetWidth(self.container.bounds);
+    self.currentLabel.frame = CGRectMake(4.0, 0.0, 42.0, 32.0);
+    self.totalLabel.frame = CGRectMake(bw - 46.0, 0.0, 42.0, 32.0);
+    self.slider.frame = CGRectMake(50.0, 0.0, bw - 100.0, 32.0);
+    [win bringSubviewToFront:self.container];
+}
+
+- (void)hideAndStop {
+    self.container.hidden = YES;
+    [self.displayLink invalidate];
+    self.displayLink = nil;
+    [self.timer invalidate];
+    self.timer = nil;
+    self.scrubbing = NO;
+}
+
+- (void)requestRefresh {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self requestRefresh]; });
+        return;
+    }
+    if (!MMOn(@"slideshowProgressEnabled")) {
+        [self hideAndStop];
+        return;
+    }
+    if (!self.displayLink) {
+        self.displayLink =
+            [CADisplayLink displayLinkWithTarget:self
+                                        selector:@selector(displayLinkTick:)];
+        [self.displayLink addToRunLoop:[NSRunLoop mainRunLoop]
+                               forMode:NSRunLoopCommonModes];
+    }
+    if (!self.timer) {
+        self.timer = [NSTimer scheduledTimerWithTimeInterval:0.5
+                                                      target:self
+                                                    selector:@selector(timerTick:)
+                                                    userInfo:nil
+                                                     repeats:YES];
+    }
+    [self scanAndUpdate];
+}
+
+- (void)displayLinkTick:(CADisplayLink *)link {
+    if (!MMOn(@"slideshowProgressEnabled")) { [self hideAndStop]; return; }
+    // 每帧只更新时间/滑块;层级扫描节流到 0.5s,避免热路径遍历。
+    if ([NSDate timeIntervalSinceReferenceDate] - self.lastScan >= 0.5)
+        [self scanAndUpdate];
+    else
+        [self updateUI];
+}
+
+- (void)timerTick:(NSTimer *)timer {
+    if (!MMOn(@"slideshowProgressEnabled")) { [self hideAndStop]; return; }
+    [self scanAndUpdate];
+}
+
+// 类名黑名单:详情/编辑/分享/弹窗/原生控制条等界面不显示自绘进度条。
+- (BOOL)blacklisted:(UIView *)view window:(UIWindow *)window {
+    static NSArray<NSString *> *tokens;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        tokens = @[@"PhotosDetails", @"AssetInfo", @"PhotoEdit", @"VideoEdit",
+                   @"Trim", @"UIActivityViewController", @"ShareSheet",
+                   @"AlertController", @"ContextMenu", @"LivePhoto",
+                   @"Scrubber", @"Filmstrip", @"Timeline", @"PlaybackControl",
+                   @"PlayerControl", @"VideoControl", @"ControlBar",
+                   @"NavigationBar", @"Toolbar", @"Chrome"];
+    });
+    for (UIView *v = view; v; v = v.superview) {
+        NSString *name = NSStringFromClass([v class]);
+        for (NSString *t in tokens) if ([name containsString:t]) return YES;
+    }
+    // 顶层呈现链(分享/警告/上下文菜单等)命中同样隐藏。
+    UIViewController *vc = window.rootViewController;
+    while (vc) {
+        NSString *name = NSStringFromClass([vc class]);
+        for (NSString *t in tokens) if ([name containsString:t]) return YES;
+        vc = vc.presentedViewController;
+    }
+    return NO;
+}
+
+- (BOOL)layerVisible:(CALayer *)layer inView:(UIView *)view window:(UIWindow *)win {
+    if (!layer || layer.hidden || layer.opacity < 0.01f) return NO;
+    if (CGRectGetWidth(layer.bounds) < 80.0 ||
+        CGRectGetHeight(layer.bounds) < 45.0) return NO;
+    for (UIView *v = view; v; v = v.superview)
+        if (v.hidden || v.alpha < 0.01) return NO;
+    CGRect rect = [layer convertRect:layer.bounds toLayer:win.layer];
+    CGRect inter = CGRectIntersection(rect, win.bounds);
+    if (CGRectIsNull(inter) || CGRectGetWidth(inter) < 80.0 ||
+        CGRectGetHeight(inter) < 45.0) return NO;
+    CGFloat area = CGRectGetWidth(rect) * CGRectGetHeight(rect);
+    CGFloat interArea = CGRectGetWidth(inter) * CGRectGetHeight(inter);
+    return area > 0 && interArea / area > 0.5;
+}
+
+- (void)findPlayerLayerInLayer:(CALayer *)layer
+                          view:(UIView *)view
+                        window:(UIWindow *)win
+                          best:(CALayer **)best
+                      bestArea:(CGFloat *)bestArea {
+    Class playerLayerCls = MM3Cls("AVPlayerLayer");
+    if (playerLayerCls && [layer isKindOfClass:playerLayerCls] &&
+        [self layerVisible:layer inView:view window:win] &&
+        ![self blacklisted:view window:win]) {
+        CGFloat area = CGRectGetWidth(layer.bounds) *
+                       CGRectGetHeight(layer.bounds);
+        if (area > *bestArea) { *bestArea = area; *best = layer; }
+    }
+    for (CALayer *sub in layer.sublayers)
+        [self findPlayerLayerInLayer:sub view:view window:win
+                                best:best bestArea:bestArea];
+}
+
+- (void)findPlayerLayerInView:(UIView *)view
+                       window:(UIWindow *)win
+                         best:(CALayer **)best
+                     bestArea:(CGFloat *)bestArea {
+    if (view == self.container) return;
+    if (view.hidden || view.alpha < 0.01) return;
+    [self findPlayerLayerInLayer:view.layer view:view window:win
+                            best:best bestArea:bestArea];
+    for (UIView *sub in view.subviews)
+        [self findPlayerLayerInView:sub window:win best:best bestArea:bestArea];
+}
+
+- (void)scanAndUpdate {
+    self.lastScan = [NSDate timeIntervalSinceReferenceDate];
+    if (!MMOn(@"slideshowProgressEnabled")) { [self hideAndStop]; return; }
+    CALayer *best = nil;
+    CGFloat bestArea = 0;
+    UIWindow *bestWindow = nil;
+    for (UIWindow *win in MM3AllWindows()) {
+        if (win.hidden || win.alpha < 0.01) continue;
+        CALayer *candidate = nil;
+        CGFloat area = 0;
+        [self findPlayerLayerInView:win window:win best:&candidate bestArea:&area];
+        if (candidate && area > bestArea) {
+            best = candidate; bestArea = area; bestWindow = win;
+        }
+    }
+    self.playerLayer = best;
+    self.hostWindow = bestWindow;
+    id player = best ? MM3Prop(best, @"player") : nil;
+    self.player = player;
+    if (!best || !player) {
+        self.container.hidden = YES; // 无可见播放器只藏条,轮询继续等出现
+        return;
+    }
+    [self buildBarIfNeeded];
+    [self layoutBar];
+    [self updateUI];
+}
+
+- (double)playerDuration {
+    id item = MM3Prop(self.player, @"currentItem");
+    if (!item || ![item respondsToSelector:@selector(duration)]) return 0;
+    CMTime t = ((CMTime (*)(id, SEL))objc_msgSend)(item, @selector(duration));
+    if (!CMTIME_IS_VALID(t) || CMTIME_IS_INDEFINITE(t)) return 0;
+    double s = CMTimeGetSeconds(t);
+    return isfinite(s) && s > 0 ? s : 0;
+}
+
+- (double)playerCurrentTime {
+    id player = self.player;
+    if (!player || ![player respondsToSelector:@selector(currentTime)]) return 0;
+    CMTime t = ((CMTime (*)(id, SEL))objc_msgSend)(player, @selector(currentTime));
+    if (!CMTIME_IS_VALID(t) || CMTIME_IS_INDEFINITE(t)) return 0;
+    double s = CMTimeGetSeconds(t);
+    return isfinite(s) && s > 0 ? s : 0;
+}
+
+- (float)playerRate {
+    id player = self.player;
+    if (!player || ![player respondsToSelector:@selector(rate)]) return 0;
+    return ((float (*)(id, SEL))objc_msgSend)(player, @selector(rate));
+}
+
+- (void)updateUI {
+    if (!self.player || !self.playerLayer) {
+        self.container.hidden = YES;
+        return;
+    }
+    double duration = [self playerDuration];
+    self.duration = duration;
+    if (duration <= 0) { self.container.hidden = YES; return; }
+    [self buildBarIfNeeded];
+    [self layoutBar];
+    self.container.hidden = NO;
+    double current = [self playerCurrentTime];
+    if (current > duration) current = duration;
+    self.totalLabel.text = MM3FormatTime(duration);
+    if (!self.scrubbing) {
+        self.currentLabel.text = MM3FormatTime(current);
+        self.slider.value = (float)(current / duration);
+    }
+}
+
+- (void)seekToSeconds:(double)seconds session:(NSUInteger)session
+           completion:(void (^)(BOOL finished))completion {
+    id player = self.player;
+    SEL sel = @selector(seekToTime:toleranceBefore:toleranceAfter:completionHandler:);
+    if (!player || ![player respondsToSelector:sel]) {
+        if (completion) completion(NO);
+        return;
+    }
+    CMTime target = CMTimeMakeWithSeconds(seconds, 600);
+    __weak MM3SlideshowManager *weakSelf = self;
+    ((void (*)(id, SEL, CMTime, CMTime, CMTime, id))objc_msgSend)(
+        player, sel, target, kCMTimeZero, kCMTimeZero,
+        ^(BOOL finished) {
+            // session 防竞态:旧 seek 的完成回调不许覆盖新一轮拖动状态。
+            if (weakSelf.seekSession != session) return;
+            if (completion) completion(finished);
+        });
+}
+
+- (void)sliderTouchDown:(UISlider *)slider {
+    self.scrubbing = YES;
+    self.seekSession++;
+    self.wasPlaying = [self playerRate] > 0.0f;
+    self.lastSeekTarget = -1;
+    id player = self.player;
+    if (player && [player respondsToSelector:@selector(pause)])
+        ((void (*)(id, SEL))objc_msgSend)(player, @selector(pause));
+}
+
+- (void)sliderValueChanged:(UISlider *)slider {
+    if (!self.scrubbing) self.scrubbing = YES;
+    double duration = self.duration > 0 ? self.duration : [self playerDuration];
+    if (duration <= 0) return;
+    double target = slider.value * duration;
+    self.currentLabel.text = MM3FormatTime(target);
+    // 拖动中 seek,但节流:目标变化不足 0.25s 不重复发。
+    if (fabs(target - self.lastSeekTarget) < 0.25) return;
+    self.lastSeekTarget = target;
+    [self seekToSeconds:target session:self.seekSession completion:nil];
+}
+
+- (void)sliderTouchUp:(UISlider *)slider {
+    double duration = self.duration > 0 ? self.duration : [self playerDuration];
+    NSUInteger session = self.seekSession;
+    BOOL resume = self.wasPlaying;
+    __weak MM3SlideshowManager *weakSelf = self;
+    void (^finish)(BOOL) = ^(BOOL finished) {
+        weakSelf.scrubbing = NO;
+        if (resume) {
+            id player = weakSelf.player;
+            if (player && [player respondsToSelector:@selector(play)])
+                ((void (*)(id, SEL))objc_msgSend)(player, @selector(play));
+        }
+        [weakSelf requestRefresh];
+    };
+    if (duration > 0) {
+        double target = slider.value * duration;
+        self.lastSeekTarget = target;
+        [self seekToSeconds:target session:session completion:finish];
+    } else {
+        finish(NO);
+    }
+}
+
+@end
+
+static void MM3AVPlayerLayerSetPlayer(id self, SEL _cmd, id player) {
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3AVPlayerLayerSetPlayer);
+    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, player);
+    if (MMOn(@"slideshowProgressEnabled"))
+        [[MM3SlideshowManager shared] requestRefresh];
+}
+
+static void MM3InstallSlideshow(void) {
+    // 横屏靠 autoresizing+layoutBar 重算;点按屏幕切换显隐从简不做(原版细节)。
+    Class cls = MM3Cls("AVPlayerLayer");
+    if (cls) MM3Swizzle(cls, @selector(setPlayer:),
+                        (IMP)MM3AVPlayerLayerSetPlayer);
+    if (MMOn(@"slideshowProgressEnabled"))
+        [[MM3SlideshowManager shared] requestRefresh];
+}
+
+#pragma mark - 2. 透明小组件(removeWidgetBGEnabled 等三开关)
+
+// 命中 ID 集合:第三方 3 + 系统 14。系统 ID 前缀有个别不确定
+// (Mail/ScreenTime/Fitness/Passbook/Sleep/Music 等),故全 ID 集合之外
+// 再按 ".<末段>" 后缀兜底匹配,避免前缀猜错整项失效;真机待核对。
+static NSSet<NSString *> *MM3WidgetIDs(void) {
+    static NSSet<NSString *> *ids;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        ids = [NSSet setWithArray:@[
+            @"com.growing.topwidgetsplus.Widget",
+            @"dk.simonbs.Scriptable.ScriptableWidget",
+            @"wiki.qaq.trapp.LaunchPad",
+            @"com.apple.mobiletimer.WorldClockWidget",
+            @"com.apple.mobilecal.CalendarWidgetExtension",
+            @"com.apple.mobilemail.MailWidgetExtension",
+            @"com.apple.ScreenTimeWidgetExtension",
+            @"com.apple.reminders.WidgetExtension",
+            @"com.apple.weather.widget",
+            @"com.apple.FitnessWidget",
+            @"com.apple.PassbookWidgets",
+            @"com.apple.SleepWidgetExtension",
+            @"com.apple.tips.TipsSwift",
+            @"com.apple.MusicWidgets",
+            @"com.apple.gamecenter.widgets.extension",
+            @"com.apple.tv.TVWidgetExtension",
+            @"com.apple.news.widget",
+        ]];
+    });
+    return ids;
+}
+
+static BOOL MM3WidgetIDHit(NSString *wid) {
+    if (![wid isKindOfClass:[NSString class]] || wid.length == 0) return NO;
+    if ([MM3WidgetIDs() containsObject:wid]) return YES;
+    static NSArray<NSString *> *suffixes;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        suffixes = @[@".WorldClockWidget", @".CalendarWidgetExtension",
+                     @".MailWidgetExtension", @".ScreenTimeWidgetExtension",
+                     @".reminders.WidgetExtension", @".weather.widget",
+                     @".FitnessWidget", @".PassbookWidgets",
+                     @".SleepWidgetExtension", @".tips.TipsSwift",
+                     @".MusicWidgets", @".gamecenter.widgets.extension",
+                     @".tv.TVWidgetExtension", @".news.widget"];
+    });
+    for (NSString *suffix in suffixes)
+        if ([wid hasSuffix:suffix]) return YES;
+    return NO;
+}
+
+static NSString *MM3WidgetIDFromObject(id obj, int depth) {
+    if (!obj || depth > 2) return nil;
+    for (NSString *key in @[@"extensionBundleIdentifier",
+                            @"widgetExtensionBundleIdentifier",
+                            @"extensionIdentifier"]) {
+        NSString *v = MM3StringProp(obj, key);
+        if (v.length) return v;
+    }
+    for (NSString *key in @[@"widget", @"widgetExtension", @"extension",
+                            @"descriptor", @"configuration", @"scene"]) {
+        id sub = MM3Prop(obj, key);
+        if (sub && sub != obj) {
+            NSString *v = MM3WidgetIDFromObject(sub, depth + 1);
+            if (v.length) return v;
+        }
+    }
+    return nil;
+}
+
+static BOOL MM3WidgetHit(id self) {
+    return MM3WidgetIDHit(MM3WidgetIDFromObject(self, 0));
+}
+
+#pragma mark 小组件 SpringBoard 支
+
+// _updateBackgroundMaterialAndColor / _updatePersistedSnapshotContent /
+// _updatePersistedSnapshotContentIfNecessary:命中吞掉。
+static void MM3WidgetSwallowVoid(id self, SEL _cmd) {
+    if (mm3CacheWidgetOn && MM3WidgetHit(self)) return;
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3WidgetSwallowVoid);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+}
+
+static id MM3WidgetScreenshotManager(id self, SEL _cmd) {
+    if (mm3CacheWidgetOn && MM3WidgetHit(self)) return nil;
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3WidgetScreenshotManager);
+    return orig ? ((id (*)(id, SEL))orig)(self, _cmd) : nil;
+}
+
+static id MM3WidgetSnapshotImage(id self, SEL _cmd, id url) {
+    if (mm3CacheWidgetOn && MM3WidgetHit(self)) return nil;
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3WidgetSnapshotImage);
+    return orig ? ((id (*)(id, SEL, id))orig)(self, _cmd, url) : nil;
+}
+
+// colorScheme getter(NSInteger):dark 开返回 2。
+// SpringBoard 支须命中;renderer 支 scene/属性对象未必带 widget ID,
+// 以进程分流为准,不再要求命中。
+static NSInteger MM3WidgetColorScheme(id self, SEL _cmd) {
+    if (mm3CacheWidgetOn && mm3CacheWidgetDarkOn &&
+        (mm3IsRenderer || MM3WidgetHit(self)))
+        return 2;
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3WidgetColorScheme);
+    return orig ? ((NSInteger (*)(id, SEL))orig)(self, _cmd) : 0;
+}
+
+static void MM3ClearMaterialViews(UIView *view) {
+    if (MM3IsKind(view, "MTMaterialView")) view.alpha = 0.0;
+    for (UIView *sub in view.subviews) MM3ClearMaterialViews(sub);
+}
+
+// SBHWidgetViewController:首子视图 UIVisualEffectView alpha 0(命中时);
+// SBHWidgetStackViewController/WGWidgetListItemViewController:
+// material 开时 MTMaterialView alpha 0。
+static void MM3WidgetViewWillAppear(id self, SEL _cmd, BOOL animated) {
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3WidgetViewWillAppear);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, animated);
+    if (!mm3CacheWidgetOn) return;
+    UIView *view = MM3Prop(self, @"view");
+    if (![view isKindOfClass:[UIView class]]) return;
+    if (MM3NameContains(self, @"SBHWidgetViewController") &&
+        !MM3NameContains(self, @"Stack") && MM3WidgetHit(self)) {
+        UIView *first = view.subviews.firstObject;
+        if ([first isKindOfClass:[UIVisualEffectView class]])
+            first.alpha = 0.0;
+    }
+    if (mm3CacheWidgetMaterialOn &&
+        (MM3NameContains(self, @"SBHWidgetStackViewController") ||
+         MM3NameContains(self, @"WGWidgetListItemViewController")))
+        MM3ClearMaterialViews(view);
+}
+
+// SBIconView iconLabelAlpha/effectiveIconLabelAlpha(double):
+// icon 为 SBWidgetIcon 时返回 0(小组件不显示桌面标签)。
+static double MM3WidgetIconLabelAlpha(id self, SEL _cmd) {
+    if (mm3CacheWidgetOn && MM3IsKind(MM3Prop(self, @"icon"), "SBWidgetIcon"))
+        return 0.0;
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3WidgetIconLabelAlpha);
+    return orig ? ((double (*)(id, SEL))orig)(self, _cmd) : 1.0;
+}
+
+static void MM3InstallWidgetSpringBoard(void) {
+    Class avocado = MM3Cls("CHUISAvocadoHostViewController");
+    if (avocado) {
+        MM3Swizzle(avocado,
+                   NSSelectorFromString(@"_updateBackgroundMaterialAndColor"),
+                   (IMP)MM3WidgetSwallowVoid);
+        MM3Swizzle(avocado, NSSelectorFromString(@"screenshotManager"),
+                   (IMP)MM3WidgetScreenshotManager);
+    }
+    Class host = MM3Cls("CHUISWidgetHostViewController");
+    if (host) {
+        MM3Swizzle(host, NSSelectorFromString(@"colorScheme"),
+                   (IMP)MM3WidgetColorScheme);
+        MM3Swizzle(host,
+                   NSSelectorFromString(@"_updateBackgroundMaterialAndColor"),
+                   (IMP)MM3WidgetSwallowVoid);
+        MM3Swizzle(host,
+                   NSSelectorFromString(@"_updatePersistedSnapshotContent"),
+                   (IMP)MM3WidgetSwallowVoid);
+        MM3Swizzle(host, NSSelectorFromString(
+                       @"_updatePersistedSnapshotContentIfNecessary"),
+                   (IMP)MM3WidgetSwallowVoid);
+        MM3Swizzle(host, NSSelectorFromString(@"_snapshotImageFromURL:"),
+                   (IMP)MM3WidgetSnapshotImage);
+        MM3Swizzle(host, NSSelectorFromString(@"screenshotManager"),
+                   (IMP)MM3WidgetScreenshotManager);
+    }
+    Class sbhWidget = MM3Cls("SBHWidgetViewController");
+    if (sbhWidget)
+        MM3Swizzle(sbhWidget, @selector(viewWillAppear:),
+                   (IMP)MM3WidgetViewWillAppear);
+    Class stack = MM3Cls("SBHWidgetStackViewController");
+    if (stack)
+        MM3Swizzle(stack, @selector(viewWillAppear:),
+                   (IMP)MM3WidgetViewWillAppear);
+    Class listItem = MM3Cls("WGWidgetListItemViewController");
+    if (listItem)
+        MM3Swizzle(listItem, @selector(viewWillAppear:),
+                   (IMP)MM3WidgetViewWillAppear);
+    Class iconView = MM3Cls("SBIconView");
+    if (iconView) {
+        MM3Swizzle(iconView, NSSelectorFromString(@"iconLabelAlpha"),
+                   (IMP)MM3WidgetIconLabelAlpha);
+        MM3Swizzle(iconView, NSSelectorFromString(@"effectiveIconLabelAlpha"),
+                   (IMP)MM3WidgetIconLabelAlpha);
+    }
+}
+
+#pragma mark 小组件 renderer 支(chronod / WidgetRenderer-*)
+// 绝不能在 SpringBoard 装 UIView/RBLayer/RBShape 组:仅 mm3IsRenderer 时装。
+
+static char mm3KeyWidgetWindowMark;
+
+static id MM3WidgetWindowInit(id self, SEL _cmd, id scene) {
+    BOOL sceneIsWidget = MM3NameContains(scene, @"CHUISAvocadoWindowScene") ||
+                         MM3NameContains(scene, @"CHUISWidgetScene");
+    BOOL hit = sceneIsWidget && MM3WidgetIDHit(MM3WidgetIDFromObject(scene, 0));
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3WidgetWindowInit);
+    id result = orig ? ((id (*)(id, SEL, id))orig)(self, _cmd, scene) : self;
+    if (result && mm3CacheWidgetOn && hit) {
+        objc_setAssociatedObject(result, &mm3KeyWidgetWindowMark, @YES,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // 修正原包无条件 setOverrideUserInterfaceStyle:2:仅命中窗口才设。
+        if ([result respondsToSelector:@selector(setOverrideUserInterfaceStyle:)])
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(
+                result, @selector(setOverrideUserInterfaceStyle:), 2);
+    }
+    return result;
+}
+
+static void MM3WidgetLayoutSubviews(id self, SEL _cmd) {
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3WidgetLayoutSubviews);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+    // 热路径:先查缓存 BOOL;偶尔刷新缓存防 prefs 通知丢失。
+    static NSUInteger counter;
+    if ((++counter % 900) == 0) MM3RefreshCaches();
+    if (!mm3CacheWidgetOn || !mm3IsRenderer) return;
+    Class hosting = MM3Cls("UIHostingView");
+    if (hosting && [self isKindOfClass:hosting]) return;
+    if (!hosting && MM3NameContains(self, @"UIHostingView")) return;
+    ((UIView *)self).backgroundColor = [UIColor clearColor];
+}
+
+// RBLayer display / RBShape setRect:(CGRect):线程字典计数,
+// 宽高均 >150 的大矩形第 1 个放行、之后改 CGRectZero(iOS 16 逻辑,
+// 背景大圆角矩形只留一个,其余透明)。
+static NSString *const MM3RBCountKey = @"MM3RBBigRectCount";
+
+static void MM3RBLayerDisplay(id self, SEL _cmd) {
+    NSMutableDictionary *dict = [NSThread currentThread].threadDictionary;
+    BOOL active = mm3CacheWidgetOn && mm3IsRenderer;
+    if (active) dict[MM3RBCountKey] = @0;
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3RBLayerDisplay);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+    if (active) [dict removeObjectForKey:MM3RBCountKey];
+}
+
+static void MM3RBShapeSetRect(id self, SEL _cmd, CGRect rect) {
+    if (mm3CacheWidgetOn && mm3IsRenderer &&
+        CGRectGetWidth(rect) > 150.0 && CGRectGetHeight(rect) > 150.0) {
+        NSMutableDictionary *dict = [NSThread currentThread].threadDictionary;
+        NSInteger count = [dict[MM3RBCountKey] integerValue] + 1;
+        dict[MM3RBCountKey] = @(count);
+        if (count > 1) rect = CGRectZero;
+    }
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3RBShapeSetRect);
+    if (orig) ((void (*)(id, SEL, CGRect))orig)(self, _cmd, rect);
+}
+
+static void MM3InstallWidgetRenderer(void) {
+    if (!mm3IsRenderer) return;
+    MM3Swizzle([UIWindow class], @selector(initWithWindowScene:),
+               (IMP)MM3WidgetWindowInit);
+    static const char *colorSchemeNames[] = {
+        "CHUISWidgetScene", "CHSMutableScreenshotPresentationAttributes",
+        "CHSScreenshotPresentationAttributes", NULL};
+    for (int i = 0; colorSchemeNames[i]; i++) {
+        Class cls = MM3Cls(colorSchemeNames[i]);
+        if (cls) MM3Swizzle(cls, NSSelectorFromString(@"colorScheme"),
+                            (IMP)MM3WidgetColorScheme);
+    }
+    MM3Swizzle([UIView class], @selector(layoutSubviews),
+               (IMP)MM3WidgetLayoutSubviews);
+    Class rbLayer = MM3Cls("RBLayer");
+    if (rbLayer) MM3Swizzle(rbLayer, NSSelectorFromString(@"display"),
+                            (IMP)MM3RBLayerDisplay);
+    Class rbShape = MM3Cls("RBShape");
+    if (rbShape) MM3Swizzle(rbShape, NSSelectorFromString(@"setRect:"),
+                            (IMP)MM3RBShapeSetRect);
+}
+
+#pragma mark - 3. 备忘录只读(notesReadOnlyEnabled,com.apple.mobilenotes)
+// 功能开关 notesReadOnlyEnabled 走 MMOn;锁定状态键 ReadOnlyEnabled
+// 存 suite com.unknown.notesreadonly(默认 false),不要用 MMOn 判锁定。
+
+@interface MM3WeakHolder : NSObject
+@property (nonatomic, weak) id object;
+@end
+@implementation MM3WeakHolder
+@end
+
+static char mm3KeyNotesButton;     // UINavigationItem -> 锁按钮
+static char mm3KeyNotesButtonVC;   // 按钮 -> MM3WeakHolder(VC)
+static char mm3KeyNotesButtonKind; // 按钮 -> @"editor"/@"browse"
+
+@interface MM3NotesManager : NSObject
+@property (nonatomic, assign) BOOL locked;
+@property (nonatomic, assign) BOOL releasedCurrentNote;
+@property (nonatomic, copy) NSString *releasedNoteID;
+@property (nonatomic, strong) NSHashTable<UIBarButtonItem *> *buttons;
++ (instancetype)shared;
+- (BOOL)featureOn;
+- (BOOL)effectiveLocked;
+- (void)saveLocked;
+- (void)refreshAll;
+- (void)updateButton:(UIBarButtonItem *)button;
+- (void)lockButtonTapped:(UIBarButtonItem *)sender;
+@end
+
+static BOOL MM3NotesIsEditorVC(id vc) {
+    return MM3IsKind(vc, "ICNoteEditorViewController") ||
+           MM3NameContains(vc, @"ICNoteEditorViewController");
+}
+static BOOL MM3NotesIsBrowseVC(id vc) {
+    return MM3IsKind(vc, "ICNoteBrowseViewController") ||
+           MM3NameContains(vc, @"ICNoteBrowseViewController");
+}
+
+static id MM3NotesCurrentNote(id vc) {
+    for (NSString *key in @[@"note", @"currentNote", @"noteObject",
+                            @"editingNote", @"representedNote"]) {
+        id note = MM3Prop(vc, key);
+        if (note) return note;
+    }
+    return nil;
+}
+
+static NSString *MM3NotesNoteID(id vc) {
+    id note = MM3NotesCurrentNote(vc);
+    for (id obj in @[note ?: [NSNull null], vc ?: [NSNull null]]) {
+        if ([obj isKindOfClass:[NSNull class]]) continue;
+        for (NSString *key in @[@"identifier", @"noteIdentifier", @"uuid",
+                                @"uniqueIdentifier"]) {
+            id v = MM3Prop(obj, key);
+            if ([v isKindOfClass:[NSString class]] && [v length]) return v;
+            if ([v isKindOfClass:[NSUUID class]]) return [v UUIDString];
+        }
+        id objectID = MM3Prop(obj, @"objectID");
+        id uri = MM3Prop(objectID, @"URIRepresentation");
+        if ([uri isKindOfClass:[NSURL class]])
+            return [(NSURL *)uri absoluteString];
+    }
+    return nil;
+}
+
+static BOOL MM3NotesNoteIsNew(id vc) {
+    id note = MM3NotesCurrentNote(vc);
+    if (!note) return NO;
+    for (NSString *key in @[@"creationDate", @"createdDate", @"dateCreated"]) {
+        id v = MM3Prop(note, key);
+        if ([v isKindOfClass:[NSDate class]]) {
+            NSTimeInterval age = -[(NSDate *)v timeIntervalSinceNow];
+            return age >= -5.0 && age <= 20.0; // 新建 20s 内自动放行
+        }
+    }
+    return NO;
+}
+
+static BOOL MM3NotesIsNoteTextView(UIView *view) {
+    static const char *names[] = {"ICTextView", "ICTK2TextView",
+                                  "ICTableColumnTextView", "ICBaseTextView",
+                                  "NoteHTMLEditorView", NULL};
+    for (int i = 0; names[i]; i++)
+        if (MM3IsKind(view, names[i])) return YES;
+    return NO;
+}
+
+static void MM3NotesCollectTextViews(UIView *view, NSMutableArray *out) {
+    if (MM3NotesIsNoteTextView(view)) [out addObject:view];
+    for (UIView *sub in view.subviews) MM3NotesCollectTextViews(sub, out);
+}
+
+@implementation MM3NotesManager
+
++ (instancetype)shared {
+    static MM3NotesManager *mgr;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        mgr = [[MM3NotesManager alloc] init];
+        mgr.buttons = [NSHashTable weakObjectsHashTable];
+        NSUserDefaults *suite =
+            [[NSUserDefaults alloc] initWithSuiteName:@"com.unknown.notesreadonly"];
+        mgr.locked = [suite boolForKey:@"ReadOnlyEnabled"]; // 默认 false
+    });
+    return mgr;
+}
+
+- (BOOL)featureOn { return MMOn(@"notesReadOnlyEnabled"); }
+
+- (BOOL)effectiveLocked {
+    return [self featureOn] && self.locked && !self.releasedCurrentNote;
+}
+
+- (void)saveLocked {
+    NSUserDefaults *suite =
+        [[NSUserDefaults alloc] initWithSuiteName:@"com.unknown.notesreadonly"];
+    [suite setBool:self.locked forKey:@"ReadOnlyEnabled"];
+    [suite synchronize];
+}
+
+- (void)updateButton:(UIBarButtonItem *)button {
+    if (!button) return;
+    NSString *kind = objc_getAssociatedObject(button, &mm3KeyNotesButtonKind);
+    BOOL browse = [kind isEqualToString:@"browse"];
+    NSString *symbol;
+    BOOL orange;
+    if (browse) {
+        symbol = @"lock.shield";
+        orange = [self featureOn] && self.locked;
+    } else if ([self effectiveLocked]) {
+        symbol = @"lock.fill";
+        orange = YES;
+    } else {
+        symbol = @"lock.open";
+        orange = NO;
+    }
+    UIImage *image = [UIImage systemImageNamed:symbol];
+    if (image) button.image = image;
+    button.tintColor = orange ? [UIColor systemOrangeColor] : nil;
+}
+
+- (void)refreshAll {
+    for (UIBarButtonItem *button in [self.buttons allObjects])
+        [self updateButton:button];
+    BOOL locked = [self effectiveLocked];
+    NSMutableArray *textViews = [NSMutableArray array];
+    for (UIWindow *win in MM3AllWindows())
+        MM3NotesCollectTextViews(win, textViews);
+    for (UIView *tv in textViews) {
+        @try {
+            if ([tv respondsToSelector:@selector(setEditable:)])
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(
+                    tv, @selector(setEditable:), !locked);
+            if ([tv respondsToSelector:@selector(setSelectable:)])
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(
+                    tv, @selector(setSelectable:), YES);
+            if (locked && tv.isFirstResponder) [tv resignFirstResponder];
+        } @catch (__unused NSException *e) {}
+    }
+}
+
+- (void)discardMarkedText {
+    NSMutableArray *textViews = [NSMutableArray array];
+    for (UIWindow *win in MM3AllWindows())
+        MM3NotesCollectTextViews(win, textViews);
+    for (UIView *tv in textViews) {
+        @try {
+            if ([tv respondsToSelector:@selector(unmarkText)])
+                ((void (*)(id, SEL))objc_msgSend)(tv, @selector(unmarkText));
+        } @catch (__unused NSException *e) {}
+    }
+}
+
+- (void)lockButtonTapped:(UIBarButtonItem *)sender {
+    if (![self featureOn]) return;
+    MM3WeakHolder *holder =
+        objc_getAssociatedObject(sender, &mm3KeyNotesButtonVC);
+    id vc = holder.object;
+    NSString *kind = objc_getAssociatedObject(sender, &mm3KeyNotesButtonKind);
+    if ([kind isEqualToString:@"browse"]) {
+        // 浏览页 masterToggle:翻转全局锁定。
+        self.locked = !self.locked;
+        self.releasedCurrentNote = NO;
+        self.releasedNoteID = nil;
+        [self saveLocked];
+    } else if ([self effectiveLocked]) {
+        // 编辑页有效锁定时:只放行当前笔记,不解全局锁。
+        self.releasedCurrentNote = YES;
+        self.releasedNoteID = MM3NotesNoteID(vc);
+    } else if (self.locked && self.releasedCurrentNote) {
+        // 当前笔记已放行时再点:重新锁上当前笔记。
+        self.releasedCurrentNote = NO;
+        self.releasedNoteID = nil;
+    } else {
+        // 未锁定时:丢弃 marked text 后置锁定。
+        [self discardMarkedText];
+        self.locked = YES;
+        self.releasedCurrentNote = NO;
+        self.releasedNoteID = nil;
+        [self saveLocked];
+    }
+    [self refreshAll];
+}
+
+@end
+
+static BOOL MM3NotesLockedNow(void) {
+    return [[MM3NotesManager shared] effectiveLocked];
+}
+
+// 注入/移除右栏锁按钮。分享恢复、工具栏显隐等细节从简:
+// 靠 UINavigationItem setter 拦截重注入防被刷掉。
+static void MM3NotesInjectButton(UIViewController *vc, BOOL browse) {
+    MM3NotesManager *mgr = [MM3NotesManager shared];
+    UINavigationItem *item = vc.navigationItem;
+    if (!item) return;
+    UIBarButtonItem *button =
+        objc_getAssociatedObject(item, &mm3KeyNotesButton);
+    if (![mgr featureOn]) {
+        if (button) {
+            objc_setAssociatedObject(item, &mm3KeyNotesButton, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            NSMutableArray *items =
+                [NSMutableArray arrayWithArray:item.rightBarButtonItems ?: @[]];
+            [items removeObject:button];
+            item.rightBarButtonItems = items;
+        }
+        return;
+    }
+    if (!button) {
+        button = [[UIBarButtonItem alloc]
+            initWithImage:[UIImage systemImageNamed:@"lock.open"]
+                    style:UIBarButtonItemStylePlain
+                   target:mgr
+                   action:@selector(lockButtonTapped:)];
+        objc_setAssociatedObject(item, &mm3KeyNotesButton, button,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [mgr.buttons addObject:button];
+    }
+    MM3WeakHolder *holder = [[MM3WeakHolder alloc] init];
+    holder.object = vc;
+    objc_setAssociatedObject(button, &mm3KeyNotesButtonVC, holder,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(button, &mm3KeyNotesButtonKind,
+                             browse ? @"browse" : @"editor",
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [mgr updateButton:button];
+    NSArray *items = item.rightBarButtonItems ?: @[];
+    if (![items containsObject:button]) {
+        NSMutableArray *merged = [NSMutableArray arrayWithObject:button];
+        [merged addObjectsFromArray:items];
+        item.rightBarButtonItems = merged;
+    }
+}
+
+#pragma mark 备忘录 hooks
+
+static void MM3NotesSetEditable(id self, SEL _cmd, BOOL editable) {
+    if (MM3NotesLockedNow()) editable = NO;
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3NotesSetEditable);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, editable);
+}
+
+// _shouldBecomeEditableUponFocus / shouldBecomeEditableUponFocus / isEditable
+static BOOL MM3NotesEditableGetter(id self, SEL _cmd) {
+    if (MM3NotesLockedNow()) return NO;
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3NotesEditableGetter);
+    return orig ? ((BOOL (*)(id, SEL))orig)(self, _cmd) : NO;
+}
+
+// insertText:/paste:/cut:(id 参数)
+static void MM3NotesSwallowId(id self, SEL _cmd, id arg) {
+    if (MM3NotesLockedNow()) return;
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3NotesSwallowId);
+    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, arg);
+}
+
+// deleteBackward(无参)
+static void MM3NotesSwallowVoid(id self, SEL _cmd) {
+    if (MM3NotesLockedNow()) return;
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3NotesSwallowVoid);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+}
+
+// ICNoteEditorNavigationItemConfiguration
+// checklistAction:/inlineSketchAction:(id 参数),锁定时吞。
+static void MM3NotesConfigAction(id self, SEL _cmd, id arg) {
+    if (MM3NotesLockedNow()) return;
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3NotesConfigAction);
+    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, arg);
+}
+
+// NSUndoManager(仅备忘录进程装):undo/redo 吞,canUndo/canRedo NO。
+static void MM3NotesUndoVoid(id self, SEL _cmd) {
+    if (MM3NotesLockedNow()) return;
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3NotesUndoVoid);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+}
+static BOOL MM3NotesUndoBool(id self, SEL _cmd) {
+    if (MM3NotesLockedNow()) return NO;
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3NotesUndoBool);
+    return orig ? ((BOOL (*)(id, SEL))orig)(self, _cmd) : NO;
+}
+
+static void MM3NotesViewDidAppear(id self, SEL _cmd, BOOL animated) {
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3NotesViewDidAppear);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, animated);
+    BOOL editor = MM3NotesIsEditorVC(self);
+    BOOL browse = !editor && MM3NotesIsBrowseVC(self);
+    if (!editor && !browse) return;
+    MM3NotesManager *mgr = [MM3NotesManager shared];
+    if (editor && [mgr featureOn] && mgr.locked) {
+        NSString *noteID = MM3NotesNoteID(self);
+        if (mgr.releasedNoteID && noteID &&
+            ![mgr.releasedNoteID isEqualToString:noteID])
+            mgr.releasedCurrentNote = NO; // 换了一篇,放行不跟随
+        if (mgr.releasedNoteID && noteID &&
+            [mgr.releasedNoteID isEqualToString:noteID])
+            mgr.releasedCurrentNote = YES;
+        if (MM3NotesNoteIsNew(self)) {
+            mgr.releasedCurrentNote = YES;
+            mgr.releasedNoteID = noteID;
+        }
+    }
+    MM3NotesInjectButton((UIViewController *)self, browse);
+    if ([mgr featureOn]) [mgr refreshAll];
+}
+
+// UINavigationItem setter 拦截:系统刷掉右栏时把锁按钮重注入。
+static NSArray *MM3NotesAugmentedItems(id navItem, NSArray *items) {
+    if (![[MM3NotesManager shared] featureOn]) return items;
+    UIBarButtonItem *button =
+        objc_getAssociatedObject(navItem, &mm3KeyNotesButton);
+    if (!button || [items containsObject:button]) return items;
+    NSMutableArray *merged = [NSMutableArray arrayWithObject:button];
+    if (items) [merged addObjectsFromArray:items];
+    return merged;
+}
+
+static void MM3NotesSetRightItems(id self, SEL _cmd, NSArray *items) {
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3NotesSetRightItems);
+    if (orig)
+        ((void (*)(id, SEL, NSArray *))orig)(
+            self, _cmd, MM3NotesAugmentedItems(self, items));
+}
+
+static void MM3NotesSetRightItemsAnimated(id self, SEL _cmd, NSArray *items,
+                                          BOOL animated) {
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3NotesSetRightItemsAnimated);
+    if (orig)
+        ((void (*)(id, SEL, NSArray *, BOOL))orig)(
+            self, _cmd, MM3NotesAugmentedItems(self, items), animated);
+}
+
+static void MM3NotesSetRightItem(id self, SEL _cmd, id item) {
+    UIBarButtonItem *button =
+        objc_getAssociatedObject(self, &mm3KeyNotesButton);
+    if (button && item != button &&
+        [[MM3NotesManager shared] featureOn]) {
+        NSMutableArray *items = [NSMutableArray arrayWithObject:button];
+        if (item) [items addObject:item];
+        ((UINavigationItem *)self).rightBarButtonItems = items;
+        return;
+    }
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3NotesSetRightItem);
+    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, item);
+}
+
+static void MM3InstallNotes(void) {
+    static const char *textViewNames[] = {"ICTextView", "ICTK2TextView",
+                                          "ICTableColumnTextView",
+                                          "ICBaseTextView",
+                                          "NoteHTMLEditorView", NULL};
+    for (int i = 0; textViewNames[i]; i++) {
+        Class cls = MM3Cls(textViewNames[i]);
+        if (!cls) continue;
+        MM3Swizzle(cls, @selector(setEditable:), (IMP)MM3NotesSetEditable);
+        MM3Swizzle(cls, NSSelectorFromString(@"_shouldBecomeEditableUponFocus"),
+                   (IMP)MM3NotesEditableGetter);
+        MM3Swizzle(cls, NSSelectorFromString(@"shouldBecomeEditableUponFocus"),
+                   (IMP)MM3NotesEditableGetter);
+        MM3Swizzle(cls, @selector(isEditable), (IMP)MM3NotesEditableGetter);
+        MM3Swizzle(cls, @selector(insertText:), (IMP)MM3NotesSwallowId);
+        MM3Swizzle(cls, @selector(paste:), (IMP)MM3NotesSwallowId);
+        MM3Swizzle(cls, @selector(cut:), (IMP)MM3NotesSwallowId);
+        MM3Swizzle(cls, @selector(deleteBackward), (IMP)MM3NotesSwallowVoid);
+    }
+    Class config = MM3Cls("ICNoteEditorNavigationItemConfiguration");
+    if (config) {
+        MM3Swizzle(config, NSSelectorFromString(@"checklistAction:"),
+                   (IMP)MM3NotesConfigAction);
+        MM3Swizzle(config, NSSelectorFromString(@"inlineSketchAction:"),
+                   (IMP)MM3NotesConfigAction);
+    }
+    MM3Swizzle([NSUndoManager class], @selector(undo), (IMP)MM3NotesUndoVoid);
+    MM3Swizzle([NSUndoManager class], @selector(redo), (IMP)MM3NotesUndoVoid);
+    MM3Swizzle([NSUndoManager class], @selector(canUndo),
+               (IMP)MM3NotesUndoBool);
+    MM3Swizzle([NSUndoManager class], @selector(canRedo),
+               (IMP)MM3NotesUndoBool);
+    MM3Swizzle([UIViewController class], @selector(viewDidAppear:),
+               (IMP)MM3NotesViewDidAppear);
+    MM3Swizzle([UINavigationItem class], @selector(setRightBarButtonItems:),
+               (IMP)MM3NotesSetRightItems);
+    MM3Swizzle([UINavigationItem class],
+               @selector(setRightBarButtonItems:animated:),
+               (IMP)MM3NotesSetRightItemsAnimated);
+    MM3Swizzle([UINavigationItem class], @selector(setRightBarButtonItem:),
+               (IMP)MM3NotesSetRightItem);
+}
+
+#pragma mark - 4. 键盘滑动移光标(swipeSelectionEnabled,.app 主进程+SpringBoard)
+
+@interface SSPanGestureRecognizer : UIPanGestureRecognizer
+@end
+
+@implementation SSPanGestureRecognizer
+// AKFlickGestureRecognizer(日文 flick 输入)不许抢占本手势;其他手势可。
+- (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)gesture {
+    if (MM3NameContains(gesture, @"AKFlickGestureRecognizer")) return NO;
+    return YES;
+}
+- (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)gesture {
+    return NO;
+}
+@end
+
+static char mm3KeySwipePan;
+static char mm3KeySwipeLastX;
+static char mm3KeySwipeAnchorStart;
+static char mm3KeySwipeAnchorEnd;
+static NSString *mm3SwipeStartKey;      // 起始键 representedString
+static BOOL mm3SwipeDeleteSelecting;    // 从删除键滑出选字中
+static BOOL mm3SwipePanActive;
+
+static id MM3SwipeDelegate(id keyboard) {
+    for (NSString *key in @[@"inputDelegate", @"delegate", @"_inputDelegate"]) {
+        id delegate = MM3Prop(keyboard, key);
+        if (delegate && ([delegate respondsToSelector:@selector(selectedTextRange)] ||
+                         MM3NameContains(delegate, @"WKContentView")))
+            return delegate;
+    }
+    return nil;
+}
+
+static BOOL MM3SwipeMoveOnce(id delegate, NSInteger direction, BOOL word,
+                             BOOL selecting, id anchorStart, id anchorEnd) {
+    if (!delegate) return NO;
+    @try {
+        if (MM3NameContains(delegate, @"WKContentView")) {
+            SEL sel = direction < 0
+                ? NSSelectorFromString(@"_moveLeft:withHistory:")
+                : NSSelectorFromString(@"_moveRight:withHistory:");
+            if ([delegate respondsToSelector:sel]) {
+                // 私有签名近似:两参传 nil/NO 均落在零寄存器;选字延伸
+                // 在 WKContentView 上从简为普通移动,待真机验证。
+                ((void (*)(id, SEL, id, id))objc_msgSend)(delegate, sel, nil, nil);
+                return YES;
+            }
+            return NO;
+        }
+        if (![delegate respondsToSelector:@selector(selectedTextRange)] ||
+            ![delegate respondsToSelector:@selector(setSelectedTextRange:)] ||
+            ![delegate respondsToSelector:@selector(textRangeFromPosition:toPosition:)])
+            return NO;
+        id<UITextInput> input = (id<UITextInput>)delegate;
+        UITextRange *range = input.selectedTextRange;
+        if (!range) return NO;
+        id anchor = selecting ? (direction > 0 ? anchorStart : anchorEnd) : nil;
+        UITextPosition *moving = direction > 0 ? range.end : range.start;
+        UITextPosition *newPos = nil;
+        if (word && [delegate respondsToSelector:@selector(tokenizer)]) {
+            id<UITextInputTokenizer> tokenizer = input.tokenizer;
+            if (tokenizer)
+                newPos = [tokenizer positionFromPosition:moving
+                                              toBoundary:UITextGranularityWord
+                                             inDirection:direction > 0
+                                                 ? UITextStorageDirectionForward
+                                                 : UITextStorageDirectionBackward];
+        }
+        if (!newPos &&
+            [delegate respondsToSelector:@selector(positionFromPosition:offset:)])
+            newPos = [input positionFromPosition:moving offset:direction];
+        if (!newPos) return NO;
+        UITextPosition *startPos = selecting && anchor ? anchor : newPos;
+        UITextPosition *endPos = newPos;
+        if (selecting && anchor &&
+            [delegate respondsToSelector:@selector(comparePosition:toPosition:)] &&
+            [input comparePosition:startPos toPosition:endPos] == NSOrderedDescending) {
+            UITextPosition *tmp = startPos;
+            startPos = endPos;
+            endPos = tmp;
+        }
+        UITextRange *newRange = [input textRangeFromPosition:startPos
+                                                  toPosition:endPos];
+        if (!newRange) return NO;
+        input.selectedTextRange = newRange;
+        return YES;
+    } @catch (__unused NSException *e) {
+        return NO;
+    }
+}
+
+static BOOL MM3SwipeShiftActive(id keyboard) {
+    if (MM3BoolProp(keyboard, @"isShifted") ||
+        MM3BoolProp(keyboard, @"_isShifted"))
+        return YES;
+    id state = MM3Prop(keyboard, @"shiftState");
+    if ([state isKindOfClass:[NSNumber class]] && [state integerValue] != 0)
+        return YES;
+    id layout = MM3Prop(keyboard, @"_layout") ?: MM3Prop(keyboard, @"layout");
+    if (MM3BoolProp(layout, @"isShifted")) return YES;
+    state = MM3Prop(layout, @"shiftState");
+    return [state isKindOfClass:[NSNumber class]] && [state integerValue] != 0;
+}
+
+static BOOL MM3SwipeBlocked(id keyboard) {
+    if (MM3BoolProp(keyboard, @"isLongPress") ||
+        MM3BoolProp(keyboard, @"_isLongPress"))
+        return YES;
+    id layout = MM3Prop(keyboard, @"_layout") ?: MM3Prop(keyboard, @"layout");
+    if (MM3NameContains(layout, @"Handwriting") ||
+        MM3NameContains(layout, @"Scribble"))
+        return YES;
+    id inputMode = MM3Prop(keyboard, @"inputMode");
+    NSString *modeID = MM3StringProp(inputMode, @"identifier") ?:
+                       MM3StringProp(keyboard, @"inputModeIdentifier");
+    if (modeID && ([modeID containsString:@"Handwriting"] ||
+                   [modeID containsString:@"Scribble"]))
+        return YES;
+    // 起始键判定:more 键 / 假名起始键不移光标。
+    // 起始键取不到时跳过该判定(见 touches 记录处注释),fail-closed
+    // 只针对私有 API 调用本身,不因取不到键而整项失效。
+    NSString *startKey = mm3SwipeStartKey;
+    if (startKey.length) {
+        if ([startKey isEqualToString:@"more"] ||
+            [startKey containsString:@"MoreKey"])
+            return YES;
+        for (NSUInteger i = 0; i < startKey.length; i++) {
+            unichar c = [startKey characterAtIndex:i];
+            if (c >= 0x3040 && c <= 0x30FF) return YES; // 平/片假名
+        }
+    }
+    return NO;
+}
+
+// 新增到 UIKeyboardImpl 的方法(SS_KeyboardGestureDidPan:)。
+static void MM3KeyboardGestureDidPan(id self, SEL _cmd,
+                                     UIPanGestureRecognizer *pan) {
+    if (!MMOn(@"swipeSelectionEnabled")) return; // 开关关入口早退
+    UIGestureRecognizerState state = pan.state;
+    if (state == UIGestureRecognizerStateEnded ||
+        state == UIGestureRecognizerStateCancelled ||
+        state == UIGestureRecognizerStateFailed) {
+        mm3SwipePanActive = NO;
+        mm3SwipeDeleteSelecting = NO;
+        objc_setAssociatedObject(self, &mm3KeySwipeLastX, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(self, &mm3KeySwipeAnchorStart, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(self, &mm3KeySwipeAnchorEnd, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (MM3SwipeBlocked(self)) return;
+    id delegate = MM3SwipeDelegate(self);
+    if (!delegate) return;
+    CGPoint translation = [pan translationInView:(UIView *)self];
+    if (state == UIGestureRecognizerStateBegan) {
+        mm3SwipePanActive = YES;
+        objc_setAssociatedObject(self, &mm3KeySwipeLastX, @(translation.x),
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        @try {
+            if ([delegate respondsToSelector:@selector(selectedTextRange)]) {
+                UITextRange *range =
+                    ((id<UITextInput>)delegate).selectedTextRange;
+                objc_setAssociatedObject(self, &mm3KeySwipeAnchorStart,
+                                         range.start,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(self, &mm3KeySwipeAnchorEnd,
+                                         range.end,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        } @catch (__unused NSException *e) {}
+        return;
+    }
+    if (state != UIGestureRecognizerStateChanged) return;
+    mm3SwipePanActive = YES;
+    if ([mm3SwipeStartKey isEqualToString:@"delete"] && translation.x < 0)
+        mm3SwipeDeleteSelecting = YES;
+    NSNumber *lastNum = objc_getAssociatedObject(self, &mm3KeySwipeLastX);
+    double lastX = lastNum ? lastNum.doubleValue : 0.0;
+    double threshold =
+        UI_USER_INTERFACE_IDIOM() == UIUserInterfaceIdiomPad ? 18.0 : 30.0;
+    NSInteger steps = (NSInteger)((translation.x - lastX) / threshold);
+    if (steps == 0) return;
+    if (steps > 20) steps = 20;
+    if (steps < -20) steps = -20;
+    objc_setAssociatedObject(self, &mm3KeySwipeLastX,
+                             @(lastX + steps * threshold),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSInteger direction = steps > 0 ? 1 : -1;
+    BOOL word = pan.numberOfTouches >= 2; // 1 指按字符,2 指按词
+    BOOL selecting = MM3SwipeShiftActive(self) || mm3SwipeDeleteSelecting;
+    id anchorStart = objc_getAssociatedObject(self, &mm3KeySwipeAnchorStart);
+    id anchorEnd = objc_getAssociatedObject(self, &mm3KeySwipeAnchorEnd);
+    for (NSInteger i = 0; i < labs(steps); i++) {
+        if (!MM3SwipeMoveOnce(delegate, direction, word, selecting,
+                              anchorStart, anchorEnd))
+            break;
+    }
+}
+
+static void MM3SwipeAddPan(id keyboard) {
+    if (![keyboard isKindOfClass:[UIView class]]) return;
+    if (objc_getAssociatedObject(keyboard, &mm3KeySwipePan)) return;
+    for (UIGestureRecognizer *g in ((UIView *)keyboard).gestureRecognizers)
+        if ([g isKindOfClass:[SSPanGestureRecognizer class]]) {
+            objc_setAssociatedObject(keyboard, &mm3KeySwipePan, g,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
+    SEL action = NSSelectorFromString(@"SS_KeyboardGestureDidPan:");
+    if (![keyboard respondsToSelector:action]) return;
+    SSPanGestureRecognizer *pan =
+        [[SSPanGestureRecognizer alloc] initWithTarget:keyboard action:action];
+    pan.maximumNumberOfTouches = 2;
+    pan.minimumNumberOfTouches = 1;
+    pan.cancelsTouchesInView = NO;
+    pan.delaysTouchesBegan = NO;
+    pan.delaysTouchesEnded = NO;
+    [(UIView *)keyboard addGestureRecognizer:pan];
+    objc_setAssociatedObject(keyboard, &mm3KeySwipePan, pan,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static id MM3KeyboardInitFrame(id self, SEL _cmd, CGRect frame) {
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3KeyboardInitFrame);
+    id result = orig ? ((id (*)(id, SEL, CGRect))orig)(self, _cmd, frame) : self;
+    if (result) MM3SwipeAddPan(result);
+    return result;
+}
+
+static id MM3KeyboardInitFrameCustom(id self, SEL _cmd, CGRect frame,
+                                     BOOL custom) {
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3KeyboardInitFrameCustom);
+    id result = orig
+        ? ((id (*)(id, SEL, CGRect, BOOL))orig)(self, _cmd, frame, custom)
+        : self;
+    if (result) MM3SwipeAddPan(result);
+    return result;
+}
+
+static NSString *MM3SwipeKeyString(id layout, NSSet *touches) {
+    @try {
+        UITouch *touch = [touches anyObject];
+        if (!touch || ![layout isKindOfClass:[UIView class]]) return nil;
+        CGPoint point = [touch locationInView:(UIView *)layout];
+        id key = nil;
+        for (NSString *name in @[@"keyHitTest:", @"_keyHitTest:"]) {
+            SEL sel = NSSelectorFromString(name);
+            if ([layout respondsToSelector:sel]) {
+                key = ((id (*)(id, SEL, CGPoint))objc_msgSend)(layout, sel, point);
+                if (key) break;
+            }
+        }
+        if ([key isKindOfClass:[NSString class]]) return key;
+        for (NSString *prop in @[@"representedString", @"name",
+                                 @"displayString", @"keyName"]) {
+            NSString *v = MM3StringProp(key, prop);
+            if (v.length) return v;
+        }
+    } @catch (__unused NSException *e) {}
+    return nil; // 取不到起始键:more/假名/delete 判定跳过,注释见 MM3SwipeBlocked
+}
+
+static void MM3LayoutTouchesBegan(id self, SEL _cmd, NSSet *touches,
+                                  UIEvent *event) {
+    if (MMOn(@"swipeSelectionEnabled")) {
+        mm3SwipeStartKey = MM3SwipeKeyString(self, touches);
+        mm3SwipeDeleteSelecting = NO;
+    }
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3LayoutTouchesBegan);
+    if (orig) ((void (*)(id, SEL, NSSet *, UIEvent *))orig)(self, _cmd, touches, event);
+}
+
+static void MM3LayoutTouchesMoved(id self, SEL _cmd, NSSet *touches,
+                                  UIEvent *event) {
+    if (MMOn(@"swipeSelectionEnabled") &&
+        [mm3SwipeStartKey isEqualToString:@"delete"])
+        mm3SwipeDeleteSelecting = mm3SwipePanActive;
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3LayoutTouchesMoved);
+    if (orig) ((void (*)(id, SEL, NSSet *, UIEvent *))orig)(self, _cmd, touches, event);
+}
+
+static void MM3LayoutTouchesEnded(id self, SEL _cmd, NSSet *touches,
+                                  UIEvent *event) {
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3LayoutTouchesEnded);
+    if (orig) ((void (*)(id, SEL, NSSet *, UIEvent *))orig)(self, _cmd, touches, event);
+    // 起始键清掉;deleteSwipeSelecting 等 pan 结束再清,
+    // 免得 touches 先结束、删除重复又恢复。
+    mm3SwipeStartKey = nil;
+    if (!mm3SwipePanActive) mm3SwipeDeleteSelecting = NO;
+}
+
+static void MM3KeyboardHandleDelete(id self, SEL _cmd) {
+    if (MMOn(@"swipeSelectionEnabled") && mm3SwipeDeleteSelecting &&
+        mm3SwipePanActive)
+        return; // 删除滑动选字期间抑制删除
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3KeyboardHandleDelete);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+}
+
+static void MM3KeyboardHandleDeleteRepeat(id self, SEL _cmd, BOOL repeat,
+                                          id context) {
+    if (MMOn(@"swipeSelectionEnabled") && mm3SwipeDeleteSelecting &&
+        mm3SwipePanActive)
+        return;
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3KeyboardHandleDeleteRepeat);
+    if (orig) ((void (*)(id, SEL, BOOL, id))orig)(self, _cmd, repeat, context);
+}
+
+static BOOL MM3SelectionShouldBegin(id self, SEL _cmd,
+                                    UIGestureRecognizer *gesture) {
+    if (MMOn(@"swipeSelectionEnabled") &&
+        [gesture isKindOfClass:[SSPanGestureRecognizer class]] &&
+        gesture.state == UIGestureRecognizerStateChanged)
+        return NO;
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3SelectionShouldBegin);
+    return orig ? ((BOOL (*)(id, SEL, UIGestureRecognizer *))orig)(
+                      self, _cmd, gesture)
+                : YES;
+}
+
+static void MM3InstallSwipe(void) {
+    Class keyboard = MM3Cls("UIKeyboardImpl");
+    if (keyboard) {
+        SEL panSel = NSSelectorFromString(@"SS_KeyboardGestureDidPan:");
+        NSString *addKey = MM3Key(keyboard, panSel);
+        if (![mm3Installed containsObject:addKey]) {
+            if (!mm3Installed) mm3Installed = [NSMutableSet set];
+            if ([keyboard instancesRespondToSelector:panSel] ||
+                MMAddMethod(keyboard, panSel, (IMP)MM3KeyboardGestureDidPan,
+                            "v@:@"))
+                [mm3Installed addObject:addKey];
+        }
+        MM3Swizzle(keyboard, @selector(initWithFrame:),
+                   (IMP)MM3KeyboardInitFrame);
+        MM3Swizzle(keyboard,
+                   NSSelectorFromString(@"initWithFrame:forCustomInputView:"),
+                   (IMP)MM3KeyboardInitFrameCustom);
+        MM3Swizzle(keyboard, NSSelectorFromString(@"handleDelete"),
+                   (IMP)MM3KeyboardHandleDelete);
+        MM3Swizzle(keyboard,
+                   NSSelectorFromString(@"handleDeleteAsRepeat:executionContext:"),
+                   (IMP)MM3KeyboardHandleDeleteRepeat);
+    }
+    Class layout = MM3Cls("UIKeyboardLayoutStar");
+    if (layout) {
+        MM3Swizzle(layout, @selector(touchesBegan:withEvent:),
+                   (IMP)MM3LayoutTouchesBegan);
+        MM3Swizzle(layout, @selector(touchesMoved:withEvent:),
+                   (IMP)MM3LayoutTouchesMoved);
+        MM3Swizzle(layout, @selector(touchesCancelled:withEvent:),
+                   (IMP)MM3LayoutTouchesEnded);
+        MM3Swizzle(layout, @selector(touchesEnded:withEvent:),
+                   (IMP)MM3LayoutTouchesEnded);
+    }
+    Class selection = MM3Cls("_UIKeyboardTextSelectionInteraction");
+    if (selection)
+        MM3Swizzle(selection,
+                   NSSelectorFromString(@"gestureRecognizerShouldBegin:"),
+                   (IMP)MM3SelectionShouldBegin);
+}
+
+#pragma mark - 总安装 / ctor 分流
+
+void MMInstallMore3(void) {
+    @autoreleasepool {
+        MM3RefreshCaches();
+        NSString *bundleID = MMBundleID() ?:
+            [NSBundle mainBundle].bundleIdentifier ?: @"";
+        NSString *processName = [NSProcessInfo processInfo].processName ?: @"";
+        mm3IsSpringBoard = [bundleID isEqualToString:@"com.apple.springboard"];
+        mm3IsRenderer =
+            [bundleID isEqualToString:@"com.apple.chronod"] ||
+            [bundleID hasPrefix:@"com.apple.chrono.WidgetRenderer-"] ||
+            [bundleID hasPrefix:@"com.apple.chronod.WidgetRenderer-"] ||
+            [processName hasPrefix:@"WidgetRenderer-"];
+        BOOL isApp = [[NSBundle mainBundle].bundlePath hasSuffix:@".app"];
+
+        if ([bundleID isEqualToString:@"com.apple.mobileslideshow"])
+            MM3InstallSlideshow();
+        if ([bundleID isEqualToString:@"com.apple.mobilenotes"])
+            MM3InstallNotes();
+        if (mm3IsSpringBoard) MM3InstallWidgetSpringBoard();
+        if (mm3IsRenderer) MM3InstallWidgetRenderer();
+        if (mm3IsSpringBoard || isApp) MM3InstallSwipe();
+    }
+}
+
+static void MM3PrefsChanged(CFNotificationCenterRef center, void *observer,
+                            CFStringRef name, const void *object,
+                            CFDictionaryRef userInfo) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        MM3RefreshCaches();
+        MMInstallMore3();
+        NSString *bundleID = MMBundleID() ?:
+            [NSBundle mainBundle].bundleIdentifier ?: @"";
+        if ([bundleID isEqualToString:@"com.apple.mobileslideshow"]) {
+            if (MMOn(@"slideshowProgressEnabled"))
+                [[MM3SlideshowManager shared] requestRefresh];
+            else
+                [[MM3SlideshowManager shared] hideAndStop];
+        }
+        if ([bundleID isEqualToString:@"com.apple.mobilenotes"])
+            [[MM3NotesManager shared] refreshAll];
+    });
+}
+
+__attribute__((constructor)) static void MM3Init(void) {
+    @autoreleasepool {
+        MMGateInit();
+        MMInstallMore3();
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+            MM3PrefsChanged, CFSTR("com.wkk.systembox.prefschanged"), NULL,
+            CFNotificationSuspensionBehaviorDeliverImmediately);
+        // 私有类可能晚加载(AVFoundation/Notes/键盘/RBLayer):
+        // 延迟重试安装,MMInstallMore3 幂等。
+        NSString *bundleID = MMBundleID() ?:
+            [NSBundle mainBundle].bundleIdentifier ?: @"";
+        BOOL relevant = mm3IsSpringBoard || mm3IsRenderer ||
+            [bundleID isEqualToString:@"com.apple.mobileslideshow"] ||
+            [bundleID isEqualToString:@"com.apple.mobilenotes"] ||
+            [[NSBundle mainBundle].bundlePath hasSuffix:@".app"];
+        if (relevant) {
+            for (NSNumber *delay in @[@0.5, @2.0, @5.0, @10.0]) {
+                dispatch_after(
+                    dispatch_time(DISPATCH_TIME_NOW,
+                                  (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                    dispatch_get_main_queue(), ^{ MMInstallMore3(); });
+            }
+        }
+    }
+}

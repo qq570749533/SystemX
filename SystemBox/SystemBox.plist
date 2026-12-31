@@ -13,7 +13,12 @@
 			"com.apple.AppStore.SubscribePageExtension",
 			"com.apple.DocumentsApp",
 			"com.apple.camera",
-			"com.apple.mobiletimer"
+			"com.apple.mobiletimer",
+			"com.apple.calculator",
+			"com.apple.mobilenotes",
+			"com.apple.chronod",
+			"com.apple.chrono.WidgetRenderer-Default",
+			"com.apple.chrono.WidgetRenderer-CarPlay"
 		);
 	};
 }

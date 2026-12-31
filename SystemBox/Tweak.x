@@ -378,7 +378,8 @@ static NSArray<NSString *> *SBXGateKeys(void) {
             @"disableAppLibrary", @"folderExpandedTitleEnabled",
             @"folderMultiItemDrag", @"widgetMultiItemDrag",
             @"hideFolderTitleBackground",
-            @"appStoreAdEnabled", @"noCShareEnabled", @"batmanEnabled", @"filesBrowsingOnlyEnabled", @"rippleEnabled", @"silkCursorEnabled", @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled", @"recordAnywhereEnabled"];
+            @"appStoreAdEnabled", @"noCShareEnabled", @"batmanEnabled", @"filesBrowsingOnlyEnabled", @"rippleEnabled", @"silkCursorEnabled", @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled", @"recordAnywhereEnabled",
+            @"calcLogEnabled", @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"quickAppsKillButtonEnabled", @"quickAppsKillGestureEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"psCameraTapConfigEnabled", @"autoScrollEnabled", @"recorderBubbleEnabled"];
     });
     return keys;
 }
@@ -400,7 +401,9 @@ static void SBXPublishGateMask(NSDictionary *d) {
         notify_post("com.wkk.systembox.gates");
     }
     // 单键状态供独立 .m 模块(OLED/Safari)直读
-    static int gateTokens[14] = {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
+    static int gateTokens[64];
+    static BOOL gateTokensInit = NO;
+    if (!gateTokensInit) { for (int i = 0; i < 64; i++) gateTokens[i] = -1; gateTokensInit = YES; }
     NSArray<NSString *> *gateKeys = @[@"kbDefaultEnabled", @"oledKeyboardEnabled",
                                       @"safariDownloadClearEnabled",
                                       @"internalStorageEnabled",
@@ -409,14 +412,16 @@ static void SBXPublishGateMask(NSDictionary *d) {
                                       @"rippleEnabled", @"silkCursorEnabled",
                                       @"lensLockEnabled", @"alarmSearchEnabled",
                                       @"hideUpdateEraseEnabled",
-                                      @"recordAnywhereEnabled"];
+                                      @"recordAnywhereEnabled",
+                                      @"calcLogEnabled", @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"quickAppsKillButtonEnabled", @"quickAppsKillGestureEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"psCameraTapConfigEnabled", @"autoScrollEnabled", @"recorderBubbleEnabled"];
     for (NSUInteger i = 0; i < gateKeys.count; i++) {
         NSString *name = [@"com.wkk.systembox.gate." stringByAppendingString:gateKeys[i]];
         if (gateTokens[i] == -1 &&
             notify_register_check(name.UTF8String, &gateTokens[i]) != NOTIFY_STATUS_OK)
             gateTokens[i] = -1;
         if (gateTokens[i] != -1) {
-            notify_set_state(gateTokens[i], (i == 3 ? SBBool(d, gateKeys[i]) : (d[gateKeys[i]] ? SBBool(d, gateKeys[i]) : YES)) ? 2 : 1); // kb/oled 缺键默认开防误发显式关;internal 缺键按 UI 默认关发 1,true 发 2
+            BOOL mmDefaultOff = (i == 3) || [@[@"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"quickAppsKillButtonEnabled", @"quickAppsKillGestureEnabled", @"psCameraTapConfigEnabled"] containsObject:gateKeys[i]];
+            notify_set_state(gateTokens[i], (d[gateKeys[i]] ? SBBool(d, gateKeys[i]) : !mmDefaultOff) ? 2 : 1); // 缺键默认开防误发显式关;默认关子项缺键发 1
             notify_post(name.UTF8String);
         }
     }
