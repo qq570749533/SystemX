@@ -367,28 +367,38 @@ static void SBXPublishGateMask(NSDictionary *d) {
     NSArray<NSString *> *keys = SBXGateKeys();
     for (NSUInteger i = 0; i < keys.count && i < 63; i++)
         if (SBBool(d, keys[i])) mask |= (uint64_t)1 << i;
-    int token;
-    if (notify_register_check("com.wkk.systembox.gates", &token) == NOTIFY_STATUS_OK) {
-        notify_set_state(token, mask);
+    // notify state 只在存在注册时存活:发布后立即 cancel 会让状态当场
+    // 销毁,晚启动的沙盒进程读到 0,门控恒关(相册/输入法/OLED/Safari
+    // 全失效根因)。token 必须进程级静态持有永不 cancel,SpringBoard
+    // 常驻天然做持有者。
+    static int maskToken = -1;
+    if (maskToken == -1 &&
+        notify_register_check("com.wkk.systembox.gates", &maskToken) != NOTIFY_STATUS_OK)
+        maskToken = -1;
+    if (maskToken != -1) {
+        notify_set_state(maskToken, mask);
         notify_post("com.wkk.systembox.gates");
-        notify_cancel(token);
     }
     // 单键状态供独立 .m 模块(OLED/Safari)直读
-    for (NSString *key in @[@"kbDefaultEnabled", @"oledKeyboardEnabled",
-                            @"safariDownloadClearEnabled"]) {
-        NSString *name = [@"com.wkk.systembox.gate." stringByAppendingString:key];
-        int t2;
-        if (notify_register_check(name.UTF8String, &t2) == NOTIFY_STATUS_OK) {
-            notify_set_state(t2, SBBool(d, key) ? 2 : 1);
+    static int gateTokens[3] = {-1, -1, -1};
+    NSArray<NSString *> *gateKeys = @[@"kbDefaultEnabled", @"oledKeyboardEnabled",
+                                      @"safariDownloadClearEnabled"];
+    for (NSUInteger i = 0; i < gateKeys.count; i++) {
+        NSString *name = [@"com.wkk.systembox.gate." stringByAppendingString:gateKeys[i]];
+        if (gateTokens[i] == -1 &&
+            notify_register_check(name.UTF8String, &gateTokens[i]) != NOTIFY_STATUS_OK)
+            gateTokens[i] = -1;
+        if (gateTokens[i] != -1) {
+            notify_set_state(gateTokens[i], SBBool(d, gateKeys[i]) ? 2 : 1);
             notify_post(name.UTF8String);
-            notify_cancel(t2);
         }
     }
 }
 static BOOL SBXReadGateMask(uint64_t *outMask) {
     static int token = -1;
-    if (token == -1)
-        notify_register_check("com.wkk.systembox.gates", &token);
+    if (token == -1 &&
+        notify_register_check("com.wkk.systembox.gates", &token) != NOTIFY_STATUS_OK)
+        token = -1;
     uint64_t state = 0;
     if (token != -1 &&
         notify_get_state(token, &state) == NOTIFY_STATUS_OK &&
@@ -528,7 +538,6 @@ static void SBLoadPrefs(void) {
                 {@"hidePeopleAndPlaces", &sb_hidePeopleAndPlaces},
                 {@"hideSearchTab", &sb_hideSearchTab},
                 {@"hideZoomLevelControl", &sb_hideZoomLevelControl},
-                {@"internalStorageEnabled", &sb_internalStorageEnabled},
                 {@"kbDefaultEnabled", &sb_kbDefaultEnabled},
                 {@"markAlbumsAsNotUserCreated", &sb_markAlbumsAsNotUserCreated},
                 {@"photoHideEnabled", &sb_photoHideEnabled},
@@ -3015,6 +3024,32 @@ static UIView *SBXFindNativeBrightnessSlider(UIView *view) {
     }
     return best;
 }
+// 原生亮度滑条不在展开页 VC 子树里(在模块容器层),只搜 root 永远
+// 找不到、三滑条永不出现。改从 window 全树找与展开页相交的最大滑条。
+static UIView *SBXFindNativeBrightnessSliderInWindow(UIView *root) {
+    UIView *found = SBXFindNativeBrightnessSlider(root);
+    if (found) return found;
+    UIWindow *window = root.window;
+    if (!window) return nil;
+    CGRect rootInWindow = [root convertRect:root.bounds toView:window];
+    UIView *best = nil;
+    CGFloat bestArea = 0;
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:window];
+    Class sliderCls = NSClassFromString(@"CCUIContinuousSliderView");
+    if (!sliderCls) return nil;
+    while (stack.count) {
+        UIView *v = stack.lastObject;
+        [stack removeLastObject];
+        for (UIView *sub in v.subviews) [stack addObject:sub];
+        if (objc_getAssociatedObject(v, kSBXOurSliderTag)) continue;
+        if (![v isKindOfClass:sliderCls] || v.hidden || v.alpha < 0.01) continue;
+        CGRect inWindow = [v convertRect:v.bounds toView:window];
+        if (!CGRectIntersectsRect(inWindow, rootInWindow)) continue;
+        CGFloat area = inWindow.size.width * inWindow.size.height;
+        if (area > bestArea) { bestArea = area; best = v; }
+    }
+    return best;
+}
 static id SBXMakeSideSlider(id vc, NSString *symbol, SEL changeSel) {
     Class cls = NSClassFromString(@"CCUIContinuousSliderView");
     if (!cls) return nil;
@@ -3107,7 +3142,7 @@ static void SBXLayoutBrightnessSliders(id vc) {
     if (![root isKindOfClass:[UIView class]]) return;
     sbx_brightnessLayoutBusy = YES;
     @try {
-        UIView *native = SBXFindNativeBrightnessSlider(root);
+        UIView *native = SBXFindNativeBrightnessSliderInWindow(root);
         id white = objc_getAssociatedObject(vc, kSBXWhiteSlider);
         id night = objc_getAssociatedObject(vc, kSBXNightSlider);
         UIView *whiteBox = objc_getAssociatedObject(vc, kSBXWhiteButtonBox);
@@ -3145,17 +3180,19 @@ static void SBXLayoutBrightnessSliders(id vc) {
                                             @selector(sbx_nightShiftButtonPressed:));
             objc_setAssociatedObject(vc, kSBXNightButtonBox, nightBox, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        UIView *host = native.superview ?: root;
         for (UIView *v in @[white ?: [NSNull null], night ?: [NSNull null],
                             whiteBox ?: [NSNull null], nightBox ?: [NSNull null]]) {
             if (![v isKindOfClass:[UIView class]]) continue;
-            if (v.superview != root) [root addSubview:v];
-            [root bringSubviewToFront:v];
+            if (v.superview != host) [host addSubview:v];
+            [host bringSubviewToFront:v];
         }
         // 原生滑条帧(转到展开页根视图坐标)决定三滑条的纵向范围;
         // 首次见到时存原帧,关开关时还原。原生 layout 每轮会重置帧,
         // 宽度明显大于三等分时刷新存档,避免把我们缩过的帧当原帧。
-        CGRect nativeInRoot = [native.superview convertRect:native.frame toView:root];
-        CGFloat rootW = root.bounds.size.width;
+        CGRect nativeInRoot = native.frame; // host 坐标
+        CGRect rootInHost = [root convertRect:root.bounds toView:host];
+        CGFloat rootW = rootInHost.size.width;
         if (rootW < 120 || nativeInRoot.size.height < 80) return;
         CGFloat gap = rootW >= 280 ? 16 : 8;
         CGFloat sliderW = floor((rootW - gap * 4) / 3.0);
@@ -3168,15 +3205,14 @@ static void SBXLayoutBrightnessSliders(id vc) {
         CGFloat totalH = nativeInRoot.size.height;
         BOOL showButtons = totalH > 200;
         CGFloat sliderH = showButtons ? totalH - 68 : totalH;
-        CGFloat x0 = gap;
+        CGFloat x0 = rootInHost.origin.x + gap;
         CGRect whiteFrame = CGRectMake(x0, y, sliderW, sliderH);
         CGRect nativeFrame = CGRectMake(x0 + (sliderW + gap), y, sliderW, sliderH);
         CGRect nightFrame = CGRectMake(x0 + (sliderW + gap) * 2, y, sliderW, sliderH);
         [white setHidden:!white]; [night setHidden:!night];
         SBXSetFrameIfNeeded(white, whiteFrame);
         SBXSetFrameIfNeeded(night, nightFrame);
-        CGRect nativeTarget = [root convertRect:nativeFrame toView:native.superview];
-        SBXSetFrameIfNeeded(native, nativeTarget);
+        SBXSetFrameIfNeeded(native, nativeFrame); // 已是 host 坐标
         // 圆角与原生一致
         @try {
             id r = [native valueForKey:@"continuousSliderCornerRadius"];
@@ -3440,8 +3476,10 @@ static void SBXReloadInternalStoragePrefIfStale(void) {
     // 文件优先:只读 CF 域会把文件 true 覆盖成域旧值 false(设置页沙盒
     // 写域可能被拒),是内部详情不显示主因。notify 掩码再覆盖兜底。
     NSDictionary *d = SBLoadPrefsDict();
-    if ([d isKindOfClass:[NSDictionary class]])
+    if ([d isKindOfClass:[NSDictionary class]] && d[@"internalStorageEnabled"]) {
         sb_internalStorageEnabled = SBBool(d, @"internalStorageEnabled");
+        return; // Preferences 内文件可读且权威,掩码旧值不得覆盖
+    }
     uint64_t mask = 0;
     if (SBXReadGateMask(&mask)) {
         NSUInteger idx = [SBXGateKeys() indexOfObject:@"internalStorageEnabled"];
@@ -3751,8 +3789,9 @@ static BOOL SBXKBEnabled(void) {
         last = now;
         // 沙盒 App 域读被拒,notify 状态优先
         static int gateToken = -1;
-        if (gateToken == -1)
-            notify_register_check("com.wkk.systembox.gate.kbDefaultEnabled", &gateToken);
+        if (gateToken == -1 &&
+                notify_register_check("com.wkk.systembox.gate.kbDefaultEnabled", &gateToken) != NOTIFY_STATUS_OK)
+                gateToken = -1;
         uint64_t gateState = 0;
         if (gateToken != -1 &&
             notify_get_state(gateToken, &gateState) == NOTIFY_STATUS_OK && gateState) {

@@ -25,8 +25,9 @@ static void SBXFeatureReload(void) {
     // 沙盒进程域读被拒,notify 状态优先(设置页/SpringBoard 发布)
     {
         static int gateToken = -1;
-        if (gateToken == -1)
-            notify_register_check("com.wkk.systembox.gate.oledKeyboardEnabled", &gateToken);
+        if (gateToken == -1 &&
+                notify_register_check("com.wkk.systembox.gate.oledKeyboardEnabled", &gateToken) != NOTIFY_STATUS_OK)
+                gateToken = -1;
         uint64_t gateState = 0;
         if (gateToken != -1 &&
             notify_get_state(gateToken, &gateState) == NOTIFY_STATUS_OK && gateState) {

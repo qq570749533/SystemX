@@ -207,23 +207,30 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
                  [v isKindOfClass:[NSString class]]) && [v boolValue])
                 mask |= (uint64_t)1 << i;
         }
-        int token;
-        if (notify_register_check("com.wkk.systembox.gates", &token) == NOTIFY_STATUS_OK) {
-            notify_set_state(token, mask);
+        // notify state 只在存在注册时存活,发布后 cancel 状态即销毁;
+        // token 静态持有不 cancel(设置进程退出后由 SpringBoard 持有重发)
+        static int maskToken = -1;
+        if (maskToken == -1 &&
+            notify_register_check("com.wkk.systembox.gates", &maskToken) != NOTIFY_STATUS_OK)
+            maskToken = -1;
+        if (maskToken != -1) {
+            notify_set_state(maskToken, mask);
             notify_post("com.wkk.systembox.gates");
-            notify_cancel(token);
         }
-        for (NSString *key in @[@"kbDefaultEnabled", @"oledKeyboardEnabled",
-                                @"safariDownloadClearEnabled"]) {
-            NSString *name = [@"com.wkk.systembox.gate." stringByAppendingString:key];
-            id v = prefs[key];
+        static int gateTokens[3] = {-1, -1, -1};
+        NSArray<NSString *> *singleKeys = @[@"kbDefaultEnabled", @"oledKeyboardEnabled",
+                                            @"safariDownloadClearEnabled"];
+        for (NSUInteger i = 0; i < singleKeys.count; i++) {
+            NSString *name = [@"com.wkk.systembox.gate." stringByAppendingString:singleKeys[i]];
+            id v = prefs[singleKeys[i]];
             BOOL on = ([v isKindOfClass:[NSNumber class]] ||
                        [v isKindOfClass:[NSString class]]) && [v boolValue];
-            int t2;
-            if (notify_register_check(name.UTF8String, &t2) == NOTIFY_STATUS_OK) {
-                notify_set_state(t2, on ? 2 : 1);
+            if (gateTokens[i] == -1 &&
+                notify_register_check(name.UTF8String, &gateTokens[i]) != NOTIFY_STATUS_OK)
+                gateTokens[i] = -1;
+            if (gateTokens[i] != -1) {
+                notify_set_state(gateTokens[i], on ? 2 : 1);
                 notify_post(name.UTF8String);
-                notify_cancel(t2);
             }
         }
     }
