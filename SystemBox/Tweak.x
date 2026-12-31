@@ -3031,13 +3031,7 @@ static void SBXApplyLockScreenBottomCorners(UIViewController *vc) {
 %end
 %end
 
-// segment=SpringBoard gate=(常驻)
-%group G191_CCUIContinuousSliderView
-%hook CCUIContinuousSliderView
-// IMP 0x29f74 (reconstructed, see analysis/reconstruction/)
-- (void)layoutSubviews { %orig; SBHelper_0x390d8(self); }
-%end
-%end
+// G191 与 G190 同类同方法 layoutSubviews,重复 hook 会让百分比 helper 跑两遍,已删除
 
 // segment=SpringBoard gate=(常驻)
 %group G192_SBCoverSheetPrimarySlidingViewController
@@ -3696,7 +3690,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             if (sb_hideVPNFlyInAnimation) %init(G181_STUIStatusBarItem); // gate hideVPNFlyInAnimation
             if (sb_hideStatusBarBreadcrumb) %init(G188_SBDeviceApplicationSceneStatusBarBreadcrumbProvider); // gate hideStatusBarBreadcrumb
             if (sb_touch3DAcceleration) %init(G189_UIContextMenuInteraction); // gate touch3DAcceleration
-            %init(G190_CCUIContinuousSliderView); // G191 与 G190 同类同方法 layoutSubviews,重复装会让百分比 helper 跑两遍,不装
+            %init(G190_CCUIContinuousSliderView);
             %init(G192_SBCoverSheetPrimarySlidingViewController);
             %init(G207_SBIconLegibilityLabelView);
             %init(G208_SBIconSimpleLabelView);
