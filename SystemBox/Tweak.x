@@ -3092,7 +3092,7 @@ static void SBXSetAutoLockEnabled(BOOL enabled) {
     long long cur = SBXMaxInactivity();
     if (cur > 0 && cur < 2147483647LL) sbx_prevMaxInactivity = cur;
     NSNumber *val = enabled ? @(sbx_prevMaxInactivity > 0 ? sbx_prevMaxInactivity : 300)
-                            : @2147483647LL;
+                            : @(2147483647LL);
     @try {
         NSMethodSignature *sig = [conn methodSignatureForSelector:sel];
         NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
