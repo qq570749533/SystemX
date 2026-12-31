@@ -68,39 +68,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>给 Dock 图标下方添加倒影阴影，高斯与超清可同时开启；间距填 0 表示不偏移。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>dockReflectionGaussianEnabled</string>
-			<key>label</key>
-			<string>Dock 高斯阴影</string>
-			<key>systemImage</key>
-			<string>dock.rectangle</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSEditTextCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>dockReflectionGaussianSpacingOffset</string>
-			<key>keyboardType</key>
-			<integer>2</integer>
-			<key>label</key>
-			<string>高斯阴影间距</string>
-			<key>placeholder</key>
-			<string>0</string>
-			<key>systemImage</key>
-			<string>arrow.up.and.down</string>
+			<string>给 Dock 图标下方添加倒影阴影；间距填 0 为原版默认位置。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

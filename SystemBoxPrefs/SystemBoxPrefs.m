@@ -318,10 +318,13 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
     if (value && ![value isKindOfClass:[NSNumber class]] && ![value isKindOfClass:[NSString class]])
         value = nil; // 损坏偏好的数组/字典值会让开关 cell 崩
     value = value ?: [specifier propertyForKey:@"default"];
-    // Dock 双阴影开关统一回 NSNumber bool,字符串 "0"/"1" 混排会让开关 cell 状态错位
-    if ([key isEqualToString:@"dockReflectionGaussianEnabled"] ||
-        [key isEqualToString:@"dockReflectionUltraClearEnabled"])
+    // Dock 阴影开关统一回 NSNumber bool,字符串 "0"/"1" 混排会让开关 cell 状态错位
+    if ([key isEqualToString:@"dockReflectionUltraClearEnabled"])
         return @([value boolValue]);
+    // 旧版超清间距 -13 = 新版默认 0(基准已对齐原版),显示归一为 0.00
+    if ([key isEqualToString:@"dockReflectionUltraClearSpacingOffset"] &&
+        [value doubleValue] == -13)
+        return @"0.00";
     return value;
 }
 
@@ -336,7 +339,6 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
         newValue = @(MIN(MAX(v, 0), 100));
     } else if ([key isEqualToString:@"lockScreenBottomCornerRadius"] ||
                [key isEqualToString:@"folderPreviewIconScale"] ||
-               [key isEqualToString:@"dockReflectionGaussianSpacingOffset"] ||
                [key isEqualToString:@"dockReflectionUltraClearSpacingOffset"]) {
         double fallback = [key isEqualToString:@"lockScreenBottomCornerRadius"] ? 60
                         : [key isEqualToString:@"folderPreviewIconScale"] ? 0.85 : 0;
@@ -357,13 +359,8 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
     NSMutableDictionary *changed = [NSMutableDictionary dictionary]; // key -> value, for UI sync
     if (newValue) prefs[key] = newValue; else [prefs removeObjectForKey:key];
 
-    // Dock 高斯/超清阴影可同时开启,不互斥:写任一开关都保留另一个键原值,
-    // 写完按文件实际值同步两个开关 UI,不让界面显示与文件脱节
     if (!SBWritePrefsAndNotify(prefs)) { [self reloadSpecifiers]; return; } // 写失败回滚 UI,不假装已保存
-    if ([key isEqualToString:@"dockReflectionGaussianEnabled"] ||
-        [key isEqualToString:@"dockReflectionUltraClearEnabled"]) {
-        [self sb_updateVisibleSwitchForKey:@"dockReflectionGaussianEnabled"
-                                     value:[prefs[@"dockReflectionGaussianEnabled"] boolValue]];
+    if ([key isEqualToString:@"dockReflectionUltraClearEnabled"]) {
         [self sb_updateVisibleSwitchForKey:@"dockReflectionUltraClearEnabled"
                                      value:[prefs[@"dockReflectionUltraClearEnabled"] boolValue]];
     }

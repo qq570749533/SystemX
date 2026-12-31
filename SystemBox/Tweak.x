@@ -84,7 +84,6 @@ static const double SBConst_0x5b158 = 9999.0;  // unlockZoomScale 最大缩放
 static const double SBConst_0x5b1b8 = 450.0;   // folderSize 宽度
 
 // Dock 倒影关联对象 key(helper 0x3fa28/0x3fd04 与 %new 共用同一对 key)
-static const void *kSBDockReflectionGaussianKey = &kSBDockReflectionGaussianKey;
 static const void *kSBDockReflectionUltraClearKey = &kSBDockReflectionUltraClearKey;
 
 // 手势 recognizer 全局(0x743a8/0x743b0/0x743b8 实测,0x743c0/0x743c8 相邻槽推断);
@@ -187,8 +186,6 @@ static BOOL sb_disableLockScreenTodayView; // disableLockScreenTodayView default
 static BOOL sb_disableOpenProtection; // disableOpenProtection default=NO global=0x748c8
 static BOOL sb_disableSwipeUp; // disableSwipeUp default=NO global=0x7584a
 static BOOL sb_disableTodayViewEditButton; // disableTodayViewEditButton default=NO global=0x747c8
-static BOOL sb_dockReflectionGaussianEnabled; // dockReflectionGaussianEnabled default=NO global=0x746d5
-static double sb_dockReflectionGaussianSpacingOffset; // dockReflectionGaussianSpacingOffset default=0 global=0x75830
 static BOOL sb_dockReflectionUltraClearEnabled; // dockReflectionUltraClearEnabled default=NO global=0x746d6
 static double sb_dockReflectionUltraClearSpacingOffset; // dockReflectionUltraClearSpacingOffset default=0 global=0x75838
 static BOOL sb_enableFolder4x4; // enableFolder4x4 default=NO global=0x75580
@@ -300,8 +297,20 @@ static double SBDouble(NSDictionary *d, NSString *k, double def) { // 0x36870
     if (![v isKindOfClass:[NSNumber class]] && ![v isKindOfClass:[NSString class]]) return def;
     double r = [v doubleValue];
     return isfinite(r) ? r : def; }
+// SpringBoard 无沙盒:把偏好镜像进 CFPreferences 域,相册等沙盒进程经
+// cfprefsd 读域拿到新鲜值(设置页双写在 Preferences 沙盒里可能被 cfprefsd 拒)
+static void SBMirrorPrefsToDomain(NSDictionary *d) {
+    if (![d isKindOfClass:[NSDictionary class]] || !d.count) return;
+    NSString *bundleID = [NSBundle mainBundle].bundleIdentifier;
+    if (![bundleID isEqualToString:@"com.apple.springboard"]) return;
+    CFStringRef domain = CFSTR("com.wkk.systembox");
+    CFPreferencesSetMultiple((__bridge CFDictionaryRef)d, NULL, domain,
+                             kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    CFPreferencesAppSynchronize(domain);
+}
 static void SBLoadPrefs(void) {
     NSDictionary *d = SBLoadPrefsDict();
+    SBMirrorPrefsToDomain(d);
     sb_allowSelectAll = SBBool(d, @"allowSelectAll");
     sb_controlCenterPercentEnabled = SBBool(d, @"controlCenterPercentEnabled");
     sb_disableLockScreenChargingWake = SBBool(d, @"disableLockScreenChargingWake");
@@ -309,10 +318,12 @@ static void SBLoadPrefs(void) {
     sb_disableOpenProtection = SBBool(d, @"disableOpenProtection");
     sb_disableSwipeUp = SBBool(d, @"disableSwipeUp");
     sb_disableTodayViewEditButton = SBBool(d, @"disableTodayViewEditButton");
-    sb_dockReflectionGaussianEnabled = SBBool(d, @"dockReflectionGaussianEnabled");
-    sb_dockReflectionGaussianSpacingOffset = MAX(-100, MIN(100, SBDouble(d, @"dockReflectionGaussianSpacingOffset", 0)));
-    sb_dockReflectionUltraClearEnabled = SBBool(d, @"dockReflectionUltraClearEnabled"); // 高斯/超清可同时开启
-    sb_dockReflectionUltraClearSpacingOffset = MAX(-100, MIN(100, SBDouble(d, @"dockReflectionUltraClearSpacingOffset", 0)));
+    sb_dockReflectionUltraClearEnabled = SBBool(d, @"dockReflectionUltraClearEnabled");
+    // 间距基准对齐原版:原版填 0 的位置 = 旧版填 -13,故布局时减 13;
+    // 旧偏好里存的 -13 归一为 0,避免升级后叠加成 -26 的效果
+    double ultraSpacing = SBDouble(d, @"dockReflectionUltraClearSpacingOffset", 0);
+    if (ultraSpacing == -13) ultraSpacing = 0;
+    sb_dockReflectionUltraClearSpacingOffset = MAX(-100, MIN(100, ultraSpacing));
     sb_enableFolder4x4 = SBBool(d, @"enableFolder4x4");
     sb_fakeBatteryPercent = (int)SBInt(d, @"fakeBatteryPercent", 0, 0, 100);
     sb_folderPreviewIconScale = MAX(0.6, MIN(1.0, SBDouble(d, @"folderPreviewIconScale", 0.85)));
@@ -723,8 +734,7 @@ static void SBXBumpDockReflectionGeneration(id iconView) {
         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 static BOOL SBXDockReflectionEnabled(void) {
-    return sb_dockReflectionGaussianEnabled ||
-           sb_dockReflectionUltraClearEnabled;
+    return sb_dockReflectionUltraClearEnabled;
 }
 // Dock 图标弱注册表:偏好变更时立即刷新全部 Dock 图标的双层倒影,
 // 不等下一次 layoutSubviews——否则开第二个阴影要注销/重排才出现,
@@ -814,7 +824,7 @@ id SBEnsureDockReflectionView(id iconView, const void *key) {
 
 // SBLayoutDockReflection 0x3fd04(1400B)：按原版反汇编还原大倒影几何。
 // 尺寸=图标视图 frame 尺寸 x min(iconContentScale,2)(无效 scale 取 1);
-// 顶边=maxY(图标视图 frame)+2+间距(间距默认 0 即原版位置),水平居中于
+// 顶边=maxY(图标视图 frame)+2+间距-13(间距填 0 即原版位置,旧版需填 -13),水平居中于
 // 图标视图宽度;用 bounds+center 定位避开翻转 transform 的 frame 歧义。
 void SBLayoutDockReflection(id reflectionView, id iconView, id imageView,
                             UIImage *image, BOOL enabled, double spacingOffset,
@@ -844,7 +854,7 @@ void SBLayoutDockReflection(id reflectionView, id iconView, id imageView,
         [(UIImageView *)reflection setImage:image];
     [reflection setBounds:CGRectMake(0, 0, size.width, size.height)];
     [reflection setCenter:CGPointMake(CGRectGetWidth(iconFrame) / 2,
-        CGRectGetMaxY(iconFrame) + 2 + spacingOffset - expand + size.height / 2)];
+        CGRectGetMaxY(iconFrame) + 2 + spacingOffset - 13 - expand + size.height / 2)];
     // 圆角(原版):showsSquareCorners 时为 0;否则取图标图层 cornerRadius/
     // continuousCornerRadius/iconImageCornerRadius,按倒影与图标图尺寸比缩放,
     // 上限为倒影短边一半,无来源时用短边 x 0.2237
@@ -887,8 +897,8 @@ void SBLayoutDockReflection(id reflectionView, id iconView, id imageView,
 // SBRemoveDockReflection 0x3f958(208B)：近似。
 void SBRemoveDockReflection(id iconView) {
     if (!iconView || SBXObjectIsDeallocating(iconView)) return; // 析构中子视图随父视图一起释放,不必再动关联对象
-    const void *keys[3] = {kSBDockReflectionGaussianKey, kSBDockReflectionUltraClearKey, &sbxKeyDockReflection};
-    for (int i = 0; i < 3; i++) { const void *key = keys[i];
+    const void *keys[2] = {kSBDockReflectionUltraClearKey, &sbxKeyDockReflection};
+    for (int i = 0; i < 2; i++) { const void *key = keys[i];
         UIImageView *reflection = objc_getAssociatedObject(iconView, key);
         [reflection setHidden:YES];
         [reflection removeFromSuperview];
@@ -900,7 +910,6 @@ void SBRemoveDockReflection(id iconView) {
 void SBInvalidateDockReflection(id iconView) {
     if (!iconView || SBXObjectIsDeallocating(iconView)) return;
     SBXBumpDockReflectionGeneration(iconView);
-    [objc_getAssociatedObject(iconView, kSBDockReflectionGaussianKey) setHidden:YES];
     [objc_getAssociatedObject(iconView, kSBDockReflectionUltraClearKey) setHidden:YES];
     [SBXDockReflectionViewOf(iconView) setHidden:YES];
 }
@@ -909,8 +918,7 @@ void SBInvalidateDockReflection(id iconView) {
 void SBClearDockReflection(id iconView) {
     if (!iconView || SBXObjectIsDeallocating(iconView)) return;
     SBXBumpDockReflectionGeneration(iconView);
-    for (id reflection in @[objc_getAssociatedObject(iconView, kSBDockReflectionGaussianKey) ?: [NSNull null],
-                            objc_getAssociatedObject(iconView, kSBDockReflectionUltraClearKey) ?: [NSNull null],
+    for (id reflection in @[objc_getAssociatedObject(iconView, kSBDockReflectionUltraClearKey) ?: [NSNull null],
                             SBXDockReflectionViewOf(iconView) ?: [NSNull null]]) {
         if ([reflection isKindOfClass:[UIImageView class]]) {
             [reflection setImage:nil];
@@ -934,37 +942,17 @@ void SBScheduleDockReflectionUpdate(id iconView) {
         if (!strongIconView) return;
         if (SBXDockReflectionGeneration(strongIconView) != generation) return;
         if (!SBIconViewNeedsDockReflection(strongIconView)) {
-            [objc_getAssociatedObject(strongIconView, kSBDockReflectionGaussianKey) setHidden:YES];
             [objc_getAssociatedObject(strongIconView, kSBDockReflectionUltraClearKey) setHidden:YES];
             [SBXDockReflectionViewOf(strongIconView) setHidden:YES];
             return;
         }
-        // 高斯/超清各一层倒影,可同时开启:分别用各自图片与间距布局,互不覆盖
-        BOOL gaussian = sb_dockReflectionGaussianEnabled;
         BOOL ultraClear = sb_dockReflectionUltraClearEnabled;
-        id gaussianView = gaussian ? SBEnsureDockReflectionView(strongIconView, kSBDockReflectionGaussianKey)
-                                   : objc_getAssociatedObject(strongIconView, kSBDockReflectionGaussianKey);
         id ultraView = ultraClear ? SBEnsureDockReflectionView(strongIconView, kSBDockReflectionUltraClearKey)
                                   : objc_getAssociatedObject(strongIconView, kSBDockReflectionUltraClearKey);
         id imageView = SBXDockIconImageView(strongIconView);
         UIImage *image = SBXDockIconImage(imageView);
-        UIImage *blurred = nil;
-        if (gaussian && image &&
-            [image respondsToSelector:
-                NSSelectorFromString(@"systemBox_dockReflectionGaussianBlurImage")]) {
-            blurred = SBXMsg(image, NSSelectorFromString(
-                @"systemBox_dockReflectionGaussianBlurImage")) ?: image;
-        }
-        SBLayoutDockReflection(gaussianView, strongIconView, imageView, blurred,
-                               gaussian, sb_dockReflectionGaussianSpacingOffset,
-                               (gaussian && ultraClear) ? 6 : 0);
         SBLayoutDockReflection(ultraView, strongIconView, imageView, image,
                                ultraClear, sb_dockReflectionUltraClearSpacingOffset, 0);
-        // 确定性层级:高斯在下、超清在上,不随开启顺序翻转互相遮盖
-        if (gaussian && ultraClear &&
-            [gaussianView superview] == strongIconView &&
-            [ultraView superview] == strongIconView)
-            [strongIconView bringSubviewToFront:ultraView];
     });
 }
 // 偏好变更后立即刷新全部已注册 Dock 图标:开/关任一阴影都即时增删对应层
@@ -1167,9 +1155,6 @@ static NSInteger SBHelper_0x4d128(NSInteger percent) {
 @end
 @interface SBTwoFingerDoubleTapClearNotificationsTarget : NSObject <UIGestureRecognizerDelegate>
 @end
-@interface UIImage (SystemBoxDockReflectionBlur)
-- (UIImage *)systemBox_dockReflectionGaussianBlurImage; // IMP 0xdb50
-@end
 
 // ---- 手势 target 共用 helper(原内部函数,batch5 §5.1) ----
 // recognizer 全局为空时视为自家手势(已展开安装 helper 旧路径未写全局,见文件头注)
@@ -1335,32 +1320,6 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 }
 @end
 
-@implementation UIImage (SystemBoxDockReflectionBlur)
-// 0xdb50:CIGaussianBlur,半径 __objc_doubleobj 0x6cec8 值槽=3.0(原包读回);任一步失败返回 self
-- (UIImage *)systemBox_dockReflectionGaussianBlurImage {
-    CGImageRef cgImage = self.CGImage;
-    if (!cgImage) return self;
-    static CIContext *context; // 0x744a8,dispatch_once 0xdd78:contextWithOptions:nil
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        context = [CIContext contextWithOptions:nil];
-    });
-    CIImage *input = [CIImage imageWithCGImage:cgImage];
-    CIFilter *filter = [CIFilter filterWithName:@"CIGaussianBlur"];
-    [filter setValue:input forKey:kCIInputImageKey];
-    [filter setValue:@3.0 forKey:kCIInputRadiusKey]; // __objc_doubleobj 0x6cec8=3.0
-    CIImage *output = [filter outputImage];
-    if (output) output = [output imageByCroppingToRect:input.extent];
-    if (!output) return self;
-    CGImageRef blurred = [context createCGImage:output fromRect:input.extent];
-    if (!blurred) return self;
-    UIImage *result = [UIImage imageWithCGImage:blurred
-                                          scale:self.scale
-                                    orientation:self.imageOrientation];
-    CGImageRelease(blurred);
-    return result ?: self;
-}
-@end
 
 // ---------- Hooks(gate 见每组注释) ----------
 // segment=Photos gate=(常驻)
@@ -1637,10 +1596,8 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 %new - (void)_systemBoxUpdateDockReflection { // IMP 0x1ebb4 ctor 0x11a98
     if (SBXObjectIsDeallocating(self)) return;
     if (SBIsDockIconView(self)) SBXRegisterDockIconView(self);
-    BOOL gaussian = sb_dockReflectionGaussianEnabled;
     BOOL ultraClear = sb_dockReflectionUltraClearEnabled;
-    if ((!gaussian && !ultraClear) || !SBIsDockIconView(self)) { // helper 0x35d30
-        [objc_getAssociatedObject(self, kSBDockReflectionGaussianKey) setHidden:YES];
+    if (!ultraClear || !SBIsDockIconView(self)) { // helper 0x35d30
         [objc_getAssociatedObject(self, kSBDockReflectionUltraClearKey) setHidden:YES];
         SBRemoveDockReflection(self);                      // helper 0x3f958
         return;
@@ -1648,26 +1605,14 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     id imageView = SBXDockIconImageView(self);
     if (!imageView) { SBRemoveDockReflection(self); return; }
     [self setClipsToBounds:NO];
-    id gaussianView = gaussian ? SBEnsureDockReflectionView(self, kSBDockReflectionGaussianKey)
-                               : objc_getAssociatedObject(self, kSBDockReflectionGaussianKey);
-    id ultraView = ultraClear ? SBEnsureDockReflectionView(self, kSBDockReflectionUltraClearKey)
-                              : objc_getAssociatedObject(self, kSBDockReflectionUltraClearKey);
+    id ultraView = SBEnsureDockReflectionView(self, kSBDockReflectionUltraClearKey);
     UIImage *image = nil;
     if (![imageView isHidden] && [imageView alpha] >= SBConst_0x5b110 && // __const 0x5b110=0.01
         CGRectGetWidth([imageView bounds]) > 0 && CGRectGetHeight([imageView bounds]) > 0) {
         image = SBXDockIconImage(imageView);
     }
-    UIImage *blurred = (gaussian && image)
-        ? [image systemBox_dockReflectionGaussianBlurImage] : nil; // 0xdb50
-    SBLayoutDockReflection(gaussianView, self, imageView, blurred,
-                           gaussian, sb_dockReflectionGaussianSpacingOffset,
-                           (gaussian && ultraClear) ? 6 : 0);   // helper 0x3fd04
     SBLayoutDockReflection(ultraView, self, imageView, image,
                            ultraClear, sb_dockReflectionUltraClearSpacingOffset, 0);
-    if (gaussian && ultraClear &&
-        [gaussianView superview] == self && [ultraView superview] == self)
-        [self bringSubviewToFront:ultraView]; // 高斯在下、超清在上
-}
 %end
 %end
 
@@ -1745,9 +1690,8 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     %orig;
     if (SBXObjectIsDeallocating(self)) return;
     if (SBIsDockIconView(self)) SBXRegisterDockIconView(self); // 双关时也要注册,偏好变更开阴影才能即时刷新
-    if (!sb_dockReflectionGaussianEnabled && !sb_dockReflectionUltraClearEnabled) {
-        if (objc_getAssociatedObject(self, kSBDockReflectionGaussianKey) ||
-            objc_getAssociatedObject(self, kSBDockReflectionUltraClearKey))
+    if (!sb_dockReflectionUltraClearEnabled) {
+        if (objc_getAssociatedObject(self, kSBDockReflectionUltraClearKey))
             SBRemoveDockReflection(self); // 关开关后清掉已挂的倒影,不能一直残留
         return;
     }
@@ -1802,7 +1746,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     %orig;
     id iconView = SBOwningIconView(self);
     if (iconView && SBIsDockIconView(iconView)) SBXRegisterDockIconView(iconView);
-    if (!sb_dockReflectionGaussianEnabled && !sb_dockReflectionUltraClearEnabled) return;
+    if (!sb_dockReflectionUltraClearEnabled) return;
     if (iconView) {
         [iconView _systemBoxUpdateDockReflection];
         if (SBIconViewNeedsDockReflection(iconView)) {
@@ -2665,6 +2609,19 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             CFSTR("com.wkk.systembox.prefschanged"), NULL,
             (CFNotificationSuspensionBehavior)4);
         if (isPhotos) {
+            // 挂起期间错过 prefschanged 时,回前台重读偏好
+            [[NSNotificationCenter defaultCenter] addObserverForName:
+                UIApplicationDidBecomeActiveNotification object:nil
+                queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) { SBLoadPrefs(); }];
+        }
+        if (isPhotos) {
+            // 相册 hook 类在 Photos/PhotosUI/PhotosUICore 里,ctor 时可能尚未加载,
+            // 类不存在时 Logos 静默装不上、功能全失效;先 dlopen 再 %init
+            dlopen("/System/Library/Frameworks/Photos.framework/Photos", RTLD_LAZY);
+            dlopen("/System/Library/PrivateFrameworks/PhotosUI.framework/PhotosUI", RTLD_LAZY);
+            dlopen("/System/Library/PrivateFrameworks/PhotosUICore.framework/PhotosUICore", RTLD_LAZY);
+            dlopen("/System/Library/PrivateFrameworks/PhotoLibraryServices.framework/PhotoLibraryServices", RTLD_LAZY);
             %init(G1_PHAssetCollection);
             %init(G4_PUOneUpBarsController);
             %init(G5_PUTabbedLibrarySettings);
