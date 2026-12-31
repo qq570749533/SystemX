@@ -20,7 +20,7 @@
 #import <string.h>
 
 // 系统军刀开关门控:读 com.wkk.systembox 域 oledKeyboardEnabled,通知更新
-static BOOL SBXFeatureEnabled = NO;
+static BOOL SBXFeatureEnabled = YES; // 原 OledKeyboard 无开关常开;沙盒读不到门控时默认开,显式关才关
 static void SBXFeatureReload(void) {
     // 沙盒进程域读被拒,notify 状态优先(设置页/SpringBoard 发布)
     {
@@ -30,7 +30,8 @@ static void SBXFeatureReload(void) {
                 gateToken = -1;
         uint64_t gateState = 0;
         if (gateToken != -1 &&
-            notify_get_state(gateToken, &gateState) == NOTIFY_STATUS_OK && gateState) {
+            notify_get_state(gateToken, &gateState) == NOTIFY_STATUS_OK &&
+            (gateState == 1 || gateState == 2)) {
             SBXFeatureEnabled = gateState == 2;
             return;
         }
@@ -38,8 +39,10 @@ static void SBXFeatureReload(void) {
     CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
     CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("oledKeyboardEnabled"), CFSTR("com.wkk.systembox"));
     id value = (__bridge id)v;
-    SBXFeatureEnabled = ([value isKindOfClass:[NSNumber class]] ||
-                         [value isKindOfClass:[NSString class]]) ? [value boolValue] : NO;
+    if ([value isKindOfClass:[NSNumber class]] ||
+        [value isKindOfClass:[NSString class]])
+        SBXFeatureEnabled = [value boolValue];
+    // 域/门控都读不到(沙盒)时保持默认开,与原版常开一致,不恒关
     if (v) CFRelease(v);
 }
 static void SBXFeaturePrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef u) {
@@ -84,6 +87,22 @@ static IMP OKSwapOwn(Class c, SEL sel, IMP imp) {
     }
     free(list);
     return orig;
+}
+
+// 原版 Logos %hook 对继承方法也会在子类加 override;只换 own 方法会漏掉
+// UIKBVisualEffectView.layoutSubviews(继承自 UIVisualEffectView)等,
+// 模糊背景层没人涂黑,表现为 OLED 失效。此处 own 则换、继承则 addMethod。
+static BOOL OKHookMethod(Class c, SEL sel, IMP imp, IMP *origOut) {
+    if (!c || !sel || !imp) return NO;
+    IMP own = OKSwapOwn(c, sel, imp);
+    if (own) { if (origOut) *origOut = own; return YES; }
+    Method inherited = class_getInstanceMethod(c, sel);
+    if (!inherited) return NO;
+    IMP orig = method_getImplementation(inherited);
+    const char *types = method_getTypeEncoding(inherited);
+    if (!class_addMethod(c, sel, imp, types)) return NO;
+    if (origOut) *origOut = orig;
+    return YES;
 }
 
 #pragma mark - 静态缓存的符号
@@ -345,6 +364,41 @@ static void OKScanKeyClasses(void) {
 
 #pragma mark - 安装
 
+// 键盘已显示后才补装 hook 时 layout 不一定再跑,主动重绘整棵键盘树:
+// 模糊/视觉效果层清 effects 涂黑(有文字标签的不涂),Dock 层涂黑。
+static void OKPaintTree(UIView *v, int depth) {
+    if (!v || depth > 8) return;
+    for (UIView *sub in v.subviews) OKPaintTree(sub, depth + 1);
+    Class c = [v class];
+    BOOL isEffect = OKIsBlurClass(c) ||
+        (NSClassFromString(@"UIKBVisualEffectView") &&
+         [c isSubclassOfClass:NSClassFromString(@"UIKBVisualEffectView")]);
+    BOOL isDock = NSClassFromString(@"UIKeyboardDockView") &&
+        [c isSubclassOfClass:NSClassFromString(@"UIKeyboardDockView")];
+    if (isEffect) {
+        if ([v respondsToSelector:kSelEffects])
+            ((void (*)(id, SEL, id))objc_msgSend)(v, kSelEffects, nil);
+        if (!OKHasLabel(v, 0)) v.backgroundColor = OKBlack();
+    } else if (isDock) {
+        v.backgroundColor = OKBlack();
+    }
+}
+static void OKPaintActiveKeyboard(void) {
+    if (!SBXFeatureEnabled) return;
+    OKResolveSymbols();
+    UIView *keyboard = nil;
+    if (kClsUIKeyboard && [kClsUIKeyboard respondsToSelector:kSelActiveKeyboard])
+        keyboard = ((id (*)(id, SEL))objc_msgSend)((id)kClsUIKeyboard, kSelActiveKeyboard);
+    if (!keyboard || !OKIsDark(keyboard)) return;
+    keyboard.backgroundColor = OKBlack();
+    OKPaintTree(keyboard, 0);
+    UIView *host = keyboard.superview;
+    NSString *hostName = host ? NSStringFromClass([host class]) : nil;
+    if (host && ([hostName containsString:@"Input"] ||
+                 [hostName containsString:@"Keyboard"]))
+        OKPaintTree(host, 0); // 只涂键盘宿主,不误伤窗口其它模糊层
+}
+
 // 幂等补装:类晚加载时重复调用补齐,已装的跳过(旧版只在 ctor 后试一次,
 // 类没到就永久失效)。只 swizzle,不创建 UIKit 对象。
 static void OKInstallHooks(void) {
@@ -355,38 +409,35 @@ static void OKInstallHooks(void) {
     Class input  = NSClassFromString(@"UIInputView");
     Class effect = NSClassFromString(@"UIKBVisualEffectView");
     if (kClsUIKeyboard && !kbDone) {
-        orig_displayLayer = (void (*)(id, SEL, id))
-            OKSwapOwn(kClsUIKeyboard, sel_registerName("displayLayer:"), (IMP)hook_displayLayer);
-        kbDone = orig_displayLayer != NULL;
+        kbDone = OKHookMethod(kClsUIKeyboard, sel_registerName("displayLayer:"),
+                              (IMP)hook_displayLayer, (IMP *)&orig_displayLayer);
     }
     if (pred && !predDone) {
-        orig_suggestions = (id (*)(id, SEL))
-            OKSwapOwn(pred, sel_registerName("_currentTextSuggestions"), (IMP)hook_suggestions);
-        predDone = orig_suggestions != NULL;
+        predDone = OKHookMethod(pred, sel_registerName("_currentTextSuggestions"),
+                                (IMP)hook_suggestions, (IMP *)&orig_suggestions);
     }
     if (dock && !dockDone) {
-        orig_dockLayout = (void (*)(id, SEL))
-            OKSwapOwn(dock, @selector(layoutSubviews), (IMP)hook_dockLayout);
-        dockDone = orig_dockLayout != NULL;
+        dockDone = OKHookMethod(dock, @selector(layoutSubviews),
+                                (IMP)hook_dockLayout, (IMP *)&orig_dockLayout);
     }
     if (input && !inputDone) {
-        orig_inputLayout = (void (*)(id, SEL))
-            OKSwapOwn(input, @selector(layoutSubviews), (IMP)hook_inputLayout);
-        inputDone = orig_inputLayout != NULL;
+        inputDone = OKHookMethod(input, @selector(layoutSubviews),
+                                 (IMP)hook_inputLayout, (IMP *)&orig_inputLayout);
     }
     if (effect && !effectDone) {
-        orig_effectLayout = (void (*)(id, SEL))
-            OKSwapOwn(effect, @selector(layoutSubviews), (IMP)hook_effectLayout);
-        effectDone = orig_effectLayout != NULL;
+        effectDone = OKHookMethod(effect, @selector(layoutSubviews),
+                                  (IMP)hook_effectLayout, (IMP *)&orig_effectLayout);
     }
     OKScanKeyClasses();
 }
 
 __attribute__((constructor)) static void OKEntry(void) {
-    // 只在 .app 主进程装,appex/守护进程不装键盘 hook
+    // 原版只滤 UIKit,含 SpringBoard/设置/应用;守护进程无 bundleID 不装
     NSString *bundlePath = [NSBundle mainBundle].bundlePath;
-    if (![NSBundle mainBundle].bundleIdentifier.length ||
-        ![bundlePath hasSuffix:@".app"]) return;
+    NSString *bundleID = [NSBundle mainBundle].bundleIdentifier;
+    if (!bundleID.length ||
+        (![bundlePath hasSuffix:@".app"] && ![bundlePath hasSuffix:@".appex"] &&
+         ![bundleID isEqualToString:@"com.apple.springboard"])) return;
     SBXFeatureWatch();
     // 键盘类晚加载:每次键盘将出现时补装(幂等,已装跳过)
     [[NSNotificationCenter defaultCenter] addObserverForName:
@@ -395,6 +446,7 @@ __attribute__((constructor)) static void OKEntry(void) {
         usingBlock:^(__unused NSNotification *note) {
             SBXFeatureReload();
             OKInstallHooks();
+            dispatch_async(dispatch_get_main_queue(), ^{ OKPaintActiveKeyboard(); });
         }];
     [[NSNotificationCenter defaultCenter] addObserverForName:
         UIKeyboardDidShowNotification object:nil
@@ -402,6 +454,9 @@ __attribute__((constructor)) static void OKEntry(void) {
         usingBlock:^(__unused NSNotification *note) {
             SBXFeatureReload(); // 类已加载齐,DidShow 再补装一次
             OKInstallHooks();
+            OKPaintActiveKeyboard();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ OKPaintActiveKeyboard(); });
         }];
     dispatch_async(dispatch_get_main_queue(), ^{
         OKInstallHooks();

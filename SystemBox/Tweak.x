@@ -217,7 +217,7 @@ static void SBXRefreshBrightnessEnhance(void);
 static BOOL sb_pipHookEnabled; // pipHookEnabled default=NO
 static BOOL sb_internalStorageEnabled; // internalStorageEnabled default=NO
 static BOOL sb_fiveGAEnabled; // fiveGAEnabled default=NO
-static BOOL sb_kbDefaultEnabled; // kbDefaultEnabled default=NO
+static BOOL sb_kbDefaultEnabled = YES; // 原 KBDefault 无开关常开;沙盒读不到门控时默认开,显式关才关
 static BOOL sb_photoHideEnabled; // photoHideEnabled default=NO
 static BOOL sb_noLockAfterRespring; // noLockAfterRespring default=NO
 static BOOL sb_markAlbumsAsNotUserCreated; // markAlbumsAsNotUserCreated default=NO global=0x75842
@@ -515,7 +515,7 @@ static void SBLoadPrefs(void) {
     sb_pipHookEnabled = SBBool(d, @"pipHookEnabled");
     sb_internalStorageEnabled = SBBool(d, @"internalStorageEnabled");
     sb_fiveGAEnabled = SBBool(d, @"fiveGAEnabled");
-    sb_kbDefaultEnabled = SBBool(d, @"kbDefaultEnabled");
+    sb_kbDefaultEnabled = d[@"kbDefaultEnabled"] ? SBBool(d, @"kbDefaultEnabled") : YES;
     sb_photoHideEnabled = SBBool(d, @"photoHideEnabled");
     sb_noLockAfterRespring = SBBool(d, @"noLockAfterRespring");
     sb_markAlbumsAsNotUserCreated = SBBool(d, @"markAlbumsAsNotUserCreated");
@@ -540,7 +540,6 @@ static void SBLoadPrefs(void) {
                 {@"hidePeopleAndPlaces", &sb_hidePeopleAndPlaces},
                 {@"hideSearchTab", &sb_hideSearchTab},
                 {@"hideZoomLevelControl", &sb_hideZoomLevelControl},
-                {@"kbDefaultEnabled", &sb_kbDefaultEnabled},
                 {@"markAlbumsAsNotUserCreated", &sb_markAlbumsAsNotUserCreated},
                 {@"photoHideEnabled", &sb_photoHideEnabled},
                 {@"pipHookEnabled", &sb_pipHookEnabled},
@@ -3763,7 +3762,8 @@ static BOOL SBXKBEnabled(void) {
                 gateToken = -1;
         uint64_t gateState = 0;
         if (gateToken != -1 &&
-            notify_get_state(gateToken, &gateState) == NOTIFY_STATUS_OK && gateState) {
+            notify_get_state(gateToken, &gateState) == NOTIFY_STATUS_OK &&
+            (gateState == 1 || gateState == 2)) {
             sb_kbDefaultEnabled = gateState == 2;
             return sb_kbDefaultEnabled;
         }
@@ -3774,6 +3774,7 @@ static BOOL SBXKBEnabled(void) {
         if ([value isKindOfClass:[NSNumber class]] ||
             [value isKindOfClass:[NSString class]])
             sb_kbDefaultEnabled = [value boolValue];
+        // 域/门控都读不到(沙盒)时保持默认开,与原版常开一致,不恒关
         if (v) CFRelease(v);
     }
     return sb_kbDefaultEnabled;
@@ -3822,7 +3823,7 @@ static void SBXKBPreset(void) {
     sb_kbSecureShowing = NO;
     sb_kbPresetDoneForCycle = YES;
     if (!SBXKBEnabled() || secure) return;
-    if (SBXKBSecureActive()) return; // 现场仍是安全框也不干预
+    // 原版只认弹出时记录的安全判定,收起时不再现场复查(响应者已 resign 易误判)
     id controller = SBXKBController();
     SEL setSel = NSSelectorFromString(@"setCurrentInputModeInPreference:");
     if (!controller || ![controller respondsToSelector:setSel]) return;
@@ -4732,7 +4733,8 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             // 通用 UIKit 进程门控:只在 .app 主进程装 KB/PiP,
             // appex/守护进程直接返回,不主动 dlopen AVKit
             NSString *bundlePath = [NSBundle mainBundle].bundlePath;
-            if (!bundleID.length || ![bundlePath hasSuffix:@".app"]) return;
+            if (!bundleID.length || (![bundlePath hasSuffix:@".app"] &&
+                ![bundlePath hasSuffix:@".appex"])) return;
             SBLoadPrefs();
             SBXInstallKBDefault(); // 画中画背景在 SpringBoard 侧处理,应用进程不装
             CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
