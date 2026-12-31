@@ -80,6 +80,22 @@
 			<key>systemImage</key>
 			<string>eye.slash.fill</string>
 		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>SystemBoxFeaturesListController</string>
+			<key>isController</key>
+			<true/>
+			<key>label</key>
+			<string>扩展功能</string>
+			<key>systemImage</key>
+			<string>sparkles</string>
+		</dict>
 	</array>
 	<key>title</key>
 	<string>系统军刀</string>
