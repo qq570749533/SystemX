@@ -448,6 +448,16 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
 @end
 
 // Not linked from Root.plist (Hide items are merged into Disable page); class still exists.
+@interface SystemBoxFeaturesListController : SystemBoxRootListController @end
+@implementation SystemBoxFeaturesListController
+- (NSString *)sb_specifierPlistName { return @"Features"; }
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"扩展功能";
+    self.navigationItem.title = @"扩展功能";
+}
+@end
+
 @interface SystemBoxHideListController : SystemBoxRootListController @end
 @implementation SystemBoxHideListController
 - (NSString *)sb_specifierPlistName { return @"Hide"; } // 0x938c
