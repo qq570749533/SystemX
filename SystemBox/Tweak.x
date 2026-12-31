@@ -99,7 +99,6 @@ static NSString *sb_dndModeBeforeRecording; // 录屏前专注模式标识,停�
 
 // ---- 内部 helper 原型（命名为语义推断,地址为反汇编实址）----
 BOOL SBIsDNDActive(void);                                       // 0x3cd54
-id SBGetDNDAssertionService(void);                              // 0x3ced4
 id SBValueForIvar(id object, const char *ivarName);             // 0x3ce44
 NSArray *SBOpenProtectionShortcutItems(NSArray *items, id iconView); // 0x3d198
 NSString *SBOpenProtectionKeyForIconView(id iconView);          // 0x3d458
@@ -478,30 +477,138 @@ BOOL SBIsDNDActive(void) {
     return NO;
 }
 
-// 当前专注模式标识(nil=无专注);录屏勿扰按标识判定,不能只看任意专注 isActive
-static NSString *SBActiveDNDModeIdentifier(void) {
+// 录屏勿扰:按用户仓库 DNDMyRecording 修复源码移植。此前实现多处对不上:
+// 状态查询用 sharedService/currentState(不存在,模式永远 nil)、client 标识
+// 写错、恢复走断言服务单参 activateModeWithDetails:、撤断言撤的不是取断言
+// 的 client,所以一直没修好。以下与修复源码一致:CC module client +
+// queryCurrentStateWithError: 查状态,自有 client 取断言并回查确认,
+// 被拒回退 CC client,停录只撤实际取到的 client,恢复走
+// DNDModeSelectionService activateModeWithDetails:error:。
+static NSString *const kSBDNDClient = @"com.apple.donotdisturb.control-center.module";
+static NSString *const kSBDNDOwnClient = @"com.wkk.systembox";
+static NSString *const kSBDNDDetails = @"com.wkk.systembox.recording";
+static NSString *const kSBDNDFallbackDetails = @"com.apple.control-center.manual-toggle";
+static NSString *const kSBDNDDefaultMode = @"com.apple.donotdisturb.mode.default";
+static NSUInteger sb_dndClientsTaken = 0;
+enum { SBDNDClientOwn = 1 << 0, SBDNDClientFallback = 1 << 1 };
+
+static id SBDNDServiceForClient(NSString *className, NSString *client) {
     dlopen("/System/Library/PrivateFrameworks/DoNotDisturb.framework/DoNotDisturb", RTLD_LAZY);
     dlopen("/System/Library/PrivateFrameworks/DoNotDisturbKit.framework/DoNotDisturbKit", RTLD_LAZY);
-    Class stateCls = SBXCls(@"DNDStateService");
-    id service = SBXMsg(stateCls, NSSelectorFromString(@"sharedService"));
-    id state = SBXMsg(service, NSSelectorFromString(@"currentState"));
-    id mode = SBXMsg(state, NSSelectorFromString(@"activeModeIdentifier"));
-    return [mode isKindOfClass:[NSString class]] && [mode length] ? mode : nil;
-}
-
-// SBGetDNDAssertionService 0x3ced4(136B)：近似。dlopen DoNotDisturb 后
-// [DNDModeAssertionService serviceForClientIdentifier:]（报告 selector 确证）。
-id SBGetDNDAssertionService(void) {
-    dlopen("/System/Library/PrivateFrameworks/DoNotDisturb.framework/DoNotDisturb",
-           RTLD_LAZY);
-    dlopen("/System/Library/PrivateFrameworks/DoNotDisturbKit.framework/DoNotDisturbKit",
-           RTLD_LAZY);
-    Class cls = SBXCls(@"DNDModeAssertionService");
-    if (!cls) return nil;
+    Class cls = NSClassFromString(className);
     SEL sel = NSSelectorFromString(@"serviceForClientIdentifier:");
-    if ([cls respondsToSelector:sel])
-        return SBXMsgId(cls, sel, @"com.wkk.systembox");
-    return SBXMsg(cls, NSSelectorFromString(@"sharedService"));
+    if (!cls || !client.length || ![cls respondsToSelector:sel]) return nil;
+    return ((id (*)(id, SEL, id))objc_msgSend)(cls, sel, client);
+}
+static NSString *SBDNDString(id v) {
+    return [v isKindOfClass:[NSString class]] && [v length] ? v : nil;
+}
+static NSString *SBDNDModeFromObject(id obj) {
+    NSString *v = SBDNDString(SBXMsg(obj, NSSelectorFromString(@"modeIdentifier")));
+    return v ?: SBDNDString(SBXMsg(obj, NSSelectorFromString(@"identifier")));
+}
+static NSString *SBDNDModeFromContainer(id obj) {
+    if (!obj) return nil;
+    if ([obj isKindOfClass:[NSArray class]] || [obj isKindOfClass:[NSSet class]]) {
+        for (id item in obj) {
+            NSString *mode = SBDNDModeFromObject(item);
+            if (mode) return mode;
+        }
+        return nil;
+    }
+    return SBDNDModeFromObject(obj);
+}
+static NSString *SBActiveDNDModeIdentifier(void) {
+    id service = SBDNDServiceForClient(@"DNDStateService", kSBDNDClient);
+    SEL sel = NSSelectorFromString(@"queryCurrentStateWithError:");
+    if (!service || ![service respondsToSelector:sel]) return nil;
+    NSError *error = nil;
+    id state = ((id (*)(id, SEL, NSError **))objc_msgSend)(service, sel, &error);
+    if (error || !state) return nil;
+    NSString *mode = SBDNDString(SBXMsg(state, NSSelectorFromString(@"activeModeIdentifier")));
+    if (mode) return mode;
+    id identifiers = SBXMsg(state, NSSelectorFromString(@"activeModeIdentifiers"));
+    if ([identifiers respondsToSelector:@selector(count)] &&
+        ((NSUInteger (*)(id, SEL))objc_msgSend)(identifiers, @selector(count)) > 0) {
+        mode = SBDNDModeFromContainer(SBXMsg(identifiers, @selector(firstObject)));
+        if (mode) return mode;
+    }
+    id metadata = SBXMsg(state, NSSelectorFromString(@"activeModeAssertionMetadata"));
+    if (metadata) {
+        mode = SBDNDModeFromContainer(SBXMsg(metadata, NSSelectorFromString(@"modeIdentifiers")));
+        if (!mode) mode = SBDNDModeFromContainer(metadata);
+        if (mode) return mode;
+    }
+    id configuration = SBXMsg(state, NSSelectorFromString(@"activeModeConfiguration"));
+    if (configuration) {
+        mode = SBDNDModeFromObject(SBXMsg(configuration, NSSelectorFromString(@"mode")));
+        if (mode) return mode;
+    }
+    return nil;
+}
+static id SBDNDDetails(NSString *detailsID, NSString *modeID) {
+    if (!modeID.length) return nil;
+    Class cls = NSClassFromString(@"DNDModeAssertionDetails");
+    SEL sel = NSSelectorFromString(@"userRequestedAssertionDetailsWithIdentifier:modeIdentifier:lifetime:");
+    if (!cls || ![cls respondsToSelector:sel]) return nil;
+    return ((id (*)(id, SEL, id, id, id))objc_msgSend)(cls, sel, detailsID, modeID, nil);
+}
+// 0=被拒/出错 1=已发出未确认 2=回查确认已切默认勿扰
+static int SBDNDTakeForClient(NSString *client, NSString *detailsID) {
+    id service = SBDNDServiceForClient(@"DNDModeAssertionService", client);
+    id details = SBDNDDetails(detailsID, kSBDNDDefaultMode);
+    SEL sel = NSSelectorFromString(@"takeModeAssertionWithDetails:error:");
+    if (!service || !details || ![service respondsToSelector:sel]) return 0;
+    NSError *error = nil;
+    ((void (*)(id, SEL, id, NSError **))objc_msgSend)(service, sel, details, &error);
+    if (error) return 0;
+    NSString *current = SBActiveDNDModeIdentifier();
+    return (current && [current isEqualToString:kSBDNDDefaultMode]) ? 2 : 1;
+}
+static BOOL SBDNDTakeDefaultAssertion(void) {
+    int own = SBDNDTakeForClient(kSBDNDOwnClient, kSBDNDDetails);
+    if (own > 0) {
+        sb_dndClientsTaken |= SBDNDClientOwn;
+        if (own == 2) return YES;
+    }
+    int fallback = SBDNDTakeForClient(kSBDNDClient, kSBDNDFallbackDetails);
+    if (fallback > 0) {
+        sb_dndClientsTaken |= SBDNDClientFallback;
+        return YES;
+    }
+    return own > 0;
+}
+static BOOL SBDNDInvalidateForClient(NSString *client) {
+    id service = SBDNDServiceForClient(@"DNDModeAssertionService", client);
+    SEL sel = NSSelectorFromString(@"invalidateAllActiveModeAssertionsWithError:");
+    if (!service || ![service respondsToSelector:sel]) return NO;
+    NSError *error = nil;
+    ((void (*)(id, SEL, NSError **))objc_msgSend)(service, sel, &error);
+    return error == nil;
+}
+static BOOL SBDNDInvalidateAssertions(void) {
+    BOOL ok = YES;
+    if (sb_dndClientsTaken & SBDNDClientOwn) {
+        if (SBDNDInvalidateForClient(kSBDNDOwnClient))
+            sb_dndClientsTaken &= ~SBDNDClientOwn;
+        else ok = NO;
+    }
+    if (sb_dndClientsTaken & SBDNDClientFallback) {
+        if (SBDNDInvalidateForClient(kSBDNDClient))
+            sb_dndClientsTaken &= ~SBDNDClientFallback;
+        else ok = NO;
+    }
+    return ok;
+}
+static BOOL SBDNDActivateMode(NSString *modeID) {
+    if (!modeID.length) return NO;
+    id service = SBDNDServiceForClient(@"DNDModeSelectionService", kSBDNDClient);
+    id details = SBDNDDetails(kSBDNDDetails, modeID);
+    SEL sel = NSSelectorFromString(@"activateModeWithDetails:error:");
+    if (!service || !details || ![service respondsToSelector:sel]) return NO;
+    NSError *error = nil;
+    ((void (*)(id, SEL, id, NSError **))objc_msgSend)(service, sel, details, &error);
+    return error == nil;
 }
 
 // SBValueForIvar 0x3ce44(144B)：精确——class_getInstanceVariable+object_getIvar。
@@ -1561,69 +1668,55 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 // segment=SpringBoard gate=screenRecordingDND
 %group G33_RPScreenRecorder
 %hook RPScreenRecorder
-// IMP 0x1b818 (reconstructed, see analysis/reconstruction/)
+// 按 DNDMyRecording 修复源码:勿扰读写走串行队列(同步 XPC 不阻塞录制
+// 线程,开/停顺序不乱),周期守卫防重复抓取冲掉录前模式
 - (void)setRecording:(BOOL)arg1 {
     %orig(arg1);
-    if (arg1) {
-        if (!sb_screenRecordingDND) return;
-        // 按 DNDMyRecording 修复逻辑:只判模式标识。已是默认勿扰才跳过;
-        // 其它专注模式要保存原模式、切默认勿扰,停止后恢复原模式
-        // (原版只判任意专注 isActive,其它专注下不切勿扰也不恢复)
-        NSString *mode = SBActiveDNDModeIdentifier();
-        sb_dndWasActiveBeforeRecording =
-            [mode isEqualToString:@"com.apple.donotdisturb.mode.default"];
-        sb_dndModeBeforeRecording = sb_dndWasActiveBeforeRecording ? nil : mode;
-        sb_dndAssertionTaken = NO;
-        if (sb_dndWasActiveBeforeRecording) return;
-        Class detailsCls = NSClassFromString(@"DNDModeAssertionDetails");
-        SEL detailsSel = NSSelectorFromString(@"userRequestedAssertionDetailsWithIdentifier:modeIdentifier:lifetime:");
-        SEL takeSel = NSSelectorFromString(@"takeModeAssertionWithDetails:error:");
-        if (!detailsCls || ![detailsCls respondsToSelector:detailsSel]) return;
-        id details = ((id (*)(id, SEL, id, id, NSInteger))objc_msgSend)(detailsCls, detailsSel,
-            @"com.apple.control-center.manual-toggle",
-            @"com.apple.donotdisturb.mode.default", 0);
-        if (!details) return;
-        // 自有 client 被 DND 服务拒时回退控制中心 client(DNDMyRecording 同款)
-        for (NSString *client in @[@"com.wkk.systembox",
-                                   @"com.apple.control-center.module.do-not-disturb",
-                                   @"com.apple.control-center.manual-toggle"]) {
-            Class svcCls = NSClassFromString(@"DNDModeAssertionService");
-            SEL svcSel = NSSelectorFromString(@"serviceForClientIdentifier:");
-            id service = (svcCls && [svcCls respondsToSelector:svcSel])
-                ? SBXMsgId(svcCls, svcSel, client) : nil;
-            if (!service || ![service respondsToSelector:takeSel]) continue;
-            NSError *error = nil;
-            BOOL ok = ((BOOL (*)(id, SEL, id, NSError **))objc_msgSend)(service, takeSel, details, &error);
-            if (ok && !error) { sb_dndAssertionTaken = YES; break; }
-        }
-    } else {
-        if (!sb_dndAssertionTaken) return;
-        sb_dndAssertionTaken = NO;
-        NSString *restoreMode = sb_dndModeBeforeRecording;
-        sb_dndModeBeforeRecording = nil;
-        id service = SBGetDNDAssertionService();
-        SEL invalidateSel = NSSelectorFromString(@"invalidateAllActiveModeAssertionsWithError:");
-        if (service && [service respondsToSelector:invalidateSel])
-            ((void (*)(id, SEL, NSError **))objc_msgSend)(service, invalidateSel, nil);
-        // 恢复录屏前的专注模式(无原模式则保持关闭,不再查 isActive 误判)
-        if (restoreMode.length &&
-            ![restoreMode isEqualToString:@"com.apple.donotdisturb.mode.default"]) {
-            Class detailsCls = NSClassFromString(@"DNDModeAssertionDetails");
-            SEL detailsSel = NSSelectorFromString(@"userRequestedAssertionDetailsWithIdentifier:modeIdentifier:lifetime:");
-            if (detailsCls && [detailsCls respondsToSelector:detailsSel]) {
-                id details = ((id (*)(id, SEL, id, id, NSInteger))objc_msgSend)(detailsCls, detailsSel,
-                    @"com.apple.control-center.manual-toggle", restoreMode, 0);
-                SEL activateSel = NSSelectorFromString(@"activateModeWithDetails:");
-                SEL takeSel = NSSelectorFromString(@"takeModeAssertionWithDetails:error:");
-                if (details && service && [service respondsToSelector:activateSel]) {
-                    ((void (*)(id, SEL, id))objc_msgSend)(service, activateSel, details);
-                } else if (details && service && [service respondsToSelector:takeSel]) {
-                    NSError *error = nil;
-                    ((BOOL (*)(id, SEL, id, NSError **))objc_msgSend)(service, takeSel, details, &error);
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("com.wkk.systembox.dnd", DISPATCH_QUEUE_SERIAL);
+        dispatch_set_target_queue(queue,
+            dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
+    });
+    BOOL recording = arg1;
+    dispatch_async(queue, ^{
+        @autoreleasepool {
+            @try {
+                static BOOL cycleActive = NO;
+                static BOOL tookAssertion = NO;
+                static NSString *previousMode = nil;
+                if (recording) {
+                    if (cycleActive || !sb_screenRecordingDND) return;
+                    NSString *current = [SBActiveDNDModeIdentifier() copy];
+                    if (current && [current isEqualToString:kSBDNDDefaultMode]) {
+                        previousMode = current;
+                        tookAssertion = NO;
+                        cycleActive = YES;
+                        return;
+                    }
+                    BOOL took = tookAssertion || SBDNDTakeDefaultAssertion();
+                    previousMode = current;
+                    tookAssertion = took;
+                    cycleActive = YES;
+                } else {
+                    if (!cycleActive) return;
+                    BOOL invalidated = YES;
+                    if (tookAssertion) {
+                        invalidated = SBDNDInvalidateAssertions();
+                        if (invalidated) tookAssertion = NO;
+                    }
+                    cycleActive = NO;
+                    NSString *previous = previousMode;
+                    previousMode = nil;
+                    if (invalidated && previous.length &&
+                        ![previous isEqualToString:kSBDNDDefaultMode])
+                        SBDNDActivateMode(previous);
                 }
+            } @catch (__unused NSException *exception) {
             }
         }
-    }
+    });
 }
 %end
 %end
@@ -3058,7 +3151,8 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
         if (isSpringBoard) {
             dlopen("/System/Library/PrivateFrameworks/CoverSheet.framework/CoverSheet", RTLD_LAZY);
             %init(G29_SBUIController); // hook 内判 disableLockScreenChargingWake，原版无条件装
-            %init(G33_RPScreenRecorder); // gate screenRecordingDND
+            dlopen("/System/Library/Frameworks/ReplayKit.framework/ReplayKit", RTLD_LAZY);
+            %init(G33_RPScreenRecorder); // gate screenRecordingDND,类须先加载否则 Logos 静默装不上
             %init(G42_WGShortLookStyleButton); // gate disableTodayViewEditButton
             %init(G51_SBIconController); // gate disableOpenProtection
             %init(G52_SBIconView); // 含 %new Dock倒影方法，常驻
