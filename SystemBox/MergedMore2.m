@@ -1289,8 +1289,10 @@ static void MM2RRMerge(NSArray<NSURL *> *segments, NSDate *sessionStart) {
             // Passthrough 优先,失败退 HighestQuality(preset 字面量)。
             __block void (^tryExport)(NSString *, BOOL);
             tryExport = ^(NSString *preset, BOOL isFallback) {
-                id session = [[exportCls alloc]
-                    initWithAsset:composition presetName:preset];
+                id session = ((id (*)(id, SEL, id, id))objc_msgSend)(
+                    [exportCls alloc],
+                    NSSelectorFromString(@"initWithAsset:presetName:"),
+                    composition, preset);
                 if (!session) {
                     NSLog(@"[ResumeRec] export session nil preset=%@", preset);
                     if (!isFallback)
