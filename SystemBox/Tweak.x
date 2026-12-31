@@ -205,6 +205,7 @@ static BOOL sb_lockScreenTimeSeconds; // lockScreenTimeSeconds default=NO
 static BOOL sb_magSafeChargingAnimation; // magSafeChargingAnimation default=NO
 static BOOL sb_brightnessEnhanceEnabled; // brightnessEnhanceEnabled default=NO
 static double sb_brightnessEnhanceLevel = 130; // brightnessEnhanceLevel 百分比
+static BOOL sb_pipHookEnabled; // pipHookEnabled default=NO
 static BOOL sb_noLockAfterRespring; // noLockAfterRespring default=NO
 static BOOL sb_markAlbumsAsNotUserCreated; // markAlbumsAsNotUserCreated default=NO global=0x75842
 static BOOL sb_saveIconLayout; // saveIconLayout default=NO global=0x75568
@@ -377,6 +378,7 @@ static void SBLoadPrefs(void) {
     sb_magSafeChargingAnimation = SBBool(d, @"magSafeChargingAnimation");
     sb_brightnessEnhanceEnabled = SBBool(d, @"brightnessEnhanceEnabled");
     sb_brightnessEnhanceLevel = MAX(100, MIN(160, SBDouble(d, @"brightnessEnhanceLevel", 130)));
+    sb_pipHookEnabled = SBBool(d, @"pipHookEnabled");
     sb_noLockAfterRespring = SBBool(d, @"noLockAfterRespring");
     sb_markAlbumsAsNotUserCreated = SBBool(d, @"markAlbumsAsNotUserCreated");
     sb_saveIconLayout = SBBool(d, @"saveIconLayout");
@@ -2423,10 +2425,14 @@ static void SBXSetBacklightLevel(double fraction) {
     static int (*releaseObj)(io_object_t);
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        getMatching = dlsym(RTLD_DEFAULT, "IOServiceGetMatchingService");
-        matching = dlsym(RTLD_DEFAULT, "IOServiceMatching");
-        setProperty = dlsym(RTLD_DEFAULT, "IORegistryEntrySetCFProperty");
-        releaseObj = dlsym(RTLD_DEFAULT, "IOObjectRelease");
+        getMatching = (io_object_t (*)(unsigned int, CFDictionaryRef))
+            dlsym(RTLD_DEFAULT, "IOServiceGetMatchingService");
+        matching = (CFMutableDictionaryRef (*)(const char *))
+            dlsym(RTLD_DEFAULT, "IOServiceMatching");
+        setProperty = (int (*)(io_object_t, CFStringRef, CFTypeRef))
+            dlsym(RTLD_DEFAULT, "IORegistryEntrySetCFProperty");
+        releaseObj = (int (*)(io_object_t))
+            dlsym(RTLD_DEFAULT, "IOObjectRelease");
     });
     if (!getMatching || !matching || !setProperty) return;
     io_object_t service = getMatching(0, matching("AppleARMBacklight"));
@@ -2454,6 +2460,30 @@ static void SBXRefreshBrightnessEnhance(void) {
             if (sb_brightnessEnhanceEnabled) SBXApplyBrightnessEnhance();
         }];
 }
+
+// PiP Hook:全应用强制画中画支持。注入 UIKit 的每个应用里只装这一组,
+// AVPictureInPictureController 报告支持、播放器允许 PiP 且可自动进入。
+%group GPiPHook
+%hook AVPictureInPictureController
++ (BOOL)isPictureInPictureSupported {
+    return sb_pipHookEnabled ? YES : %orig;
+}
+%end
+%hook AVPlayerViewController
+- (BOOL)allowsPictureInPicturePlayback {
+    return sb_pipHookEnabled ? YES : %orig;
+}
+- (void)setAllowsPictureInPicturePlayback:(BOOL)arg1 {
+    %orig(sb_pipHookEnabled ? YES : arg1);
+}
+- (BOOL)canStartPictureInPictureAutomaticallyFromInline {
+    return sb_pipHookEnabled ? YES : %orig;
+}
+- (void)setCanStartPictureInPictureAutomaticallyFromInline:(BOOL)arg1 {
+    %orig(sb_pipHookEnabled ? YES : arg1);
+}
+%end
+%end
 
 // segment=SpringBoard gate=(常驻)
 %group G148_CSCoverSheetViewController
@@ -3139,7 +3169,17 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
         BOOL isSpringBoard = [bundleID isEqualToString:@"com.apple.springboard"];
         BOOL isPreferences = [bundleID isEqualToString:@"com.apple.Preferences"];
         BOOL isPhotos = [bundleID isEqualToString:@"com.apple.mobileslideshow"];
-        if (!isSpringBoard && !isPreferences && !isPhotos) return;
+        if (!isSpringBoard && !isPreferences && !isPhotos) {
+            // 普通应用只装 PiP Hook,不跑防篡改/其它 hook
+            SBLoadPrefs();
+            dlopen("/System/Library/Frameworks/AVKit.framework/AVKit", RTLD_LAZY);
+            %init(GPiPHook);
+            CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+                SBPreferencesPrefsChanged,
+                CFSTR("com.wkk.systembox.prefschanged"), NULL,
+                (CFNotificationSuspensionBehavior)4);
+            return;
+        }
         // dpkg status 防篡改校验(0xf468):四字段全等才继续,否则不装任何 hook
         // (候选路径顺序/读文件形态为近似,batch5 §14)
         {
