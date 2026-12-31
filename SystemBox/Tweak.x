@@ -124,6 +124,7 @@ static BOOL sbx_springBoardLaunched_75862;            // 0x75862
 static NSTimeInterval sbx_lastTapTime_758f8;          // 0x758f8
 static __weak id sbx_coverSheetVC_743f0, sbx_coverSheetVC2_743f8;
 static __weak id sbx_notifListVC_74400, sbx_masterList_74408;
+static __strong id sbx_floatingDockController_744c0;
 
 // 关联对象 key（原为静态地址/selector 指针）
 static const void *kSBXSectionIdentifierKey_742e8, *kSBXBundleIdentifierKey_742f8;
@@ -1292,10 +1293,9 @@ static NSString *SBHelper_0x4d128(NSInteger percent) {
 // ---------- 内部 helper 本体完 ----------
 
 // ---------- 新增类(15 个,方法 IMP 见各 @implementation 注释;batch5 §5) ----------
-@interface SBSilentStatusBarIconWeakBox : NSObject
-@property (nonatomic, weak) id object; // T@,W,N,V_object
+@interface SBGracefulCloseFolderTapTarget : NSObject <UIGestureRecognizerDelegate>
+@property (nonatomic, weak) id containerView;
 @end
-
 @interface SBDoubleTapLockGestureTarget : NSObject <UIGestureRecognizerDelegate>
 @end
 @interface SBTwoFingerDoubleTapClearNotificationsTarget : NSObject <UIGestureRecognizerDelegate>
