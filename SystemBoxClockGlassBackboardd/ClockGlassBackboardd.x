@@ -703,3 +703,32 @@ static void LGBackboarddInit(void) {
                    ^{ registerCustomFilter(); });
     lgObservePrefsChanged(^{ lgReloadHostPrefs(); postParametersReloaded(); });
 }
+
+// ---------- 复核补齐：未定义函数安全实现（filter 注册展开前先止崩）----------
+void LGSymResolverInit(void) {}
+void *LGSymResolveExported(const char *name) { return NULL; }
+void *LGSymScanText(const uint32_t *pattern, const uint32_t *mask, size_t count) { return NULL; }
+void *LGSymDecodeAdrpAdd(const void *adrpInsn) { return NULL; }
+void *LGSymDecodeAdrpLdr(const void *adrpInsn) { return NULL; }
+void *LGResolve_CAInternAtomWithCString(void) { return NULL; }
+void *LGResolve_AddFilter(void) { return NULL; }
+void *LGResolve_GaussianCtxSlot(void) { return NULL; }
+void **LGResolve_FilterTableSlot(void) { return NULL; }
+void *LGResolve_StopEncoders(void) { return NULL; }
+int LGResolve_MetalCmdBufOffset(void) { return 0; }
+void *LGResolve_RenderVtableSlot(void) { return NULL; }
+void *LGResolve_EdgeInfoVtableSlot(void) { return NULL; }
+BOOL LGSymAddressInQuartzCoreImage(void *p) { return NO; }
+void *LGSymMakeCallable(void *p) { return p; }
+void *LGSymStripCode(void *p) { return p; }
+void *LGSymStripData(void *p) { return p; }
+void LGSymResolverSaveCache(void) {}
+static BOOL lgLookupAtom(uint32_t atom) { return NO; }
+static void lgCleanupAccessibilityTempFiles(void) {}
+static BOOL lgRapidRestartGuardTripped(void) { return NO; }
+static void lgWriteSafeModeAlert(void) {}
+static void lgReloadHostPrefs(void) {}
+static void lgSetQuartzCoreOffsetsByIOSVersion(void) {}
+static void registerCustomFilter(void) {}
+static void postParametersReloaded(void) {}
+static void lgObservePrefsChanged(void (^block)(void)) {}

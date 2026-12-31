@@ -61,6 +61,13 @@ for path in sorted(glob.glob('build/root/**/*.dylib', recursive=True)) + \
     assert filetype in (6, 8) and b'__DWARF' not in d
 PY
 
+# 内部未定义符号自检：骨架函数只有声明时在此拦下，不再出加载即崩的包
+for bin in build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib \
+           build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs; do
+  undef=$(nm -u "$bin" 2>/dev/null | grep -E '(__Z.*(LG|lg|SBXL|sbxl)|_OBJC_CLASS_\$_(LG|SBX))' || true)
+  if [ -n "$undef" ]; then echo "undefined internal symbols in $bin:"; echo "$undef"; exit 1; fi
+done
+
 VER=$(awk '/^Version:/{print $2; exit}' control)
 bash scripts/pack-deb.sh build/root control "com.wkk.systembox_${VER}_iphoneos-arm64e.deb"
 ls -lh *.deb

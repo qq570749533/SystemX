@@ -23,7 +23,18 @@ static NSString *SBJBRootPath(NSString *path) {
     dispatch_once(&onceToken, ^{
         fn = (SBJBRootFn)dlsym(RTLD_DEFAULT, "__Z6jbrootP8NSString");
     });
-    return fn ? fn(path) : nil;
+    if (fn) return fn(path);
+    // libroothide 未预加载时扫描 RootHide 随机 jbroot 目录兜底
+    NSString *bundleDir = @"/var/containers/Bundle/Application";
+    for (NSString *entry in [[NSFileManager defaultManager]
+            contentsOfDirectoryAtPath:bundleDir error:nil]) {
+        if (![entry hasPrefix:@".jbroot-"]) continue;
+        NSString *candidate = [[bundleDir stringByAppendingPathComponent:entry]
+            stringByAppendingString:path];
+        if ([[NSFileManager defaultManager] fileExistsAtPath:candidate])
+            return candidate;
+    }
+    return nil;
 }
 
 // __const double 真值:2026-12-31 从原包 com.wkk.systembox_1.5-8-23end deb 解出
@@ -624,8 +635,8 @@ static void SBLoadPrefs(void) { // 0x17aec,逐键赋值见 main.md §2 表;此�
     sb_iPadFloatingDockContent = (int)SBInt(d, @"iPadFloatingDockContent", 0, INT_MIN, INT_MAX);
     sb_iPadFloatingDockEnabled = SBBool(d, @"iPadFloatingDockEnabled");
     sb_iPadFloatingDockHideSeparator = SBBool(d, @"iPadFloatingDockHideSeparator");
-    sb_iPadFloatingDockIconCount = (int)SBInt(d, @"iPadFloatingDockIconCount", 0, INT_MIN, INT_MAX);
-    sb_iPadFloatingDockRecentCount = (int)SBInt(d, @"iPadFloatingDockRecentCount", 0, INT_MIN, INT_MAX);
+    sb_iPadFloatingDockIconCount = (int)SBInt(d, @"iPadFloatingDockIconCount", 4, 1, 10);
+    sb_iPadFloatingDockRecentCount = (int)SBInt(d, @"iPadFloatingDockRecentCount", 3, 1, 10);
     sb_iPadFloatingDockShowInApps = SBBool(d, @"iPadFloatingDockShowInApps");
     sb_iPadFloatingDockShowInSwitcher = SBBool(d, @"iPadFloatingDockShowInSwitcher");
     sb_irregularChangeDesktopIcons = SBBool(d, @"irregularChangeDesktopIcons");
@@ -658,7 +669,7 @@ static void SBLoadPrefs(void) { // 0x17aec,逐键赋值见 main.md §2 表;此�
     { id v = d[@"silentStatusBarIconSymbol"]; sb_silentStatusBarIconSymbol = ([v isKindOfClass:[NSString class]] && [v length]) ? [v copy] : @"bell.slash.fill"; }
     sb_skipDeleteConfirmation = SBBool(d, @"skipDeleteConfirmation");
     sb_springBoardRestartAnimation = SBBool(d, @"springBoardRestartAnimation");
-    sb_statusBarDateTimeDateFontSize = SBDouble(d, @"statusBarDateTimeDateFontSize", 0); // 
+    sb_statusBarDateTimeDateFontSize = SBDouble(d, @"statusBarDateTimeDateFontSize", 10); // 
     sb_statusBarDateTimeDateFontWeight = SBDouble(d, @"statusBarDateTimeDateFontWeight", 0); // clamp[-0.8,0.62]
     { id v = d[@"statusBarDateTimeDateFormat"]; sb_statusBarDateTimeDateFormat = ([v isKindOfClass:[NSString class]] && [v length]) ? [v copy] : @"E MM/dd"; }
     sb_statusBarDateTimeEnabled = SBBool(d, @"statusBarDateTimeEnabled");
@@ -1154,9 +1165,11 @@ void SBHideFolderTitleTextField(id textField) {
 id SBIconShadowThemeResource(id iconView) {
     (void)iconView;
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSArray<NSString *> *dirs = @[@"/Library/Themes",
-        @"/var/jb/Library/Themes",
-        @"/var/mobile/Library/Themes"];
+    NSMutableArray<NSString *> *dirs = [NSMutableArray arrayWithObjects:
+        @"/Library/Themes", @"/var/jb/Library/Themes",
+        @"/var/mobile/Library/Themes", nil];
+    NSString *jbThemes = SBJBRootPath(@"/Library/Themes");
+    if (jbThemes.length) [dirs insertObject:jbThemes atIndex:0];
     NSArray<NSString *> *names = @[@"Systemxicon.png", @"Systemxicon2.png",
                                    @"shadow.png", @"IconShadow.png"];
     for (NSString *dir in dirs) {
@@ -2744,7 +2757,7 @@ void SBXInstallClearButton_46988(id vc, UIView *view, id target) {
     [[button layer] setCornerRadius:size / 2];
     [[button layer] setMasksToBounds:YES];
     id actionTarget = target ?: vc;
-    SEL action = NSSelectorFromString(@"_systemBoxClearButtonPressed:");
+    SEL action = NSSelectorFromString(@"sb_switcherClearButtonTapped:");
     if ([actionTarget respondsToSelector:action])
         [button addTarget:actionTarget action:action
          forControlEvents:UIControlEventTouchUpInside];
@@ -9637,6 +9650,17 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
                                      @"/var/lib/dpkg/status",
                                      @"/Library/dpkg/status"])
                 if (![statusPaths containsObject:path]) [statusPaths addObject:path];
+            // RootHide 随机 jbroot 兜底：libroothide 未预加载时扫描 .jbroot-* 目录
+            {
+                NSString *bundleDir = @"/var/containers/Bundle/Application";
+                for (NSString *entry in [[NSFileManager defaultManager]
+                        contentsOfDirectoryAtPath:bundleDir error:nil]) {
+                    if (![entry hasPrefix:@".jbroot-"]) continue;
+                    NSString *p = [[bundleDir stringByAppendingPathComponent:entry]
+                        stringByAppendingPathComponent:@"var/lib/dpkg/status"];
+                    if (![statusPaths containsObject:p]) [statusPaths addObject:p];
+                }
+            }
             BOOL valid = NO;
             for (NSString *statusPath in statusPaths) {
                 NSString *content = [NSString stringWithContentsOfFile:statusPath
@@ -9733,7 +9757,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
         if (isSpringBoard) {
             %init(G27_SBSystemApertureController);
             %init(G28_SBSystemActionPreviewCoordinator);
-            if (sb_hideChargingAlert) %init(G29_SBUIController); // gate hideChargingAlert
+            %init(G29_SBUIController); // hook 内判 disableLockScreenChargingWake，原版无条件装
             if (sb_notificationNoWakeEnabled) %init(G30_SBNCScreenController); // gate notificationNoWakeEnabled
             if (sb_notificationNoWakeEnabled) %init(G31_SBLockScreenNotificationListController); // gate notificationNoWakeEnabled
             if (sb_silentNotifs) %init(G32_SBNCSoundController); // gate silentNotifs
@@ -9754,13 +9778,13 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             if (sb_disableHomeStatusBarRightPullDown) %init(G47_SBGrabberTongue); // gate disableHomeStatusBarRightPullDown
             %init(G48_SBHomeGestureFinalDestinationSwitcherModifier);
             if (sb_disableTodayViewPullDownSearch) %init(G49_SBTodayViewController); // gate disableTodayViewPullDownSearch
-            if (sb_disableHomeScreenLongPress && sb_longPressToLock) %init(G50_SBIconController); // gate disableHomeScreenLongPress,longPressToLock
+            if (sb_disableHomeScreenLongPress || sb_longPressToLock) %init(G50_SBIconController); // gate disableHomeScreenLongPress,longPressToLock
             if (sb_disableOpenProtection) %init(G51_SBIconController); // gate disableOpenProtection
-            if (sb_disableOpenProtection) %init(G52_SBIconView); // gate disableOpenProtection
+            %init(G52_SBIconView); // 含 %new 阴影/Dock倒影/缩放方法，常驻组直调，必须常驻
             if (sb_disableOpenProtection) %init(G53_SBHIconManager); // gate disableOpenProtection
             if (sb_disableOpenProtection) %init(G54_SBUIController); // gate disableOpenProtection
             if (sb_disableOpenFolderBackground) %init(G55_SBFolderBackgroundView); // gate disableOpenFolderBackground
-            if (sb_hideFolderIconBackground) %init(G56_SBFolderIconImageView); // gate hideFolderIconBackground
+            %init(G56_SBFolderIconImageView); // 含 %new _systemBoxUpdateFirstAppOverlay，G219 直调，必须常驻
             if (sb_hideOpenFolderTitle) %init(G57_SBFolderView); // gate hideOpenFolderTitle
             if (sb_hideOpenFolderTitle) %init(G58_SBFolderTitleTextField); // gate hideOpenFolderTitle
             if (sb_desktopIconShadow) %init(G59_SBIconView); // gate desktopIconShadow
@@ -9798,8 +9822,8 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             if ((sb_changeDesktopIcons || sb_batchChangeDesktopIcons || sb_irregularChangeDesktopIcons)) %init(G91_SBLeafIcon); // gate batchChangeDesktopIcons,irregularChangeDesktopIcons
             if ((sb_changeDesktopIcons || sb_batchChangeDesktopIcons || sb_irregularChangeDesktopIcons)) %init(G92_SBHClockApplicationIconImageView); // gate batchChangeDesktopIcons,irregularChangeDesktopIcons
             if ((sb_changeDesktopIcons || sb_batchChangeDesktopIcons || sb_irregularChangeDesktopIcons)) %init(G93_SBHCalendarApplicationIcon); // gate batchChangeDesktopIcons,irregularChangeDesktopIcons
-            if ((sb_changeDesktopIcons || sb_batchChangeDesktopIcons || sb_irregularChangeDesktopIcons)) %init(G94_SBUIController); // gate batchChangeDesktopIcons,irregularChangeDesktopIcons
-            if ((sb_changeDesktopIcons || sb_batchChangeDesktopIcons || sb_irregularChangeDesktopIcons)) %init(G95_SBBacklightController); // gate batchChangeDesktopIcons,irregularChangeDesktopIcons
+            %init(G94_SBUIController); // 充电亮屏 fallback，hook 内判 disableLockScreenChargingWake // gate batchChangeDesktopIcons,irregularChangeDesktopIcons
+            %init(G95_SBBacklightController); // 充电亮屏 fallback，hook 内判 disableLockScreenChargingWake // gate batchChangeDesktopIcons,irregularChangeDesktopIcons
             if ((sb_changeDesktopIcons || sb_batchChangeDesktopIcons || sb_irregularChangeDesktopIcons)) %init(G96_SBHIconImageCache); // gate batchChangeDesktopIcons,irregularChangeDesktopIcons
             if ((sb_changeDesktopIcons || sb_batchChangeDesktopIcons || sb_irregularChangeDesktopIcons)) %init(G97_SBFolderIconImageCache); // gate batchChangeDesktopIcons,irregularChangeDesktopIcons
             if ((sb_changeDesktopIcons || sb_batchChangeDesktopIcons || sb_irregularChangeDesktopIcons)) %init(G98_SBFolderIconImageSharedCache); // gate batchChangeDesktopIcons,irregularChangeDesktopIcons
@@ -9831,7 +9855,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             if (sb_hideHomeBar) %init(G124_CSHomeAffordanceView); // gate hideHomeBar
             if (sb_autoDismissFaceID) %init(G125_SBDashBoardLockScreenEnvironment); // gate autoDismissFaceID
             if (sb_autoDismissFaceID) %init(G126_SBUIBiometricResource); // gate autoDismissFaceID
-            if (sb_openAppsAsPad) %init(G127_SBFluidSwitcherViewController); // gate openAppsAsPad
+            %init(G127_SBFluidSwitcherViewController); // 含 %new 清除按钮 action，常驻
             if (sb_forceZoomToSystemAperture) %init(G128_SBSwitcherModifier); // gate forceZoomToSystemAperture
             if (sb_magicInteractionAnimation) %init(G129_SBFluidSwitcherAnimationSettings); // gate magicInteractionAnimation
             if (sb_disconnectWiFiBT) %init(G130_BluetoothManager); // gate disconnectWiFiBT
@@ -9899,8 +9923,8 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             %init(G192_SBCoverSheetPrimarySlidingViewController);
             if (sb_hideAllBadges) %init(G193_SBDarkeningImageView); // gate hideAllBadges
             if (sb_hideAllBadges) %init(G194_SBIconBadgeView); // gate hideAllBadges
-            if (sb_desktopBadgeTint && sb_desktopBadgeCustom) %init(G195_SBIconBadgeView); // gate desktopBadgeTint,desktopBadgeCustom
-            if (sb_desktopBadgeTint && sb_desktopBadgeCustom) %init(G196_SBIcon); // gate desktopBadgeTint,desktopBadgeCustom
+            if (sb_desktopBadgeTint || sb_desktopBadgeCustom) %init(G195_SBIconBadgeView); // gate desktopBadgeTint,desktopBadgeCustom
+            if (sb_desktopBadgeTint || sb_desktopBadgeCustom) %init(G196_SBIcon); // gate desktopBadgeTint,desktopBadgeCustom
             if (sb_runIndicatorEnabled) %init(G197_SBIconListView); // gate runIndicatorEnabled
             if (sb_runIndicatorEnabled) %init(G198_SBIconView); // gate runIndicatorEnabled
             if (sb_hideHomePageDots) %init(G199_SBFolderView); // gate hideHomePageDots
@@ -9923,28 +9947,28 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             if (sb_enableFolder4x4) %init(G216_SBFloatyFolderView); // gate enableFolder4x4
             if (sb_enableFolder4x4) %init(G217_SBFolderBackgroundView); // gate enableFolder4x4
             if (sb_enableFolder4x4) %init(G218__SBIconGridWrapperView); // gate enableFolder4x4
-            if (sb_showFolderAsFirstIcon) %init(G219_SBFolderIconImageView); // gate showFolderAsFirstIcon
-            if (sb_showFolderAsFirstIcon) %init(G220_SBHIconManager); // gate showFolderAsFirstIcon
-            if (sb_showFolderAsFirstIcon) %init(G221_SBIconView); // gate showFolderAsFirstIcon
-            if (sb_showFolderAsFirstIcon) %init(G222_SBIconView); // gate showFolderAsFirstIcon
-            if (sb_showFolderAsFirstIcon) %init(G223_SBFolderController); // gate showFolderAsFirstIcon
+            if (sb_showFolderAsFirstIcon || sb_homeIconScale != 1.0) %init(G219_SBFolderIconImageView); // gate showFolderAsFirstIcon
+            if (sb_showFolderAsFirstIcon || sb_homeIconScale != 1.0) %init(G220_SBHIconManager); // gate showFolderAsFirstIcon
+            if (sb_showFolderAsFirstIcon || sb_homeIconScale != 1.0) %init(G221_SBIconView); // gate showFolderAsFirstIcon
+            if (sb_showFolderAsFirstIcon || sb_homeIconScale != 1.0) %init(G222_SBIconView); // gate showFolderAsFirstIcon
+            if (sb_showFolderAsFirstIcon || sb_homeIconScale != 1.0) %init(G223_SBFolderController); // gate showFolderAsFirstIcon
             if (sb_statusBarDateTimeEnabled) %init(G224_STUIStatusBarStringView); // gate statusBarDateTimeEnabled
             if (sb_statusBarDateTimeEnabled) %init(G225_STUIStatusBarTimeItem); // gate statusBarDateTimeEnabled
             if (sb_statusBarDateTimeEnabled) %init(G226_STUIStatusBarDisplayItem); // gate statusBarDateTimeEnabled
             if (sb_statusBarDateTimeEnabled) %init(G227__UIStatusBarStringView); // gate statusBarDateTimeEnabled
             if (sb_statusBarDateTimeEnabled) %init(G228__UIStatusBarTimeItem); // gate statusBarDateTimeEnabled
             if (sb_statusBarDateTimeEnabled) %init(G229__UIStatusBarDisplayItem); // gate statusBarDateTimeEnabled
-            if (sb_showFolderAsFirstIcon) %init(G230_CSProminentSubtitleDateView); // gate showFolderAsFirstIcon
-            if (sb_showFolderAsFirstIcon) %init(G231_SBFLockScreenDateSubtitleView); // gate showFolderAsFirstIcon
+            %init(G230_CSProminentSubtitleDateView); // hook 内判 lockScreenEnglishDateEnabled // gate showFolderAsFirstIcon
+            %init(G231_SBFLockScreenDateSubtitleView); // hook 内判 lockScreenEnglishDateEnabled // gate showFolderAsFirstIcon
             if (sb_hideLowBatteryAlert) %init(G232_SBAlertItemsController); // gate hideLowBatteryAlert
             if (sb_hideLowBatteryAlert) %init(G233_SBLowPowerAlertItem); // gate hideLowBatteryAlert
-            if (sb_showFolderAsFirstIcon) %init(G234_SBChargingSystemApertureElementProvider); // gate showFolderAsFirstIcon
-            if (sb_showFolderAsFirstIcon) %init(G235_SBLockScreenBatteryChargingViewController); // gate showFolderAsFirstIcon
-            if (sb_showFolderAsFirstIcon) %init(G236_SBUIController); // gate showFolderAsFirstIcon
-            if (sb_showFolderAsFirstIcon) %init(G237__UIStatusBarDataBatteryEntry); // gate showFolderAsFirstIcon
-            if (sb_showFolderAsFirstIcon) %init(G238_UIStatusBarBatteryPercentItemView); // gate showFolderAsFirstIcon
-            if (sb_showFolderAsFirstIcon) %init(G239_UIDevice); // gate showFolderAsFirstIcon
-            if (sb_showFolderAsFirstIcon) %init(G240_BCBatteryDevice); // gate showFolderAsFirstIcon
+            if (sb_hideChargingAlert) %init(G234_SBChargingSystemApertureElementProvider); // gate showFolderAsFirstIcon
+            if (sb_hideChargingAlert) %init(G235_SBLockScreenBatteryChargingViewController); // gate showFolderAsFirstIcon
+            if (sb_hideChargingAlert || (sb_fakeBatteryPercent >= 1 && sb_fakeBatteryPercent <= 100)) %init(G236_SBUIController); // gate showFolderAsFirstIcon
+            if (sb_fakeBatteryPercent >= 1 && sb_fakeBatteryPercent <= 100) %init(G237__UIStatusBarDataBatteryEntry); // gate showFolderAsFirstIcon
+            if (sb_fakeBatteryPercent >= 1 && sb_fakeBatteryPercent <= 100) %init(G238_UIStatusBarBatteryPercentItemView); // gate showFolderAsFirstIcon
+            if (sb_fakeBatteryPercent >= 1 && sb_fakeBatteryPercent <= 100) %init(G239_UIDevice); // gate showFolderAsFirstIcon
+            if (sb_fakeBatteryPercent >= 1 && sb_fakeBatteryPercent <= 100) %init(G240_BCBatteryDevice); // gate showFolderAsFirstIcon
         }
     }
 }

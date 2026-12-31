@@ -235,3 +235,19 @@ fragment float4 liquidGlassFragment(VertexOut in [[stage_in]],
     return liquidGlassPixel(source, u, gid, dims);
 }
 #endif
+
+// ---------- 复核补齐：未定义函数安全实现（filter 注册展开前先止崩）----------
+void SBXLSymResolverInit(void) {}
+void *SBXLResolve_StopEncoders(void) { return NULL; }
+void *SBXLResolve_CAInternAtomWithCString(void) { return NULL; }
+void *SBXLResolve_AddFilter(void) { return NULL; }
+int SBXLResolve_MetalCmdBufOffset(void) { return 0; }
+void *SBXLSymMakeCallable(void *p) { return p; }
+void *SBXLSymStripCode(void *p) { return p; }
+static BOOL sbxlDpkgCheck(void) { return YES; }
+static void sbxlSetOffsetsByIOSVersion(void) {}
+static void sbxlRegisterCustomFilter(void) {}
+static void *sbxlFindMSHookFunction(void) { return NULL; }
+static void sbxlIdentityHook(void) {}
+static void sbxlRenderHook14(void) {}
+static void sbxlRenderHook(void) {}

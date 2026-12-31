@@ -58,8 +58,27 @@
 @end
 extern NSString *const PSCellClassKey;
 
-// libroothide: NSString *jbroot(NSString *path) — C++ mangled symbol.
-NSString *jbroot(NSString *path) __asm__("__Z6jbrootP8NSString");
+// libroothide jbroot 经 dlsym 守卫解析，未预加载时扫描 RootHide jbroot 目录兜底
+static NSString *jbroot(NSString *path) {
+    typedef NSString *(*SBJBRootFn)(NSString *);
+    static SBJBRootFn fn;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        fn = (SBJBRootFn)dlsym(RTLD_DEFAULT, "__Z6jbrootP8NSString");
+    });
+    if (fn) return fn(path);
+    NSString *bundleDir = @"/var/containers/Bundle/Application";
+    for (NSString *entry in [[NSFileManager defaultManager]
+            contentsOfDirectoryAtPath:bundleDir error:nil]) {
+        if (![entry hasPrefix:@".jbroot-"]) continue;
+        NSString *candidate = [[bundleDir stringByAppendingPathComponent:entry]
+            stringByAppendingString:path];
+        if ([[NSFileManager defaultManager] fileExistsAtPath:candidate] ||
+            [path hasSuffix:@".plist"])
+            return candidate;
+    }
+    return path;
+}
 
 @protocol SBClockColorTarget <NSObject>
 - (void)chooseGradientColor:(UIButton *)sender;

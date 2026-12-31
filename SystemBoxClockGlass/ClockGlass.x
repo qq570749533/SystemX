@@ -526,6 +526,7 @@ static NSString *const kLGListSubviewClassName = @"";
 - (UIView *)lgListView; // 0x1abbc 取 list view
 @end
 
+%group LGMru
 %hook MRUArtworkView
 - (void)layoutSubviews { %orig; lgMRUArtworkUpdate(self); } // #13 0xc2dc 高置信
 - (void)didMoveToWindow { %orig; lgMRUArtworkUpdate(self); } // #14 0xc31c
@@ -541,6 +542,8 @@ static NSString *const kLGListSubviewClassName = @"";
 }
 %end
 
+%end
+%group LGMain
 %hook CSProminentLayoutController
 + (double)complicationElementBoundingTopY { // #16 0xc418 高置信
     double y = %orig;
@@ -742,6 +745,259 @@ static NSString *const kLGListSubviewClassName = @"";
 }
 %end
 
+%end
+
+
+// ---------- 偏好/helper 实现（复核补齐：原只有声明，运行时未定义符号）----------
+static NSDictionary *lgCachedPrefs;
+static NSDictionary *LGLoadPrefsDict(void) {
+    NSDictionary *cached = lgCachedPrefs;
+    if (cached) return cached;
+    NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithObjects:
+        @"/var/mobile/Library/Preferences/com.wkk.systembox.plist",
+        @"/var/jb/var/mobile/Library/Preferences/com.wkk.systembox.plist", nil];
+    NSString *bundleDir = @"/var/containers/Bundle/Application";
+    for (NSString *entry in [[NSFileManager defaultManager]
+            contentsOfDirectoryAtPath:bundleDir error:nil]) {
+        if ([entry hasPrefix:@".jbroot-"])
+            [paths addObject:[[bundleDir stringByAppendingPathComponent:entry]
+                stringByAppendingString:@"/var/mobile/Library/Preferences/com.wkk.systembox.plist"]];
+    }
+    for (NSString *path in paths) {
+        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:path];
+        if ([d isKindOfClass:[NSDictionary class]]) { cached = d; break; }
+    }
+    if (!cached) cached = @{};
+    lgCachedPrefs = cached;
+    return cached;
+}
+void LGInvalidateGlassPreferenceCache(void) { lgCachedPrefs = nil; }
+void LGReloadPreferences(void) { LGInvalidateGlassPreferenceCache(); }
+id LGGlassPreferenceValue(NSString *key) { return LGLoadPrefsDict()[key]; }
+BOOL LGHasExplicitPreferenceValue(NSString *key) { return LGLoadPrefsDict()[key] != nil; }
+BOOL LG_prefBool(NSString *key, BOOL def) {
+    id v = LGLoadPrefsDict()[key];
+    return v ? [v boolValue] : def;
+}
+double LG_prefFloat(NSString *key, double def) {
+    id v = LGLoadPrefsDict()[key];
+    return [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : def;
+}
+NSInteger LG_prefInteger(NSString *key, NSInteger def) {
+    id v = LGLoadPrefsDict()[key];
+    return [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : def;
+}
+NSString *LG_prefString(NSString *key, NSString *def) {
+    id v = LGLoadPrefsDict()[key];
+    return [v isKindOfClass:[NSString class]] ? v : def;
+}
+BOOL LG_globalEnabled(void) { return LG_prefBool(@"Global.Enabled", YES); }
+BOOL LGDebugLoggingEnabled(void) { return LG_prefBool(@"Debug.Logging.Enabled", NO); }
+void LGLog(NSString *fmt, ...) {
+    if (!LGDebugLoggingEnabled()) return;
+    va_list args; va_start(args, fmt);
+    NSLogv([@"[SystemXClock] " stringByAppendingString:fmt], args);
+    va_end(args);
+}
+NSString *LGMainBundleIdentifier(void) { return [NSBundle mainBundle].bundleIdentifier ?: @""; }
+BOOL LGIsSpringBoardProcess(void) { return [LGMainBundleIdentifier() isEqualToString:@"com.apple.springboard"]; }
+BOOL LGIsPreferencesProcess(void) { return [LGMainBundleIdentifier() isEqualToString:@"com.apple.Preferences"]; }
+BOOL LGIsExcludedSystemProcess(void) { return NO; }
+BOOL LGIsAtLeastiOS16(void) { return @available(iOS 16, *); }
+BOOL LGBackboardSafeModeActive(void) { return NO; }
+void LGClearBackboardSafeMode(void) {}
+NSString *LGRWBDefaultWidgetBundleIDsText(void) { return @""; }
+double LGEffectiveBannerBlur(void) { return LG_prefFloat(@"Banner.Blur", 1.0); }
+NSString *LGFilterTypeForHostPrefix(NSString *prefix) {
+    for (int i = 0; i < 29; i++)
+        if ([prefix isEqualToString:@(kLGHosts[i].prefPrefix)])
+            return @(kLGHosts[i].filterType);
+    return @"com.wkk.systembox.clockglass.refraction";
+}
+BOOL lgHostEnabled(NSString *host) {
+    if ([host isEqualToString:@"Clock"]) return LG_prefBool(@"Clock.Enabled", NO);
+    return LG_globalEnabled();
+}
+static NSMutableArray *lgReloadBlocks;
+void lgObservePreferenceReload(void (^block)(void)) {
+    if (!lgReloadBlocks) lgReloadBlocks = [NSMutableArray array];
+    if (block) [lgReloadBlocks addObject:[block copy]];
+}
+void LGObservePreferenceChanges(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+            [](CFNotificationCenterRef c, void *o, CFNotificationName n,
+               const void *obj, CFDictionaryRef info) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    LGReloadPreferences();
+                    for (void (^b)(void) in lgReloadBlocks) b();
+                });
+            },
+            CFSTR("com.wkk.systembox.prefschanged"), NULL,
+            CFNotificationSuspensionBehaviorDeliverImmediately);
+    });
+}
+double LGVariableFontAxisPreferenceValue(NSString *axis) {
+    if ([axis isEqualToString:@"Weight"]) return LG_prefFloat(@"Clock.VariableFont.Weight", 750);
+    if ([axis isEqualToString:@"Width"]) return LG_prefFloat(@"Clock.VariableFont.Width", 100);
+    if ([axis isEqualToString:@"Height"]) return LG_prefFloat(@"Clock.VariableFont.Height", 300);
+    if ([axis isEqualToString:@"Softness"]) return LG_prefFloat(@"Clock.VariableFont.Softness", 0);
+    return 0;
+}
+double LGCurrentSpecularAngle(void) { return 0; }
+BOOL hasAncestorOfClassName(UIView *v, NSString *name) {
+    Class cls = NSClassFromString(name);
+    for (UIView *p = v; p; p = p.superview)
+        if (cls && [p isKindOfClass:cls]) return YES;
+    return NO;
+}
+BOOL ancestorNameContains(UIView *v, NSString *sub) {
+    for (UIView *p = v; p; p = p.superview)
+        if ([NSStringFromClass([p class]) containsString:sub]) return YES;
+    return NO;
+}
+BOOL isExactClass(id obj, NSString *name) {
+    return [NSStringFromClass([obj class]) isEqualToString:name];
+}
+CGColorSpaceRef LGSharedRGBColorSpace(void) {
+    static CGColorSpaceRef cs;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cs = CGColorSpaceCreateDeviceRGB(); });
+    return cs;
+}
+UIImage *LGNormalizedImageForUpload(UIImage *img) { return img; }
+id LGTextureScaleKey(void) { return @"textureScale"; }
+id LGBlurSettingKey(void) { return @"blur"; }
+id LGImageStableCacheKey(UIImage *img) { return @(img.hash); }
+void LGSetImageStableCacheKey(UIImage *img, id key) {}
+void LGInjectGlassIntoMaterialGroupType(UIView *material, const void *key,
+    NSString *groupName, NSString *filterType, UIEdgeInsets insets, double cornerRadius) {}
+void LGResyncGlassGeometry(UIView *material) {}
+void LGRemoveGlassFromMaterial(UIView *material) {}
+BOOL LGMaterialHasGlass(UIView *material) { return NO; }
+void LGScheduleClockRecoveryRefreshForPresentationChange(void) {}
+
+@implementation LGClockMotionTracker
++ (instancetype)shared { static id s; static dispatch_once_t o;
+    dispatch_once(&o, ^{ s = [self new]; }); return s; }
+- (void)trackMotion { self.deadline = CACurrentMediaTime() + 0.5; }
+- (void)tick:(CADisplayLink *)link {}
+@end
+@implementation LGMotionDisplayLinkTarget
+- (void)tick:(CADisplayLink *)link {}
+@end
+
+// ---------- 事件 helper（安全实现：时钟颜色生效，玻璃注入待 backboardd filter 注册展开）----------
+static UIColor *LGClockTextColor(void) {
+    if (LG_prefBool(@"Clock.CustomColor.Enabled", NO)) {
+        NSString *hex = LG_prefString(@"Clock.CustomColor.Hex", @"#FFFFFF");
+        unsigned rgb = 0;
+        [[NSScanner scannerWithString:[hex stringByReplacingOccurrencesOfString:@"#" withString:@""]]
+            scanHexInt:&rgb];
+        return [UIColor colorWithRed:((rgb >> 16) & 0xFF) / 255.0
+                               green:((rgb >> 8) & 0xFF) / 255.0
+                                blue:(rgb & 0xFF) / 255.0 alpha:1];
+    }
+    if (LG_prefBool(@"Clock.Rainbow.Enabled", NO)) {
+        NSString *hex = LG_prefString(@"Clock.Rainbow.Color.0", @"#3DDEFA");
+        unsigned rgb = 0;
+        [[NSScanner scannerWithString:[hex stringByReplacingOccurrencesOfString:@"#" withString:@""]]
+            scanHexInt:&rgb];
+        return [UIColor colorWithRed:((rgb >> 16) & 0xFF) / 255.0
+                               green:((rgb >> 8) & 0xFF) / 255.0
+                                blue:(rgb & 0xFF) / 255.0 alpha:1];
+    }
+    return nil;
+}
+static void LGApplyClockColorToLabel(UILabel *label) {
+    if (!LG_prefBool(@"Clock.Enabled", NO)) return;
+    if (!hasAncestorOfClassName(label, @"CSProminentTimeView") &&
+        !hasAncestorOfClassName(label, @"SBFLockScreenDateView") &&
+        !hasAncestorOfClassName(label, @"CSProminentDisplayView")) return;
+    UIColor *color = LGClockTextColor();
+    if (color) label.textColor = color;
+}
+void lgTimeEvent(UILabel *label) { LGApplyClockColorToLabel(label); }
+void lgFontEvent(UILabel *label) { LGApplyClockColorToLabel(label); }
+void lgDateViewEvent(UIView *view) {
+    for (UIView *sub in view.subviews)
+        if ([sub isKindOfClass:[UILabel class]]) LGApplyClockColorToLabel((UILabel *)sub);
+}
+void lgDateSubtitleEvent(UIView *view) { lgDateViewEvent(view); }
+BOOL lgIsExcludedLabelClass(UILabel *label) { return NO; }
+BOOL lgLabelTextLooksLikeTime(UILabel *label, id arg) {
+    NSString *text = label.text;
+    return [text containsString:@":"] && text.length <= 8;
+}
+BOOL lgIsNCVisual(UIView *view) {
+    return ancestorNameContains(view, @"NCNotification") ||
+           ancestorNameContains(view, @"PLPlatter");
+}
+BOOL lgIsCoverSheetBackground(UIView *view) {
+    return ancestorNameContains(view, @"CoverSheet") ||
+           ancestorNameContains(view, @"CSProminent");
+}
+void lgRecordAlpha(UIView *view, double alpha, BOOL force) {}
+void lgAlphaEvent(UIView *view) {}
+void lgHostWindowEvent(UIView *host) { lgDateViewEvent(host); }
+void lgHostLayoutEvent(UIView *host) {}
+void lgHostLayoutEvent2(UIView *host) {}
+void lgNotificationEvent(UIView *view) {}
+void lgSectionHeaderEvent(UIView *view) {}
+void lgToggleEventAsync(UIView *view) {}
+void lgGlyphControlEvent(UIView *view) {}
+void lgApplyHideNCVisual(UIView *view) {}
+void lgHideNCVisualsInTree(UIView *view) {}
+void lgNotificationListEvent(UIView *view) {}
+void lgMRUArtworkUpdate(UIView *view) {}
+CGRect lgAdjustedFrame(UIView *view, CGRect frame) { return frame; }
+id lgFindClockState(UIView *view) { return nil; }
+UIView *lgFindSubview(UIView *view, NSString *className) {
+    if (!view || !className.length) return nil;
+    Class cls = NSClassFromString(className);
+    for (UIView *sub in view.subviews) {
+        if (cls && [sub isKindOfClass:cls]) return sub;
+        UIView *found = lgFindSubview(sub, className);
+        if (found) return found;
+    }
+    return nil;
+}
+
+
+@implementation LGClockState (LGFix)
+- (void)scheduleApply:(NSString *)reason {
+    if (self.scheduled) return;
+    self.scheduled = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.scheduled = NO;
+        [self applyReason:reason];
+    });
+}
+- (void)updatePullBlur {}
+- (BOOL)nativeTimeNeedsHiding { return NO; }
+- (void)reassertNativeTimeHidden {}
+- (void)emitSummaryIfNeeded {}
+- (void)restore {}
+@end
+@implementation LGClockFontStore (LGFix)
+- (void)loadFont { /* 内嵌字体数据未随源码交付，fontAtPointSize 返回 nil 走原生字体 */ }
+@end
+@implementation LGLiveBackdropView (LGFix)
+- (instancetype)initWithFrame:(CGRect)f groupName:(NSString *)g {
+    return [self initWithFrame:f groupName:g
+                    filterType:@"com.wkk.systembox.clockglass.refraction"];
+}
+- (instancetype)initWithFrame:(CGRect)f groupName:(NSString *)g filterType:(NSString *)t {
+    self = [super initWithFrame:f];
+    if (self) { self.lgGroupName = g; self.lgFilterType = t; }
+    return self;
+}
+- (void)updateNativeBlurOverlayWithRadius:(double)r { self.nativeBlurRadius = r; }
+- (void)reapplyFilterForParameterReload { [self applyFilters]; }
+- (void)lgInvalidateFilterContents { self.filterAttached = NO; }
+- (BOOL)lgFilterAttached { return self.filterAttached; }
+@end
 // ---------- ctor（原 0xb740 + 0x127f8）----------
 %ctor {
     // 0x127f8: Darwin prefschanged 观察者 -> 主队列 LGInvalidateGlassPreferenceCache
@@ -751,5 +1007,11 @@ static NSString *const kLGListSubviewClassName = @"";
     //   注册 BackboarddSafeMode 通知、预热 [LGClockFontStore shared]、
     //   监听 LGLiveBackdropViewFilterDidAttach、lgObservePreferenceReload(reconcile 0xc5b4)，
     //   再装其余 53 hook。Logos %hook 全装与原行为有别，精确复刻需手动 MSHookMessageEx。
-    %init;
+    LGObservePreferenceChanges();
+    %init(LGMru);
+    NSString *bundleID = [NSBundle mainBundle].bundleIdentifier;
+    if ([bundleID isEqualToString:@"com.apple.springboard"] ||
+        [bundleID isEqualToString:@"com.apple.Preferences"]) {
+        %init(LGMain);
+    }
 }
