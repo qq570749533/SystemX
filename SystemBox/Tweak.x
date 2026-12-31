@@ -2853,14 +2853,24 @@ static const void *kSBXWhiteSlider = &kSBXWhiteSlider;
 static const void *kSBXNightSlider = &kSBXNightSlider;
 static const void *kSBXWhiteButtonVC = &kSBXWhiteButtonVC;
 static const void *kSBXNightButtonVC = &kSBXNightButtonVC;
+static const void *kSBXAutoBrightButtonVC = &kSBXAutoBrightButtonVC;
+static const void *kSBXAutoLockButtonVC = &kSBXAutoLockButtonVC;
+static const void *kSBXNativeNightFooterView = &kSBXNativeNightFooterView;
+static NSTimeInterval sbx_whiteUserSetAt = 0;
+static NSTimeInterval sbx_nightUserSetAt = 0;
+static long long sbx_prevMaxInactivity = 0;
 static const void *kSBXNativeSliderFrame = &kSBXNativeSliderFrame;
 static const void *kSBXSliderEditing = &kSBXSliderEditing;
 static const void *kSBXOurSliderTag = &kSBXOurSliderTag;
 
 typedef BOOL (*SBXAXSGetEnabledFn)(void);
 typedef void (*SBXAXSSetEnabledFn)(BOOL);
-typedef float (*SBXMAGetIntensityFn)(void);
-typedef void (*SBXMASetIntensityFn)(float);
+typedef double (*SBXMAGetIntensityFn)(void);
+typedef void (*SBXMASetIntensityFn)(double);
+typedef BOOL (*SBXAutoBrightGetFn)(void);
+typedef void (*SBXAutoBrightSetFn)(BOOL);
+static SBXAutoBrightGetFn sbxAXSAutoBrightness = NULL;
+static SBXAutoBrightSetFn sbxBKSSetAutoBrightness = NULL;
 static SBXAXSGetEnabledFn sbxAXSGetWhitePoint = NULL;
 static SBXAXSSetEnabledFn sbxAXSSetWhitePoint = NULL;
 static SBXMAGetIntensityFn sbxMAGetWhiteIntensity = NULL;
@@ -2879,10 +2889,14 @@ static void SBXResolveBrightnessAPIs(void) {
     if (!sbxAXSGetWhitePoint || !sbxAXSSetWhitePoint) {
         void *h = dlopen("/usr/lib/libAccessibility.dylib", RTLD_LAZY);
         if (h) {
+            // 原包导入符号 __AXS...(C 名带下划线),dlsym 少下划线恒 NULL:
+            // 白点开关恒关、左滑条恒 0% 弹回的根因
             if (!sbxAXSGetWhitePoint)
-                sbxAXSGetWhitePoint = (SBXAXSGetEnabledFn)dlsym(h, "AXSReduceWhitePointEnabled");
+                sbxAXSGetWhitePoint = (SBXAXSGetEnabledFn)dlsym(h, "_AXSReduceWhitePointEnabled");
             if (!sbxAXSSetWhitePoint)
-                sbxAXSSetWhitePoint = (SBXAXSSetEnabledFn)dlsym(h, "AXSSetReduceWhitePointEnabled");
+                sbxAXSSetWhitePoint = (SBXAXSSetEnabledFn)dlsym(h, "_AXSSetReduceWhitePointEnabled");
+            if (!sbxAXSAutoBrightness)
+                sbxAXSAutoBrightness = (SBXAutoBrightGetFn)dlsym(h, "_AXSAutoBrightnessEnabled");
         }
     }
     if (!sbxMAGetWhiteIntensity || !sbxMASetWhiteIntensity) {
@@ -2893,6 +2907,10 @@ static void SBXResolveBrightnessAPIs(void) {
             if (!sbxMASetWhiteIntensity)
                 sbxMASetWhiteIntensity = (SBXMASetIntensityFn)dlsym(h, "MADisplayFilterPrefSetReduceWhitePointIntensity");
         }
+    }
+    if (!sbxBKSSetAutoBrightness) {
+        void *h = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_LAZY);
+        if (h) sbxBKSSetAutoBrightness = (SBXAutoBrightSetFn)dlsym(h, "BKSDisplayBrightnessSetAutoBrightnessEnabled");
     }
     if (!sbxCBClient) {
         dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness", RTLD_LAZY);
@@ -2955,13 +2973,13 @@ static BOOL SBXWhitePointEnabled(void) {
 // 原包反向映射:滑条上=强度小,值=1-(强度-0.25)/0.75
 static float SBXWhitePointSliderValue(void) {
     if (!SBXWhitePointAvailable()) return 0;
-    float intensity = sbxMAGetWhiteIntensity();
-    if (!isfinite(intensity)) intensity = 0.25f;
-    return MAX(0.0f, MIN(1.0f, 1.0f - (intensity - 0.25f) / 0.75f));
+    double intensity = sbxMAGetWhiteIntensity(); // 原包 double,写 float 读到垃圾值
+    if (!isfinite(intensity)) intensity = 0.25;
+    return MAX(0.0f, MIN(1.0f, (float)(1.0 - (intensity - 0.25) / 0.75)));
 }
 static void SBXSetWhitePointSliderValue(float value) {
     if (!SBXWhitePointAvailable() || !isfinite(value)) return;
-    float intensity = 0.25f + (1.0f - MAX(0.0f, MIN(1.0f, value))) * 0.75f;
+    double intensity = 0.25 + (1.0 - MAX(0.0f, MIN(1.0f, value))) * 0.75;
     sbxMASetWhiteIntensity(intensity);
     if (!sbxAXSGetWhitePoint()) sbxAXSSetWhitePoint(YES); // 滑动即开启
 }
@@ -2982,21 +3000,113 @@ static float SBXNightShiftStrength(void) {
     return MAX(0.0f, MIN(1.0f, strength));
 }
 static BOOL SBXNightShiftEnabled(void) {
-    if (!SBXNightShiftAvailable()) return NO;
+    if (SBXNightShiftAvailable()) {
+        @try {
+            SEL getSel = NSSelectorFromString(@"getEnabled:");
+            if ([sbxCBClient respondsToSelector:getSel]) {
+                BOOL enabled = NO;
+                BOOL ok = ((BOOL (*)(id, SEL, BOOL *))objc_msgSend)(sbxCBClient, getSel, &enabled);
+                if (ok) return enabled;
+            }
+            for (NSString *name in @[@"isEnabled", @"blueLightReductionEnabled"]) {
+                SEL sel = NSSelectorFromString(name);
+                if ([sbxCBClient respondsToSelector:sel])
+                    return ((BOOL (*)(id, SEL))objc_msgSend)(sbxCBClient, sel);
+            }
+        } @catch (__unused NSException *e) {}
+    }
+    // 兜底:镜像原生 footer 夜览钮副标题(原包夜览钮就是原生钮,状态系统刷)
     @try {
-        for (NSString *name in @[@"isEnabled", @"enabled", @"blueLightReductionEnabled"]) {
-            SEL sel = NSSelectorFromString(name);
-            if ([sbxCBClient respondsToSelector:sel])
-                return ((BOOL (*)(id, SEL))objc_msgSend)(sbxCBClient, sel);
-        }
-        SEL getSel = NSSelectorFromString(@"getEnabled:");
-        if ([sbxCBClient respondsToSelector:getSel]) {
-            BOOL enabled = NO;
-            BOOL ok = ((BOOL (*)(id, SEL, BOOL *))objc_msgSend)(sbxCBClient, getSel, &enabled);
-            return ok && enabled;
+        id vc = sbx_displayVC;
+        for (NSString *key in @[@"_footerButtons", @"footerButtons", @"_buttons", @"buttons"]) {
+            id arr = nil;
+            @try { arr = [vc valueForKey:key]; } @catch (__unused NSException *e) {}
+            if (![arr isKindOfClass:[NSArray class]]) continue;
+            for (id btn in arr) {
+                NSString *title = nil, *subtitle = nil;
+                @try { title = [btn valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+                if (![title isKindOfClass:[NSString class]]) continue;
+                if (![title containsString:@"夜览"] &&
+                    ![title localizedCaseInsensitiveContainsString:@"Night"]) continue;
+                @try { subtitle = [btn valueForKey:@"subtitle"]; } @catch (__unused NSException *e) {}
+                if ([subtitle isKindOfClass:[NSString class]])
+                    return [subtitle containsString:@"打开"] ||
+                           [subtitle localizedCaseInsensitiveContainsString:@"On"];
+            }
         }
     } @catch (__unused NSException *e) {}
     return NO;
+}
+static BOOL SBXAutoBrightnessEnabled(void) {
+    SBXResolveBrightnessAPIs();
+    return sbxAXSAutoBrightness && sbxAXSAutoBrightness();
+}
+static void SBXSetAutoBrightnessEnabled(BOOL enabled) {
+    SBXResolveBrightnessAPIs();
+    if (sbxBKSSetAutoBrightness) sbxBKSSetAutoBrightness(enabled);
+}
+// 自动锁定钮:maxInactivity 永不=INT_MAX,开=恢复上次有限值(无记录 300 秒)
+static id SBXMCConnection(NSString **settingOut) {
+    static id conn = nil;
+    static NSString *setting = nil;
+    if (!conn) {
+        void *h = dlopen("/System/Library/PrivateFrameworks/ManagedConfiguration.framework/ManagedConfiguration", RTLD_LAZY);
+        if (h) {
+            Class cls = NSClassFromString(@"MCProfileConnection");
+            if (cls) {
+                @try { conn = ((id (*)(id, SEL))objc_msgSend)(cls, @selector(sharedConnection)); }
+                @catch (__unused NSException *e) {}
+                setting = @"maxInactivity";
+                NSString * __unsafe_unretained *sym =
+                    (NSString * __unsafe_unretained *)dlsym(h, "MCFeatureAutoLockTime");
+                if (sym && *sym) setting = *sym;
+            }
+        }
+    }
+    if (settingOut) *settingOut = setting;
+    return conn;
+}
+static long long SBXMaxInactivity(void) {
+    NSString *setting = nil;
+    id conn = SBXMCConnection(&setting);
+    if (!conn || !setting) return -1;
+    id cur = nil;
+    @try { cur = [conn performSelector:@selector(effectiveValueForSetting:) withObject:setting]; }
+    @catch (__unused NSException *e) { return -1; }
+    if ([cur isKindOfClass:[NSNumber class]]) return [cur longLongValue];
+    if ([cur isKindOfClass:[NSDictionary class]] &&
+        [cur[@"value"] isKindOfClass:[NSNumber class]])
+        return [cur[@"value"] longLongValue];
+    return -1;
+}
+static BOOL SBXAutoLockEnabled(void) {
+    long long v = SBXMaxInactivity();
+    if (v > 0 && v < 2147483647LL) sbx_prevMaxInactivity = v;
+    return v > 0 && v < 2147483647LL;
+}
+static void SBXSetAutoLockEnabled(BOOL enabled) {
+    NSString *setting = nil;
+    id conn = SBXMCConnection(&setting);
+    SEL sel = @selector(setValue:forSetting:passcode:completion:);
+    if (!conn || !setting || ![conn respondsToSelector:sel]) return;
+    long long cur = SBXMaxInactivity();
+    if (cur > 0 && cur < 2147483647LL) sbx_prevMaxInactivity = cur;
+    NSNumber *val = enabled ? @(sbx_prevMaxInactivity > 0 ? sbx_prevMaxInactivity : 300)
+                            : @2147483647LL;
+    @try {
+        NSMethodSignature *sig = [conn methodSignatureForSelector:sel];
+        NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+        inv.target = conn;
+        inv.selector = sel;
+        [inv setArgument:&val atIndex:2];
+        [inv setArgument:&setting atIndex:3];
+        id passcode = nil;
+        [inv setArgument:&passcode atIndex:4];
+        void (^completion)(void) = ^{};
+        [inv setArgument:&completion atIndex:5];
+        [inv retainArguments];
+        [inv invoke];
+    } @catch (__unused NSException *e) {}
 }
 static void SBXSetNightShiftEnabled(BOOL enabled) {
     if (!SBXNightShiftAvailable()) return;
@@ -3182,12 +3292,14 @@ static void SBXUpdateSideButtonVC(id btnVC, BOOL enabled) {
         if ([btnVC respondsToSelector:subtitleSel])
             ((void (*)(id, SEL, id))objc_msgSend)(
                 btnVC, subtitleSel, enabled ? @"打开" : @"关闭");
-        SEL highlightSel = NSSelectorFromString(@"setHighlighted:");
-        if ([btnVC respondsToSelector:highlightSel])
-            ((void (*)(id, SEL, BOOL))objc_msgSend)(btnVC, highlightSel, enabled);
-        UIView *view = SBXButtonVCView(btnVC);
-        if (view && [view respondsToSelector:highlightSel])
-            ((void (*)(id, SEL, BOOL))objc_msgSend)(view, highlightSel, enabled);
+        // 原包状态:setEnabled: 控高亮色(setHighlighted: 无效致恒彩色),
+        // setUseAlternateBackground:NO,副标题打开/关闭
+        SEL enabledSel = NSSelectorFromString(@"setEnabled:");
+        if ([btnVC respondsToSelector:enabledSel])
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(btnVC, enabledSel, enabled);
+        SEL altSel = NSSelectorFromString(@"setUseAlternateBackground:");
+        if ([btnVC respondsToSelector:altSel])
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(btnVC, altSel, NO);
     } @catch (__unused NSException *e) {}
 }
 // 原生 glyph package 显隐:启用且布局成功才藏,关开关/布局失败恢复
@@ -3230,14 +3342,21 @@ static void SBXRefreshBrightnessValues(id vc) {
     if (!vc) return;
     id white = objc_getAssociatedObject(vc, kSBXWhiteSlider);
     id night = objc_getAssociatedObject(vc, kSBXNightSlider);
-    if (white && !objc_getAssociatedObject(white, kSBXSliderEditing))
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (white && !objc_getAssociatedObject(white, kSBXSliderEditing) &&
+        now - sbx_whiteUserSetAt > 1.0)
         SBXSetSliderValue(white, SBXWhitePointSliderValue());
-    if (night && !objc_getAssociatedObject(night, kSBXSliderEditing))
+    if (night && !objc_getAssociatedObject(night, kSBXSliderEditing) &&
+        now - sbx_nightUserSetAt > 1.0)
         SBXSetSliderValue(night, SBXNightShiftStrength());
     SBXUpdateSideButtonVC(objc_getAssociatedObject(vc, kSBXWhiteButtonVC),
                           SBXWhitePointEnabled());
     SBXUpdateSideButtonVC(objc_getAssociatedObject(vc, kSBXNightButtonVC),
                           SBXNightShiftEnabled());
+    SBXUpdateSideButtonVC(objc_getAssociatedObject(vc, kSBXAutoBrightButtonVC),
+                          SBXAutoBrightnessEnabled());
+    SBXUpdateSideButtonVC(objc_getAssociatedObject(vc, kSBXAutoLockButtonVC),
+                          SBXAutoLockEnabled());
     // 左右百分比:值没变时 setValue: 早退不触发 hook,这里补刷一次
     if (white) SBHelper_0x390d8(white);
     if (night) SBHelper_0x390d8(night);
@@ -3272,6 +3391,11 @@ static void SBXLayoutBrightnessSliders(id vc) {
         id nightBtnVC = objc_getAssociatedObject(vc, kSBXNightButtonVC);
         UIView *whiteBtnView = SBXButtonVCView(whiteBtnVC);
         UIView *nightBtnView = SBXButtonVCView(nightBtnVC);
+        id autoBrightBtnVC = objc_getAssociatedObject(vc, kSBXAutoBrightButtonVC);
+        id autoLockBtnVC = objc_getAssociatedObject(vc, kSBXAutoLockButtonVC);
+        UIView *autoBrightBtnView = SBXButtonVCView(autoBrightBtnVC);
+        UIView *autoLockBtnView = SBXButtonVCView(autoLockBtnVC);
+        UIView *nativeNightFooter = objc_getAssociatedObject(vc, kSBXNativeNightFooterView);
         UIView *whiteMat = objc_getAssociatedObject(vc, kSBXWhiteMaterial);
         UIView *nightMat = objc_getAssociatedObject(vc, kSBXNightMaterial);
         if (!sb_brightnessEnhanceEnabled) {
@@ -3279,10 +3403,14 @@ static void SBXLayoutBrightnessSliders(id vc) {
             for (UIView *v in @[white ?: [NSNull null], night ?: [NSNull null],
                                 whiteBtnView ?: [NSNull null],
                                 nightBtnView ?: [NSNull null],
+                                autoBrightBtnView ?: [NSNull null],
+                                autoLockBtnView ?: [NSNull null],
                                 whiteMat ?: [NSNull null], nightMat ?: [NSNull null]])
                 if ([v isKindOfClass:[UIView class]]) [v setHidden:YES];
             if (white) SBHelper_0x390d8(white); // 左右百分比一并隐藏
             if (night) SBHelper_0x390d8(night);
+            if ([nativeNightFooter isKindOfClass:[UIView class]])
+                [nativeNightFooter setHidden:NO];
             SBXSetPackageViewHidden(vc, NO);
             return;
         }
@@ -3314,6 +3442,25 @@ static void SBXLayoutBrightnessSliders(id vc) {
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             nightBtnView = SBXButtonVCView(nightBtnVC);
         }
+        // 补自动亮度(顶中,绿,sun.max.fill)+自动锁定(底中,lock.open.fill)
+        if (!autoBrightBtnVC) {
+            autoBrightBtnVC = SBXMakeSideButtonVC(vc, @"sun.max.fill", @"自动亮度调节",
+                                                  [UIColor systemGreenColor],
+                                                  @selector(sbx_autoBrightnessButtonPressed:));
+            if (autoBrightBtnVC)
+                objc_setAssociatedObject(vc, kSBXAutoBrightButtonVC, autoBrightBtnVC,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            autoBrightBtnView = SBXButtonVCView(autoBrightBtnVC);
+        }
+        if (!autoLockBtnVC) {
+            autoLockBtnVC = SBXMakeSideButtonVC(vc, @"lock.open.fill", @"自动锁定",
+                                                [UIColor systemBlueColor],
+                                                @selector(sbx_autoLockButtonPressed:));
+            if (autoLockBtnVC)
+                objc_setAssociatedObject(vc, kSBXAutoLockButtonVC, autoLockBtnVC,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            autoLockBtnView = SBXButtonVCView(autoLockBtnVC);
+        }
         if (!whiteMat && white) {
             whiteMat = SBXMakeSideMaterial();
             if (whiteMat) objc_setAssociatedObject(vc, kSBXWhiteMaterial, whiteMat, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -3339,8 +3486,12 @@ static void SBXLayoutBrightnessSliders(id vc) {
             for (UIView *v in @[white ?: [NSNull null], night ?: [NSNull null],
                                 whiteBtnView ?: [NSNull null],
                                 nightBtnView ?: [NSNull null],
+                                autoBrightBtnView ?: [NSNull null],
+                                autoLockBtnView ?: [NSNull null],
                                 whiteMat ?: [NSNull null], nightMat ?: [NSNull null]])
                 if ([v isKindOfClass:[UIView class]]) [v setHidden:YES];
+            if ([nativeNightFooter isKindOfClass:[UIView class]])
+                [nativeNightFooter setHidden:NO];
             SBXSetPackageViewHidden(vc, NO);
             return;
         }
@@ -3403,13 +3554,61 @@ static void SBXLayoutBrightnessSliders(id vc) {
                            top - H / 12.0 - btnSize.height,
                            btnSize.width, btnSize.height));
         }
+        // 自动亮度顶中:底边贴左右钮顶边(照正确图高一截)
+        if ([autoBrightBtnView isKindOfClass:[UIView class]]) {
+            CGSize sz = SBXSideButtonSize(vc, autoBrightBtnView);
+            CGFloat sideBtnTop = CGRectGetMinY(whiteFrame) - H / 12.0 -
+                SBXSideButtonSize(vc, whiteBtnView).height;
+            SBXSetFrameIfNeeded(autoBrightBtnView,
+                CGRectMake(cx - sz.width / 2.0, sideBtnTop - sz.height - 2,
+                           sz.width, sz.height));
+        }
+        // 自动锁定底中:盖原生 footer 夜览钮同 frame 并藏它(夜览已在顶右);
+        // 找不到 footer 数组就放滑条下方居中
+        if ([autoLockBtnView isKindOfClass:[UIView class]]) {
+            CGRect lockFrame = CGRectZero;
+            @try {
+                for (NSString *key in @[@"_footerButtons", @"footerButtons"]) {
+                    id arr = nil;
+                    @try { arr = [vc valueForKey:key]; } @catch (__unused NSException *e) {}
+                    if (![arr isKindOfClass:[NSArray class]] || arr.count < 2) continue;
+                    for (id btn in arr) {
+                        NSString *title = nil;
+                        @try { title = [btn valueForKey:@"title"]; }
+                        @catch (__unused NSException *e) {}
+                        if (![title isKindOfClass:[NSString class]]) continue;
+                        if (![title containsString:@"夜览"] &&
+                            ![title localizedCaseInsensitiveContainsString:@"Night"]) continue;
+                        UIView *fv = SBXButtonVCView(btn);
+                        if (!fv || !fv.superview) continue;
+                        lockFrame = [fv.superview convertRect:fv.frame toView:root];
+                        nativeNightFooter = fv;
+                        objc_setAssociatedObject(vc, kSBXNativeNightFooterView, fv,
+                                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        break;
+                    }
+                    if (!CGRectIsEmpty(lockFrame)) break;
+                }
+            } @catch (__unused NSException *e) {}
+            if (CGRectIsEmpty(lockFrame)) {
+                CGSize sz = SBXSideButtonSize(vc, autoLockBtnView);
+                lockFrame = CGRectMake(cx - sz.width / 2.0,
+                                       cy + sliderH / 2.0 + H / 12.0,
+                                       sz.width, sz.height);
+            } else if ([nativeNightFooter isKindOfClass:[UIView class]]) {
+                [nativeNightFooter setHidden:YES];
+            }
+            SBXSetFrameIfNeeded(autoLockBtnView, lockFrame);
+        }
         // 层级:材质垫底,滑条其上,按钮最上;原生滑条在父级容器全程不碰。
         // 布局成功才藏原生 glyph package(只藏它一个,不全树扫描,
         // 会误伤 footer 圆钮 glyph)
         for (UIView *v in @[whiteMat ?: [NSNull null], nightMat ?: [NSNull null],
                             white ?: [NSNull null], night ?: [NSNull null],
                             whiteBtnView ?: [NSNull null],
-                            nightBtnView ?: [NSNull null]]) {
+                            nightBtnView ?: [NSNull null],
+                            autoBrightBtnView ?: [NSNull null],
+                            autoLockBtnView ?: [NSNull null]]) {
             if (![v isKindOfClass:[UIView class]]) continue;
             if (v.superview != root) [root addSubview:v];
             [root bringSubviewToFront:v];
@@ -3425,10 +3624,15 @@ static void SBXLayoutBrightnessSliders(id vc) {
 
 // 展开页 VC 上的动作方法(运行时加到 CCUIDisplayBackgroundViewController)
 static void sbx_whitePointSliderChanged(id self, SEL _cmd, id sender) {
+    sbx_whiteUserSetAt = [NSDate timeIntervalSinceReferenceDate];
     SBXSetWhitePointSliderValue(SBXSliderValue(sender));
-    SBXRefreshBrightnessValues(self);
+    // 拖动中不回读刷滑条(MA 偏好回读滞后会弹回),只刷按钮/百分比
+    SBXUpdateSideButtonVC(objc_getAssociatedObject(self, kSBXWhiteButtonVC),
+                          SBXWhitePointEnabled());
+    SBHelper_0x390d8(sender);
 }
 static void sbx_nightShiftSliderChanged(id self, SEL _cmd, id sender) {
+    sbx_nightUserSetAt = [NSDate timeIntervalSinceReferenceDate];
     SBXSetNightShiftStrength(SBXSliderValue(sender), NO);
     SBXUpdateSideButtonVC(objc_getAssociatedObject(self, kSBXNightButtonVC),
                           SBXNightShiftEnabled());
@@ -3449,6 +3653,17 @@ static void sbx_whitePointButtonPressed(id self, SEL _cmd, id sender) {
 static void sbx_nightShiftButtonPressed(id self, SEL _cmd, id sender) {
     SBXSetNightShiftEnabled(!SBXNightShiftEnabled());
     SBXRefreshBrightnessValues(self);
+}
+static void sbx_autoBrightnessButtonPressed(id self, SEL _cmd, id sender) {
+    SBXSetAutoBrightnessEnabled(!SBXAutoBrightnessEnabled());
+    SBXRefreshBrightnessValues(self);
+}
+static void sbx_autoLockButtonPressed(id self, SEL _cmd, id sender) {
+    SBXSetAutoLockEnabled(!SBXAutoLockEnabled());
+    SBXRefreshBrightnessValues(self);
+    // MC 写入异步,稍后补刷状态
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ SBXRefreshBrightnessValues(self); });
 }
 
 static IMP sbx_origDisplayUpdateConstraints = NULL;
@@ -3519,6 +3734,10 @@ static BOOL SBXInstallBrightnessHooks(void) {
                     (IMP)sbx_whitePointButtonPressed, "v@:@");
     class_addMethod(cls, @selector(sbx_nightShiftButtonPressed:),
                     (IMP)sbx_nightShiftButtonPressed, "v@:@");
+    class_addMethod(cls, @selector(sbx_autoBrightnessButtonPressed:),
+                    (IMP)sbx_autoBrightnessButtonPressed, "v@:@");
+    class_addMethod(cls, @selector(sbx_autoLockButtonPressed:),
+                    (IMP)sbx_autoLockButtonPressed, "v@:@");
     BOOL ok = SBXSwizzleOwn(cls, @selector(viewDidLoad),
                             (IMP)sbx_displayViewDidLoad, &sbx_origDisplayViewDidLoad);
     ok = SBXSwizzleOwn(cls, @selector(viewWillAppear:),
