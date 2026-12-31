@@ -2,7 +2,7 @@
 set -euo pipefail
 SDK="$1"
 LOGOS="$2"
-CFLAGS="-arch arm64e -isysroot $SDK -miphoneos-version-min=16.0 -O2 -fobjc-arc -Ivendor/include -include vendor/include/compat.h -Wno-deprecated-declarations -Wno-unused-variable -Wno-unused-function -Wno-objc-root-class -ferror-limit=0 -Wno-unknown-warning-option -Wno-error=objc-method-access -Wno-error=objc-forward-class -Wno-error=arc-performSelector-leaks"
+CFLAGS="-arch arm64e -isysroot $SDK -miphoneos-version-min=16.0 -O2 -fobjc-arc -Ivendor/include -Ivendor -include vendor/include/compat.h -Wno-deprecated-declarations -Wno-unused-variable -Wno-unused-function -Wno-objc-root-class -ferror-limit=0 -Wno-unknown-warning-option -Wno-error=objc-method-access -Wno-error=objc-forward-class -Wno-error=arc-performSelector-leaks"
 LDFLAGS="-undefined dynamic_lookup"
 rm -rf build
 mkdir -p build/gen build/root/Library/MobileSubstrate/DynamicLibraries \
@@ -19,7 +19,7 @@ build_tweak() {
   codesign -f -s - "build/root/Library/MobileSubstrate/DynamicLibraries/$name.dylib"
 }
 
-build_tweak SystemBox SystemBox/Tweak.x \
+build_tweak SystemBox SystemBox/Tweak.x vendor/fishhook/fishhook.c \
   -framework UIKit -framework QuartzCore -framework CoreGraphics \
   -framework CoreImage -framework CoreMotion -framework Photos \
   -framework PhotosUI -framework AudioToolbox
