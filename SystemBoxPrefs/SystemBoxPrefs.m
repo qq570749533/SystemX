@@ -145,7 +145,8 @@ static NSSet<NSString *> *SBXPrefWhitelist(void) {
             @"twoFingerDoubleTapClearNotifications", @"unlockZoomScale",
             @"disableAppLibrary", @"folderExpandedTitleEnabled",
             @"folderExpandedTitleMode", @"folderMultiItemDrag",
-            @"widgetMultiItemDrag"]];
+            @"widgetMultiItemDrag", @"disablePullDownSearch",
+            @"hideFolderTitleBackground"]];
     });
     return keys;
 }
@@ -211,7 +212,8 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
             @"screenRecordingDND", @"touch3DAcceleration",
             @"twoFingerDoubleTapClearNotifications", @"unlockZoomScale",
             @"disableAppLibrary", @"folderExpandedTitleEnabled",
-            @"folderMultiItemDrag", @"widgetMultiItemDrag"];
+            @"folderMultiItemDrag", @"widgetMultiItemDrag",
+            @"disablePullDownSearch", @"hideFolderTitleBackground"];
         uint64_t mask = (uint64_t)1 << 63;
         for (NSUInteger i = 0; i < gateKeys.count && i < 63; i++) {
             id v = prefs[gateKeys[i]];

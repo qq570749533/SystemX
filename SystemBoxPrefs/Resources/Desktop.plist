@@ -30,7 +30,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>隐藏桌面底部搜索图标及椭圆背景并禁止点击；只能下拉搜索。</string>
+			<string>隐藏桌面底部搜索图标及椭圆背景并禁止点击。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -45,6 +45,26 @@
 			<string>隐藏桌面搜索图标</string>
 			<key>systemImage</key>
 			<string>magnifyingglass</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>启用后彻底隐藏下拉搜索：桌面与负一屏下拉不再呼出搜索、资源库下拉不再展开搜索，桌面搜索图标及椭圆背景一并隐藏。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.wkk.systembox</string>
+			<key>key</key>
+			<string>disablePullDownSearch</string>
+			<key>label</key>
+			<string>彻底隐藏下拉搜索</string>
+			<key>systemImage</key>
+			<string>magnifyingglass.circle.fill</string>
 		</dict>
 	</array>
 </dict>

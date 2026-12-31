@@ -231,6 +231,8 @@ static BOOL sb_folderMultiItemDrag; // folderMultiItemDrag default=NO
 static BOOL sb_folderExpandedTitleEnabled; // folderExpandedTitleEnabled default=NO
 static NSInteger sb_folderExpandedTitleMode; // 0=隐藏展开标题 1=自定展开标题
 static BOOL sb_disableAppLibrary; // disableAppLibrary default=NO
+static BOOL sb_hideFolderTitleBackground; // hideFolderTitleBackground default=NO
+static BOOL sb_disablePullDownSearch; // disablePullDownSearch default=NO
 
 // ---------- 偏好读取(对应 0x36148/0x36564/0x365bc/0x36870/0x368e8/0x17aec) ----------
 static NSDictionary *SBLoadPrefsDict(void) {
@@ -375,7 +377,8 @@ static NSArray<NSString *> *SBXGateKeys(void) {
             @"screenRecordingDND", @"touch3DAcceleration",
             @"twoFingerDoubleTapClearNotifications", @"unlockZoomScale",
             @"disableAppLibrary", @"folderExpandedTitleEnabled",
-            @"folderMultiItemDrag", @"widgetMultiItemDrag"];
+            @"folderMultiItemDrag", @"widgetMultiItemDrag",
+            @"disablePullDownSearch", @"hideFolderTitleBackground"];
     });
     return keys;
 }
@@ -467,7 +470,8 @@ static NSSet<NSString *> *SBXPrefWhitelist(void) {
             @"twoFingerDoubleTapClearNotifications", @"unlockZoomScale",
             @"disableAppLibrary", @"folderExpandedTitleEnabled",
             @"folderExpandedTitleMode", @"folderMultiItemDrag",
-            @"widgetMultiItemDrag"]];
+            @"widgetMultiItemDrag", @"disablePullDownSearch",
+            @"hideFolderTitleBackground"]];
     });
     return keys;
 }
@@ -556,6 +560,8 @@ static void SBLoadPrefs(void) {
     sb_folderExpandedTitleEnabled = SBBool(d, @"folderExpandedTitleEnabled");
     sb_folderExpandedTitleMode = SBInt(d, @"folderExpandedTitleMode", 0, 0, 1);
     sb_disableAppLibrary = SBBool(d, @"disableAppLibrary");
+    sb_hideFolderTitleBackground = SBBool(d, @"hideFolderTitleBackground");
+    sb_disablePullDownSearch = SBBool(d, @"disablePullDownSearch");
     // 沙盒门控通道:SpringBoard 发布掩码,其它进程读掩码覆盖文件/域结果
     if ([[NSBundle mainBundle].bundleIdentifier
             isEqualToString:@"com.apple.springboard"]) {
@@ -4386,6 +4392,10 @@ static UIView *SBXSearchAccessoryForPill(UIView *pill) {
 static BOOL SBXSearchPillOnDesktop(UIView *pill) {
     return SBXSearchAccessoryForPill(pill) != nil;
 }
+static BOOL SBXSearchPillSuppressed(void) {
+    // 彻底隐藏下拉搜索时桌面搜索图标/椭圆一并藏,不留入口
+    return sb_hideDesktopSearchPill || sb_disablePullDownSearch;
+}
 static void SBXApplyAccessoryVisibility(UIView *accessory) {
     if (![accessory isKindOfClass:[UIView class]] ||
         SBXObjectIsDeallocating(accessory)) return;
@@ -4397,7 +4407,7 @@ static void SBXApplyAccessoryVisibility(UIView *accessory) {
     id pc = SBXMsg(accessory, @selector(pageControl));
     if (![bg isKindOfClass:[UIView class]]) bg = nil;
     if (![aux isKindOfClass:[UIView class]]) aux = nil;
-    if (!sb_hideDesktopSearchPill) {
+    if (!SBXSearchPillSuppressed()) {
         for (UIView *v in @[bg ?: [NSNull null], aux ?: [NSNull null]])
             if ([v isKindOfClass:[UIView class]]) {
                 [v setHidden:NO];
@@ -4489,7 +4499,7 @@ static void sbx_accessoryModeChanged(id self, SEL _cmd) {
     SBXApplyAccessoryVisibility(self);
 }
 static id sbx_accessoryHitTest(id self, SEL _cmd, CGPoint p, id event) {
-    if (sb_hideDesktopSearchPill) {
+    if (SBXSearchPillSuppressed()) {
         UIView *bg = SBXMsg(self, @selector(backgroundView));
         UIView *aux = SBXMsg(self, @selector(auxiliaryView));
         for (UIView *v in @[bg ?: [NSNull null], aux ?: [NSNull null]])
@@ -4504,7 +4514,7 @@ static id sbx_accessoryHitTest(id self, SEL _cmd, CGPoint p, id event) {
 static void sbx_pageControlSetActsAsButton(id self, SEL _cmd, BOOL b) {
     if (sbx_origPageControlActsAsButton)
         ((void (*)(id, SEL, BOOL))sbx_origPageControlActsAsButton)(
-            self, _cmd, sb_hideDesktopSearchPill ? NO : b);
+            self, _cmd, SBXSearchPillSuppressed() ? NO : b);
 }
 static BOOL sbx_searchAccessoryHooksInstalled = NO;
 static void SBXInstallSearchAccessoryHooks(void) {
@@ -4540,14 +4550,14 @@ static void SBXInstallSearchAccessoryHooks(void) {
 %hook SBHSearchPillView
 - (void)layoutSubviews { %orig; SBXApplySearchPillVisibility(self); }
 - (void)didMoveToWindow { %orig; SBXApplySearchPillVisibility(self); }
-- (void)setHidden:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"hidden", @(arg1)); %orig((sb_hideDesktopSearchPill && SBXSearchPillOnDesktop(self)) ? YES : arg1); }
-- (void)setAlpha:(CGFloat)arg1 { SBXSearchPillRecordSystemState(self, @"alpha", @(arg1)); %orig((sb_hideDesktopSearchPill && SBXSearchPillOnDesktop(self)) ? 0 : arg1); }
-- (void)setUserInteractionEnabled:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"interaction", @(arg1)); %orig((sb_hideDesktopSearchPill && SBXSearchPillOnDesktop(self)) ? NO : arg1); }
+- (void)setHidden:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"hidden", @(arg1)); %orig((SBXSearchPillSuppressed() && SBXSearchPillOnDesktop(self)) ? YES : arg1); }
+- (void)setAlpha:(CGFloat)arg1 { SBXSearchPillRecordSystemState(self, @"alpha", @(arg1)); %orig((SBXSearchPillSuppressed() && SBXSearchPillOnDesktop(self)) ? 0 : arg1); }
+- (void)setUserInteractionEnabled:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"interaction", @(arg1)); %orig((SBXSearchPillSuppressed() && SBXSearchPillOnDesktop(self)) ? NO : arg1); }
 - (UIView *)hitTest:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
-    return (sb_hideDesktopSearchPill && SBXSearchPillOnDesktop(self)) ? nil : %orig(arg1, arg2);
+    return (SBXSearchPillSuppressed() && SBXSearchPillOnDesktop(self)) ? nil : %orig(arg1, arg2);
 }
 - (BOOL)pointInside:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
-    return (sb_hideDesktopSearchPill && SBXSearchPillOnDesktop(self)) ? NO : %orig(arg1, arg2);
+    return (SBXSearchPillSuppressed() && SBXSearchPillOnDesktop(self)) ? NO : %orig(arg1, arg2);
 }
 %end
 %end
@@ -4801,6 +4811,88 @@ static void SBXUpdateFolderTitleSubtitle(id textField) {
     if ([label alpha] != alpha) [label setAlpha:alpha];
 }
 @interface SBFolderTitleTextField : UITextField @end
+// 隐藏标题背景:编辑文件夹标题时深色圆角底是标题输入框自身的背景
+// (backgroundColor/borderStyle/材质子视图),藏底保留标题文字、清除
+// 按钮与自定模式副标题;关开关按记录原样恢复。系统在 layout/setShows
+// EditUI 时会重设背景,故拦截 setBackgroundColor:/setBorderStyle: 并在
+// layout 后重压,防复活。
+static char sbxKeyFolderTitleBgState;
+static BOOL sbx_titleBgApplying = NO;
+static NSMutableDictionary *SBXFolderTitleBgState(id tf) {
+    NSMutableDictionary *state = objc_getAssociatedObject(
+        tf, &sbxKeyFolderTitleBgState);
+    if (![state isKindOfClass:[NSMutableDictionary class]]) {
+        state = [NSMutableDictionary dictionary];
+        objc_setAssociatedObject(tf, &sbxKeyFolderTitleBgState, state,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return state;
+}
+static BOOL SBXIsTitleBackgroundSubview(UIView *v) {
+    if ([v isKindOfClass:[UIButton class]] ||
+        [v isKindOfClass:[UILabel class]] ||
+        [v isKindOfClass:[UIImageView class]]) return NO;
+    NSString *name = NSStringFromClass([v class]);
+    return [name containsString:@"Backdrop"] ||
+           [name containsString:@"Material"] ||
+           [name containsString:@"VisualEffect"] ||
+           [name containsString:@"BackgroundView"] ||
+           [name containsString:@"TextFieldBackground"];
+}
+static void SBXApplyFolderTitleBackground(id tf) {
+    if (![tf isKindOfClass:[UITextField class]] ||
+        ![NSThread isMainThread] || SBXObjectIsDeallocating(tf)) return;
+    UITextField *field = (UITextField *)tf;
+    if (!sb_hideFolderTitleBackground &&
+        !objc_getAssociatedObject(field, &sbxKeyFolderTitleBgState))
+        return; // 关且从未压过:不建关联对象、不碰原样
+    NSMutableDictionary *state = SBXFolderTitleBgState(field);
+    sbx_titleBgApplying = YES;
+    if (sb_hideFolderTitleBackground) {
+        if (!state[@"bgColor"])
+            state[@"bgColor"] = [field backgroundColor] ?: [NSNull null];
+        if (!state[@"borderStyle"])
+            state[@"borderStyle"] = @([field borderStyle]);
+        if (!state[@"layerBg"])
+            state[@"layerBg"] = [field layer].backgroundColor
+                ? [UIColor colorWithCGColor:[field layer].backgroundColor]
+                : (id)[NSNull null];
+        // 只在变化时写,防 layoutSubviews 内反复 setBorderStyle 触发重排循环
+        if (![[field backgroundColor] isEqual:[UIColor clearColor]])
+            [field setBackgroundColor:[UIColor clearColor]];
+        if ([field borderStyle] != UITextBorderStyleNone)
+            [field setBorderStyle:UITextBorderStyleNone];
+        if ([field layer].backgroundColor)
+            [[field layer] setBackgroundColor:[[UIColor clearColor] CGColor]];
+        if ([field layer].borderWidth != 0)
+            [[field layer] setBorderWidth:0];
+        for (UIView *v in [field subviews])
+            if (SBXIsTitleBackgroundSubview(v) && ![v isHidden]) {
+                [v setHidden:YES];
+                [v setAlpha:0];
+                [[v layer] setHidden:YES];
+            }
+    } else if (state.count) {
+        id bg = state[@"bgColor"];
+        [field setBackgroundColor:
+            [bg isKindOfClass:[UIColor class]] ? bg : nil];
+        if (state[@"borderStyle"])
+            [field setBorderStyle:
+                (UITextBorderStyle)[state[@"borderStyle"] integerValue]];
+        id layerBg = state[@"layerBg"];
+        [[field layer] setBackgroundColor:
+            [layerBg isKindOfClass:[UIColor class]]
+                ? [layerBg CGColor] : NULL];
+        for (UIView *v in [field subviews])
+            if (SBXIsTitleBackgroundSubview(v)) {
+                [v setHidden:NO];
+                [v setAlpha:1];
+                [[v layer] setHidden:NO];
+            }
+        [state removeAllObjects];
+    }
+    sbx_titleBgApplying = NO;
+}
 %group GFolderPro
 %hook SBWidgetIcon
 - (BOOL)canBeAddedToMultiItemDrag {
@@ -4820,6 +4912,29 @@ static void SBXUpdateFolderTitleSubtitle(id textField) {
 }
 %end
 %hook SBFolderTitleTextField
+- (void)setBackgroundColor:(UIColor *)arg1 {
+    if (sb_hideFolderTitleBackground && !sbx_titleBgApplying) {
+        // 记录系统原色供关开关恢复,实际压成透明
+        if (arg1 && ![arg1 isEqual:[UIColor clearColor]])
+            SBXFolderTitleBgState(self)[@"bgColor"] = arg1;
+        %orig([UIColor clearColor]);
+        return;
+    }
+    %orig(arg1);
+}
+- (void)setBorderStyle:(UITextBorderStyle)arg1 {
+    if (sb_hideFolderTitleBackground && !sbx_titleBgApplying) {
+        if (arg1 != UITextBorderStyleNone)
+            SBXFolderTitleBgState(self)[@"borderStyle"] = @(arg1);
+        %orig(UITextBorderStyleNone);
+        return;
+    }
+    %orig(arg1);
+}
+- (void)setShowsEditUI:(BOOL)arg1 animated:(BOOL)arg2 {
+    %orig(arg1, arg2);
+    SBXApplyFolderTitleBackground(self);
+}
 - (void)setFont:(UIFont *)arg1 {
     if (SBXFolderTitleCustomOn())
         %orig([UIFont systemFontOfSize:50 weight:UIFontWeightSemibold]);
@@ -4832,10 +4947,12 @@ static void SBXUpdateFolderTitleSubtitle(id textField) {
 - (void)didMoveToWindow {
     %orig;
     if ([(UIView *)self window]) SBXUpdateFolderTitleSubtitle(self);
+    SBXApplyFolderTitleBackground(self);
 }
 - (void)layoutSubviews {
     %orig;
     SBXUpdateFolderTitleSubtitle(self);
+    SBXApplyFolderTitleBackground(self);
 }
 %end
 %hook SBRootFolderController
@@ -4853,6 +4970,31 @@ static void SBXUpdateFolderTitleSubtitle(id textField) {
 %hook SBRootFolderControllerConfiguration
 - (NSUInteger)ignoresOverscrollOnLastPageOrientations {
     return sb_disableAppLibrary ? 0 : %orig;
+}
+%end
+// 彻底隐藏下拉搜索:机制同原 SystemX 禁用桌面/负一屏下拉搜索
+// (SBSearchGesture 拒绝识别+不呈现、负一屏不许 pull-to-search),
+// 另加资源库下拉展开进度压 0(签名 double,勿写 id);桌面搜索图标/
+// 椭圆由 SBXSearchPillSuppressed 一并藏。关开关全部走原实现。
+%hook SBSearchGesture
+- (BOOL)searchScrollViewShouldRecognize:(id)arg1 {
+    return sb_disablePullDownSearch ? NO : %orig(arg1);
+}
+- (void)revealAnimated:(BOOL)arg1 {
+    if (!sb_disablePullDownSearch) %orig(arg1);
+}
+%end
+%hook SBTodayViewController
+- (BOOL)spotlightPresenterAllowsPullToSearch:(id)arg1 {
+    return sb_disablePullDownSearch ? NO : %orig(arg1);
+}
+- (void)presentSpotlightAnimated:(BOOL)arg1 {
+    if (!sb_disablePullDownSearch) %orig(arg1);
+}
+%end
+%hook SBHLibrarySearchController
+- (double)_searchPresentationProgressForOffset:(double)arg1 {
+    return sb_disablePullDownSearch ? 0.0 : %orig(arg1);
 }
 %end
 %end
