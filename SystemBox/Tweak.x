@@ -213,6 +213,37 @@ static BOOL sb_unlockZoomScale; // unlockZoomScale default=NO global=0x75849
 
 // ---------- 偏好读取(对应 0x36148/0x36564/0x365bc/0x36870/0x368e8/0x17aec) ----------
 static NSDictionary *SBLoadPrefsDict(void) {
+    // 相册是沙盒进程:jbroot 偏好文件多半读不到,只能经 cfprefsd 读域;
+    // 参考包(相册优化)无偏好门控、ctor 直接 hook 才生效。相册内改为
+    // 域+文件合并(文件可读时以文件为准,设置页双写两边一致),且 hook
+    // 调用时限频重读,避免 ctor 时读到旧值后整进程失效。
+    if ([[NSBundle mainBundle].bundleIdentifier
+            isEqualToString:@"com.apple.mobileslideshow"]) {
+        NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+        CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
+        CFArrayRef keys = CFPreferencesCopyKeyList(CFSTR("com.wkk.systembox"),
+            kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        if (keys) {
+            NSDictionary *d = CFBridgingRelease(CFPreferencesCopyMultiple(keys,
+                CFSTR("com.wkk.systembox"), kCFPreferencesCurrentUser,
+                kCFPreferencesAnyHost));
+            if ([d isKindOfClass:[NSDictionary class]])
+                [dict addEntriesFromDictionary:d];
+            CFRelease(keys);
+        }
+        NSString *plistPath = @"/var/mobile/Library/Preferences/com.wkk.systembox.plist";
+        for (NSString *path in @[SBJBRootPath(plistPath) ?: @"",
+                                 [@"/var/jb" stringByAppendingString:plistPath],
+                                 plistPath]) {
+            if (!path.length) continue;
+            NSDictionary *fileDict = [NSDictionary dictionaryWithContentsOfFile:path];
+            if ([fileDict isKindOfClass:[NSDictionary class]]) {
+                [dict addEntriesFromDictionary:fileDict];
+                break;
+            }
+        }
+        return dict;
+    }
     // 设置页只读写 jbroot 下这一份 plist;它存在时以它为准,不再与 CFPreferences/
     // suite/残留 jbroot 旧文件合并——合并会让旧文件里已删/已关的键的
     // 固化残留值复活,界面显示关、tweak 却读到开,表现为无法锁屏等。
@@ -348,6 +379,15 @@ static void SBLoadPrefs(void) {
     sb_touch3DAcceleration = SBBool(d, @"touch3DAcceleration");
     sb_twoFingerDoubleTapClearNotifications = SBBool(d, @"twoFingerDoubleTapClearNotifications");
     sb_unlockZoomScale = SBBool(d, @"unlockZoomScale");
+}
+// 相册 hook 调用时限频重读偏好(1 秒):ctor/挂起期间读到旧值也能自愈,
+// 不依赖 prefschanged 通知是否送达沙盒进程
+static void SBRefreshPhotosPrefsIfStale(void) {
+    static NSTimeInterval last = 0;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - last < 1.0) return;
+    last = now;
+    SBLoadPrefs();
 }
 
 // ---------- 内部 helper 本体（子任务B 补全）----------
@@ -1352,6 +1392,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 %group G1_PHAssetCollection
 %hook PHAssetCollection
 - (BOOL)px_isUserCreated { // IMP 0x195cc orig 0x74588
+    SBRefreshPhotosPrefsIfStale();
     if (sb_markAlbumsAsNotUserCreated) return NO;
     return %orig;
 }
@@ -1363,6 +1404,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 %group G4_PUOneUpBarsController
 %hook PUOneUpBarsController
 - (void)setShouldShowScrubber:(BOOL)arg1 { // IMP 0x1962c orig 0x745a0
+    SBRefreshPhotosPrefsIfStale();
     arg1 = arg1 && (!sb_hideOneUpScrubber);
     %orig(arg1);
 }
@@ -1373,20 +1415,24 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 %group G5_PUTabbedLibrarySettings
 %hook PUTabbedLibrarySettings
 - (void)setEnableSearchTab:(BOOL)arg1 { // IMP 0x1964c orig 0x745a8
+    SBRefreshPhotosPrefsIfStale();
     arg1 = arg1 && (!sb_hideSearchTab);
     %orig(arg1);
 }
 - (void)setEnableForYouTab:(BOOL)arg1 { // IMP 0x1966c orig 0x745b0
+    SBRefreshPhotosPrefsIfStale();
     arg1 = arg1 && (!sb_hideForYouTab);
     %orig(arg1);
 }
 // 设置对象在相册启动时就已创建并写入 ivar,只拦 setter 时开关后开相册
 // 仍显示;getter 动态判定,偏好变更后下次构建标签栏即生效
 - (BOOL)enableSearchTab {
+    SBRefreshPhotosPrefsIfStale();
     if (sb_hideSearchTab) return NO;
     return %orig;
 }
 - (BOOL)enableForYouTab {
+    SBRefreshPhotosPrefsIfStale();
     if (sb_hideForYouTab) return NO;
     return %orig;
 }
@@ -1398,11 +1444,13 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 %hook PXPhotoKitCollectionsDataSourceManager
 // IMP 0x1968c (reconstructed, see analysis/reconstruction/)
 - (BOOL)_containsAnyAssets:(id)arg1 {
+    SBRefreshPhotosPrefsIfStale();
     if (sb_hidePeopleAndPlaces) return NO;
     return %orig(arg1);
 }
 // IMP 0x19714 (reconstructed, see analysis/reconstruction/)
 - (BOOL)containsAnyAssets:(id)arg1 {
+    SBRefreshPhotosPrefsIfStale();
     if (sb_hidePeopleAndPlaces) return YES;
     return %orig(arg1);
 }
@@ -1413,6 +1461,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 %group G7_PXPhotoKitCollectionsDataSourceManagerConfiguration
 %hook PXPhotoKitCollectionsDataSourceManagerConfiguration
 - (BOOL)includePeopleAlbum { // IMP 0x1979c orig 0x745c8
+    SBRefreshPhotosPrefsIfStale();
     if (sb_hidePeopleAndPlaces) return NO;
     return %orig;
 }
@@ -1423,6 +1472,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 %group G8_PXPhotosViewModel
 %hook PXPhotosViewModel
 - (BOOL)allowsSelectAllAction { // IMP 0x197bc orig 0x745d0
+    SBRefreshPhotosPrefsIfStale();
     if (sb_allowSelectAll) return YES;
     return %orig;
 }
@@ -1434,6 +1484,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 %hook PUUserTransformView
 // IMP 0x197dc (reconstructed, see analysis/reconstruction/)
 - (void)_setPreferredMaximumZoomScale:(double)arg1 {
+    SBRefreshPhotosPrefsIfStale();
     if (sb_unlockZoomScale) arg1 = SBConst_0x5b158; // __const 0x5b158=9999.0(原包读回)
     %orig(arg1);
 }
@@ -1444,6 +1495,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 %group G10_PXVerticalSwipeGestureRecognizerHelper
 %hook PXVerticalSwipeGestureRecognizerHelper
 - (BOOL)allowSwipeUp { // IMP 0x19800 orig 0x745e0
+    SBRefreshPhotosPrefsIfStale();
     if (sb_disableSwipeUp) return NO;
     return %orig;
 }
@@ -1455,18 +1507,21 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 %hook PXCuratedLibraryZoomLevelControl
 // IMP 0x19820 (reconstructed, see analysis/reconstruction/)
 - (void)layoutSubviews {
+    SBRefreshPhotosPrefsIfStale();
     %orig;
     [self setHidden:sb_hideZoomLevelControl];
     [self setAlpha:sb_hideZoomLevelControl ? 0 : 1];
 }
 // IMP 0x19898 (reconstructed, see analysis/reconstruction/)
 - (void)_updateSubviews {
+    SBRefreshPhotosPrefsIfStale();
     %orig;
     [self setHidden:sb_hideZoomLevelControl];
     [self setAlpha:sb_hideZoomLevelControl ? 0 : 1];
 }
 // IMP 0x19910 (reconstructed, see analysis/reconstruction/)
 - (void)setSelectedZoomLevel:(NSInteger)arg1 { // zoom level 为枚举,避免 ARC retain
+    SBRefreshPhotosPrefsIfStale();
     %orig(arg1); // 状态照常更新,只藏视图
     [self setHidden:sb_hideZoomLevelControl];
     [self setAlpha:sb_hideZoomLevelControl ? 0 : 1];
@@ -2074,6 +2129,10 @@ static void SBXApplyLockScreenSeconds(id vc, BOOL enabled) {
     UIView *timeView = SBXProminentTimeViewOf(vc);
     if (!timeView || SBXObjectIsDeallocating(timeView)) return;
     id formatter = SBValueForIvar(timeView, "_timeFormatter");
+    if (![formatter isKindOfClass:[NSDateFormatter class]])
+        formatter = SBValueForIvar(timeView, "_formatter");
+    if (![formatter isKindOfClass:[NSDateFormatter class]])
+        formatter = SBXMsg(timeView, NSSelectorFromString(@"timeFormatter"));
     if ([formatter isKindOfClass:[NSDateFormatter class]]) {
         if (enabled) {
             NSString *original = objc_getAssociatedObject(formatter, &sbxKeyOriginalTimeFormat);
@@ -2096,6 +2155,23 @@ static void SBXApplyLockScreenSeconds(id vc, BOOL enabled) {
         (void)((id (*)(id, SEL))objc_msgSend)(timeView, updateSel);
     else if ([timeView respondsToSelector:@selector(updateTimeLabel)])
         SBXMsgVoid(timeView, @selector(updateTimeLabel));
+    // 私有刷新方法名/行为不可靠(实机秒不跳):开启时直接把带秒文本
+    // 写进时间标签,不依赖 _updateTimeString 是否存在或是否真刷新
+    if (enabled && [formatter isKindOfClass:[NSDateFormatter class]]) {
+        id label = SBValueForIvar(timeView, "_textLabel");
+        if (![label isKindOfClass:[UILabel class]])
+            label = SBValueForIvar(timeView, "_timeLabel");
+        if (![label isKindOfClass:[UILabel class]])
+            label = SBXFirstSubviewOfClassName(timeView, @"AnimatingLabel", YES);
+        if (![label isKindOfClass:[UILabel class]])
+            label = SBXFirstSubviewOfClassName(timeView, @"UILabel", YES);
+        if ([label isKindOfClass:[UILabel class]]) {
+            NSString *text = [(NSDateFormatter *)formatter
+                stringFromDate:[NSDate date]];
+            if (text.length && ![[label text] isEqualToString:text])
+                [label setText:text];
+        }
+    }
     [timeView setNeedsLayout];
 }
 static void SBXStopLockSecondsTimer(void) {
@@ -2118,14 +2194,15 @@ static void SBXStartLockSecondsTimer(id vc) {
                            SBXStopLockSecondsTimer();
                            return;
                        }
-                       SBXApplyLockScreenSeconds(strongVC, YES);
+                       if ([[strongVC view] window])
+                           SBXApplyLockScreenSeconds(strongVC, YES);
                    }];
     [[NSRunLoop mainRunLoop] addTimer:sbx_lockSecondsTimer
                               forMode:NSRunLoopCommonModes];
 }
 static void SBXRefreshLockScreenSeconds(void) {
     id vc = sbx_prominentDisplayVC;
-    if (sb_lockScreenTimeSeconds && vc && [[vc view] window])
+    if (sb_lockScreenTimeSeconds && vc)
         SBXStartLockSecondsTimer(vc);
     else {
         SBXStopLockSecondsTimer();
@@ -2152,22 +2229,28 @@ static void SBXRefreshLockScreenSeconds(void) {
         SBXStartLockSecondsTimer(self);
 }
 - (void)viewWillDisappear:(BOOL)arg1 {
-    if (sbx_prominentDisplayVC == self) SBXStopLockSecondsTimer();
+    // 不停定时器:息屏/亮屏不一定再走 viewWillAppear,停了秒就不跳;
+    // 定时器每秒只在标签可见时写文本,开销可忽略
     %orig(arg1);
 }
 - (void)dealloc {
-    if (sbx_prominentDisplayVC == self) {
-        SBXStopLockSecondsTimer();
-        sbx_prominentDisplayVC = nil;
-    }
+    if (sbx_prominentDisplayVC == self) sbx_prominentDisplayVC = nil;
     %orig;
 }
 %end
 %hook CSProminentTimeView
+- (void)didMoveToWindow {
+    %orig;
+    if (sb_lockScreenTimeSeconds && [self window] &&
+        sbx_prominentDisplayVC && !sbx_lockSecondsTimer)
+        SBXStartLockSecondsTimer(sbx_prominentDisplayVC);
+}
 - (void)updateTimeFormatter {
     %orig; // 系统按分钟重置格式后,开启状态下立即补回带秒格式
     if (!sb_lockScreenTimeSeconds) return;
     id formatter = SBValueForIvar(self, "_timeFormatter");
+    if (![formatter isKindOfClass:[NSDateFormatter class]])
+        formatter = SBValueForIvar(self, "_formatter");
     if (![formatter isKindOfClass:[NSDateFormatter class]]) return;
     NSString *original = objc_getAssociatedObject(formatter, &sbxKeyOriginalTimeFormat);
     if (![original isKindOfClass:[NSString class]]) {
@@ -2417,23 +2500,52 @@ static void SBXApplySearchPillVisibility(UIView *pill) {
             ![views containsObject:v])
             [views addObject:v];
     }
-    // 同框兄弟视图即椭圆背景本体(与 pill 等大同心),一并处理
-    for (UIView *sub in [[pill superview] subviews]) {
-        if (sub == pill || [views containsObject:sub]) continue;
-        CGRect a = [sub frame], b = [pill frame];
-        if (fabs(CGRectGetMidX(a) - CGRectGetMidX(b)) <= 2 &&
-            fabs(CGRectGetMidY(a) - CGRectGetMidY(b)) <= 2 &&
-            fabs(a.size.width - b.size.width) <= 2 &&
-            fabs(a.size.height - b.size.height) <= 2)
-            [views addObject:sub];
+    // 椭圆背景实机仍残留可点:它不在 pill 同层同框(容差 2 匹配不到),
+    // 点击手势挂在容器上。向上走 3 层祖先,按窗口坐标找与 pill 同心
+    // 近等大的兄弟/祖先(背景/容器本体),类名含 Background/Backdrop/
+    // Blur/Material/VisualEffect 的同心视图也算,一并隐藏并禁手势。
+    // 祖先只处理与 pill 近等大的(容器本体),大祖先(页面)不动,
+    // 桌面翻页/下拉搜索不受影响。
+    CGRect pillWin = [pill convertRect:[pill bounds] toView:nil];
+    UIView *ancestor = [pill superview];
+    for (int level = 0; ancestor && level < 3; level++) {
+        for (UIView *sub in [ancestor subviews]) {
+            if (sub == pill || [views containsObject:sub]) continue;
+            CGRect a = [sub convertRect:[sub bounds] toView:nil];
+            BOOL concentric =
+                fabs(CGRectGetMidX(a) - CGRectGetMidX(pillWin)) <= 24 &&
+                fabs(CGRectGetMidY(a) - CGRectGetMidY(pillWin)) <= 24;
+            BOOL similarSize =
+                fabs(a.size.width - pillWin.size.width) <= 48 &&
+                fabs(a.size.height - pillWin.size.height) <= 48;
+            NSString *cls = NSStringFromClass([sub class]);
+            BOOL backgroundLike =
+                [cls containsString:@"Background"] ||
+                [cls containsString:@"Backdrop"] ||
+                [cls containsString:@"Blur"] ||
+                [cls containsString:@"Material"] ||
+                [cls containsString:@"VisualEffect"] ||
+                [cls containsString:@"SearchPill"] ||
+                [cls containsString:@"SearchAffordance"];
+            if (concentric && (similarSize || backgroundLike))
+                [views addObject:sub];
+        }
+        CGRect af = [ancestor convertRect:[ancestor bounds] toView:nil];
+        if (fabs(CGRectGetMidX(af) - CGRectGetMidX(pillWin)) <= 24 &&
+            fabs(CGRectGetMidY(af) - CGRectGetMidY(pillWin)) <= 24 &&
+            fabs(af.size.width - pillWin.size.width) <= 48 &&
+            fabs(af.size.height - pillWin.size.height) <= 48 &&
+            ![views containsObject:ancestor])
+            [views addObject:ancestor];
+        ancestor = [ancestor superview];
     }
     for (UIView *v in views) {
         [v setHidden:hide];
         [v setAlpha:hide ? 0 : 1];
         [v setUserInteractionEnabled:!hide];
+        for (UIGestureRecognizer *gesture in [v gestureRecognizers])
+            [gesture setEnabled:!hide];
     }
-    for (UIGestureRecognizer *gesture in [pill gestureRecognizers])
-        [gesture setEnabled:!hide];
 }
 static void SBXRefreshSearchPills(void) {
     for (id pill in [sb_searchPillViews allObjects])
