@@ -12,6 +12,7 @@
 // rename this file to .mm and declare it as a C++ function.
 
 #import <Foundation/Foundation.h>
+#import <notify.h>
 #import <UIKit/UIKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #include <spawn.h>
@@ -176,6 +177,54 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
             NSLog(@"[SystemBoxPrefs] CFPreferences synchronize failed, retrying");
             if (!CFPreferencesAppSynchronize(domain))
                 NSLog(@"[SystemBoxPrefs] CFPreferences synchronize failed again");
+        }
+    }
+
+    // 发布 notify 门控状态:沙盒进程(相册/第三方App)读不到文件与域,
+    // 只能靠 notify state 拿开关值
+    {
+        NSArray<NSString *> *gateKeys = @[@"allowSelectAll", @"autoLockEnabled",
+            @"brightnessEnhanceEnabled", @"controlCenterPercentEnabled",
+            @"disableLockScreenChargingWake", @"disableLockScreenTodayView",
+            @"disableOpenProtection", @"disableSwipeUp",
+            @"disableTodayViewEditButton", @"dockReflectionUltraClearEnabled",
+            @"enableFolder4x4", @"fiveGAEnabled", @"gracefulCloseFolder",
+            @"hideBannerNotificationBadges", @"hideDesktopSearchPill",
+            @"hideForYouTab", @"hideOneUpScrubber", @"hidePeopleAndPlaces",
+            @"hideSearchTab", @"hideZoomLevelControl",
+            @"internalStorageEnabled", @"kbDefaultEnabled",
+            @"lockScreenBottomCornersEnabled", @"lockScreenTimeSeconds",
+            @"magSafeChargingAnimation", @"markAlbumsAsNotUserCreated",
+            @"noLockAfterRespring", @"oledKeyboardEnabled",
+            @"photoHideEnabled", @"pipHookEnabled", @"ringVolumeEnabled",
+            @"safariDownloadClearEnabled", @"saveIconLayout",
+            @"screenRecordingDND", @"touch3DAcceleration",
+            @"twoFingerDoubleTapClearNotifications", @"unlockZoomScale"];
+        uint64_t mask = (uint64_t)1 << 63;
+        for (NSUInteger i = 0; i < gateKeys.count && i < 63; i++) {
+            id v = prefs[gateKeys[i]];
+            if (([v isKindOfClass:[NSNumber class]] ||
+                 [v isKindOfClass:[NSString class]]) && [v boolValue])
+                mask |= (uint64_t)1 << i;
+        }
+        int token;
+        if (notify_register_check("com.wkk.systembox.gates", &token) == NOTIFY_STATUS_OK) {
+            notify_set_state(token, mask);
+            notify_post("com.wkk.systembox.gates");
+            notify_cancel(token);
+        }
+        for (NSString *key in @[@"kbDefaultEnabled", @"oledKeyboardEnabled",
+                                @"safariDownloadClearEnabled"]) {
+            NSString *name = [@"com.wkk.systembox.gate." stringByAppendingString:key];
+            id v = prefs[key];
+            BOOL on = ([v isKindOfClass:[NSNumber class]] ||
+                       [v isKindOfClass:[NSString class]]) && [v boolValue];
+            int t2;
+            if (notify_register_check(name.UTF8String, &t2) == NOTIFY_STATUS_OK) {
+                notify_set_state(t2, on ? 2 : 1);
+                notify_post(name.UTF8String);
+                notify_cancel(t2);
+            }
         }
     }
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
