@@ -250,13 +250,19 @@ static BOOL sb_twoFingerDoubleTapClearNotifications; // twoFingerDoubleTapClearN
 static BOOL sb_unlockZoomScale; // unlockZoomScale default=NO global=0x75849
 
 // ---------- 偏好读取(对应 0x36148/0x36564/0x365bc/0x36870/0x368e8/0x17aec) ----------
-static NSDictionary *SBLoadPrefsDict(void) { // 文件路先合并,CFPreferences 最后覆盖,残留 jbroot 旧文件不能盖掉当前设置
+static NSDictionary *SBLoadPrefsDict(void) { // 原版顺序:CFPreferences->suite->文件四路,jbroot 当前设置文件最后覆盖
     NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+    CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
+    CFArrayRef keys = CFPreferencesCopyKeyList(CFSTR("com.wkk.systembox"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    if (keys) { NSDictionary *d = CFBridgingRelease(CFPreferencesCopyMultiple(keys, CFSTR("com.wkk.systembox"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost));
+        if (d) [dict addEntriesFromDictionary:d]; CFRelease(keys); }
+    NSDictionary *suite = [[[NSUserDefaults alloc] initWithSuiteName:@"com.wkk.systembox"] dictionaryRepresentation];
+    if ([suite isKindOfClass:[NSDictionary class]]) [dict addEntriesFromDictionary:suite];
     {
         NSString *plistPath = @"/var/mobile/Library/Preferences/com.wkk.systembox.plist";
-        NSMutableArray<NSString *> *paths = [NSMutableArray array];
-        NSString *jbrootPath = SBJBRootPath(plistPath);
-        if (jbrootPath.length) [paths addObject:jbrootPath];
+        NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithObject:plistPath];
+        NSString *varJbPath = [@"/var/jb" stringByAppendingString:plistPath];
+        if (![paths containsObject:varJbPath]) [paths addObject:varJbPath];
         const char *(*jbrootFn)(const char *) =
             (const char *(*)(const char *))dlsym(RTLD_DEFAULT, "jbroot");
         if (jbrootFn) {
@@ -266,21 +272,14 @@ static NSDictionary *SBLoadPrefsDict(void) { // 文件路先合并,CFPreferences
                 if (path.length && ![paths containsObject:path]) [paths addObject:path];
             }
         }
-        NSString *varJbPath = [@"/var/jb" stringByAppendingString:plistPath];
-        if (![paths containsObject:varJbPath]) [paths addObject:varJbPath];
-        if (![paths containsObject:plistPath]) [paths addObject:plistPath];
+        NSString *jbrootPath = SBJBRootPath(plistPath);
+        if (jbrootPath.length && ![paths containsObject:jbrootPath]) [paths addObject:jbrootPath];
         for (NSString *path in paths) {
             NSDictionary *fileDict = [NSDictionary dictionaryWithContentsOfFile:path];
             if ([fileDict isKindOfClass:[NSDictionary class]])
                 [dict addEntriesFromDictionary:fileDict];
         }
     }
-    NSDictionary *suite = [[[NSUserDefaults alloc] initWithSuiteName:@"com.wkk.systembox"] dictionaryRepresentation];
-    if ([suite isKindOfClass:[NSDictionary class]]) [dict addEntriesFromDictionary:suite];
-    CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
-    CFArrayRef keys = CFPreferencesCopyKeyList(CFSTR("com.wkk.systembox"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-    if (keys) { NSDictionary *d = CFBridgingRelease(CFPreferencesCopyMultiple(keys, CFSTR("com.wkk.systembox"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost));
-        if (d) [dict addEntriesFromDictionary:d]; CFRelease(keys); }
     return dict;
 }
 static BOOL SBBool(NSDictionary *d, NSString *k) { id v=d[k]; return ([v isKindOfClass:[NSNumber class]]||[v isKindOfClass:[NSString class]]) ? [v boolValue] : NO; } // 类型守卫:损坏 plist 的数组/字典值 boolValue 会抛异常崩 SpringBoard
@@ -806,14 +805,29 @@ id SBOwningIconView(id iconImageView) {
     return nil;
 }
 
+static id SBXDockIconImageView(id iconView) { // SBIconView 无 iconImageView 属性,只有 _iconImageView
+    id v = SBXMsg(iconView, NSSelectorFromString(@"_iconImageView"));
+    return v ?: SBXMsg(iconView, NSSelectorFromString(@"iconImageView"));
+}
+static UIImage *SBXDockIconImage(id imageView) { // SBIconImageView 无 image 属性
+    for (NSString *name in @[@"squareContentsImage", @"displayedImage", @"image"]) {
+        id img = SBXMsg(imageView, NSSelectorFromString(name));
+        if ([img isKindOfClass:[UIImage class]]) return img;
+    }
+    id contents = [imageView isKindOfClass:[UIView class]] ? [[imageView layer] contents] : nil;
+    if ([contents isKindOfClass:[UIImage class]]) return contents;
+    if (contents && CFGetTypeID((__bridge CFTypeRef)contents) == CGImageGetTypeID())
+        return [UIImage imageWithCGImage:(CGImageRef)contents];
+    return nil;
+}
 // SBIconViewNeedsDockReflection 0x4027c(416B)：近似。
 BOOL SBIconViewNeedsDockReflection(id iconView) {
     if (!SBXDockReflectionEnabled() || !iconView) return NO;
     if (!SBIsDockIconView(iconView)) return NO;
     UIView *view = [iconView isKindOfClass:[UIView class]] ? iconView : nil;
     if (!view || [view isHidden] || [view alpha] <= 0.01) return NO;
-    id imageView = SBXMsg(iconView, NSSelectorFromString(@"iconImageView"));
-    UIImage *image = SBXMsg(imageView, @selector(image));
+    id imageView = SBXDockIconImageView(iconView);
+    UIImage *image = SBXDockIconImage(imageView);
     return image != nil;
 }
 
@@ -931,9 +945,8 @@ void SBScheduleDockReflectionUpdate(id iconView) {
             return;
         }
         id reflection = SBEnsureDockReflectionView(strongIconView, NULL);
-        id imageView = SBXMsg(strongIconView,
-                              NSSelectorFromString(@"iconImageView"));
-        UIImage *image = SBXMsg(imageView, @selector(image));
+        id imageView = SBXDockIconImageView(strongIconView);
+        UIImage *image = SBXDockIconImage(imageView);
         if (sb_dockReflectionGaussianEnabled && image &&
             [image respondsToSelector:
                 NSSelectorFromString(@"systemBox_dockReflectionGaussianBlurImage")]) {
@@ -961,15 +974,13 @@ static void SBHelper_0x3e4c4(UIView *v) { SBXHideView_3e4c4(v); } // 同址转�
 static BOOL sbxDoubleTapLockScheduled;
 static id sbxDoubleTapLockTarget;
 void SBXInstallDoubleTapLock_37294(void) {
-    if (!sb_doubleTapToLock || sbxDoubleTapLockTarget) return;
+    if (!sb_doubleTapToLock || sbx_doubleTapLockGesture_743a8) return;
     if (sbxDoubleTapLockScheduled) return;
     sbxDoubleTapLockScheduled = YES;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        Class cls = SBXCls(@"SBDoubleTapLockGestureTarget");
-        if (cls && !sbxDoubleTapLockTarget)
-            sbxDoubleTapLockTarget = [[cls alloc] init];
         sbxDoubleTapLockScheduled = NO; // 允许失败后重试,不能永久失效
+        if (!sbx_springBoardLaunched_75862) { SBXInstallDoubleTapLock_37294(); return; }
         SBXRefreshIconControllerGestures_37920();
     });
 }
@@ -985,19 +996,13 @@ void SBXRefreshIconControllerGestures_37920(void) {
     Class cls = SBXCls(@"SBIconController");
     id controller = SBXMsg(cls, NSSelectorFromString(@"sharedInstance"));
     if (!controller) return;
-    // 只认自家刷新方法;系统私有刷新方法存在也不能跳过自家手势安装(安装器有去重)
-    SEL ownSel = NSSelectorFromString(@"_systemBoxRefreshGestures");
-    if ([controller respondsToSelector:ownSel]) {
-        SBXMsgVoid(controller, ownSel);
-        return;
-    }
-    UIView *view = SBXMsg(controller, @selector(view));
+    // SBIconController 是 NSObject 无 view;原版链:sharedInstance.iconManager.rootFolderController.view
+    id iconManager = SBXMsg(controller, NSSelectorFromString(@"iconManager"));
+    id rootFolderController = SBXMsg(iconManager, NSSelectorFromString(@"rootFolderController"));
+    UIView *view = SBXMsg(rootFolderController, @selector(view));
     if ([view isKindOfClass:[UIView class]]) {
         if (sb_doubleTapToLock) SBXInstallDoubleTapLockOnView_37310(view);
-        else SBXRemoveDoubleTapLock_37514(controller);
-        if (sb_twoFingerDoubleTapClearNotifications)
-            SBXInstallTwoFingerClearOnView_375a4(view);
-        else SBXRemoveTwoFingerClear_37798(controller);
+        else SBXRemoveDoubleTapLock_37514(rootFolderController);
     }
 }
 
@@ -1818,13 +1823,13 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 // segment=SpringBoard gate=disableAppLibrary
 %group G34_SBRootFolderControllerConfiguration
 %hook SBRootFolderControllerConfiguration
-- (BOOL)ignoresOverscrollOnLastPageOrientations { // IMP 0x1b978 orig 0x74738
-    if (sb_disableAppLibrary) return NO;
+- (NSInteger)ignoresOverscrollOnLastPageOrientations { // IMP 0x1b978 orig 0x74738,掩码整数
+    if (sb_disableAppLibrary) return 0;
     return %orig;
 }
 // IMP 0x1b998 (reconstructed, see analysis/reconstruction/)
-- (void)setIgnoresOverscrollOnLastPageOrientations:(BOOL)arg1 {
-    %orig(sb_disableAppLibrary ? NO : arg1);
+- (void)setIgnoresOverscrollOnLastPageOrientations:(NSInteger)arg1 {
+    %orig(sb_disableAppLibrary ? 0 : arg1);
 }
 %end
 %end
@@ -1834,8 +1839,13 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 %hook SBRootFolderView
 // IMP 0x1b9b4 (reconstructed, see analysis/reconstruction/)
 - (long)_trailingCustomPageCount {
-    // FIX (vs original): keep trailing page so home pull-down search can present;
-    // overscroll hooks below still block swiping into App Library.
+    // 原版:禁用时去掉资源库 trailing 页(正常分页进不去),overscroll 吞掉挡回弹呈现;
+    // isAppLibraryAllowed/Supported 保持 YES,桌面下拉搜索不受影响
+    if (sb_disableAppLibrary) {
+        id vc = SBXMsg(self, NSSelectorFromString(@"trailingCustomViewController"));
+        Class cls = NSClassFromString(@"SBHLibraryOverscrollViewController");
+        if (vc && cls && [vc isKindOfClass:cls]) return 0;
+    }
     return %orig;
 }
 %end
@@ -1964,7 +1974,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
         SBRemoveDockReflection(self);                      // helper 0x3f958
         return;
     }
-    id imageView = SBXMsg(self, NSSelectorFromString(@"iconImageView"));
+    id imageView = SBXDockIconImageView(self);
     if (!imageView) { SBRemoveDockReflection(self); return; }
     [self setClipsToBounds:NO];
     id gaussianView = gaussian ? SBEnsureDockReflectionView(self, kSBDockReflectionGaussianKey)
@@ -1974,12 +1984,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     UIImage *image = nil;
     if (![imageView isHidden] && [imageView alpha] >= SBConst_0x5b110 && // __const 0x5b110=0.01
         CGRectGetWidth([imageView bounds]) > 0 && CGRectGetHeight([imageView bounds]) > 0) {
-        image = [(UIImageView *)imageView image];
-        if (![image isKindOfClass:[UIImage class]]) {
-            id contents = [[imageView layer] contents];
-            if ([contents isKindOfClass:[UIImage class]]) image = (UIImage *)contents;
-            else if (contents && CFGetTypeID((__bridge CFTypeRef)contents) == CGImageGetTypeID()) image = [UIImage imageWithCGImage:(CGImageRef)contents];
-        }
+        image = SBXDockIconImage(imageView);
     }
     UIImage *blurred = (gaussian && image)
         ? [image systemBox_dockReflectionGaussianBlurImage] : nil; // 0xdb50
@@ -3155,7 +3160,7 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
 - (void)activateApplication:(id)arg1 fromIcon:(id)arg2 location:(long)arg3 activationSettings:(id)arg4 actions:(id)arg5 {
     Class cls = NSClassFromString(@"SBIconController");
     id iconController = [cls respondsToSelector:@selector(sharedInstance)] ? [cls sharedInstance] : nil; // selref 推断
-    id folderController = [iconController respondsToSelector:@selector(folderController)] ? [iconController folderController] : nil; // selref 推断
+    id folderController = SBXMsg(iconController, NSSelectorFromString(@"_openFolderController"));
     BOOL closeFolder = sb_closeFolderAfterAppLaunch && folderController != nil;
     sb_folderBlurSuppressed = closeFolder; // 0x7d930
     if (closeFolder && [folderController respondsToSelector:@selector(setBackgroundBlurEnabled:)])
@@ -3163,9 +3168,12 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
     %orig(arg1, arg2, arg3, arg4, arg5);
     if (!closeFolder) return;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        // block invoke 0x4a650:关闭文件夹(closeFolderAnimated:withCompletion: 类调用,细节推断)
-        if ([iconController respondsToSelector:@selector(closeFolderAnimated:withCompletion:)])
-            [iconController closeFolderAnimated:NO withCompletion:nil];
+        // 原版 block 0x4a650:folderController isOpen 才经 iconManager 关闭
+        if (SBXMsgBool(folderController, NSSelectorFromString(@"isOpen"))) {
+            id iconManager = SBXMsg(iconController, NSSelectorFromString(@"iconManager"));
+            if ([iconManager respondsToSelector:@selector(closeFolderAnimated:withCompletion:)])
+                [iconManager closeFolderAnimated:NO withCompletion:nil];
+        }
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         sb_folderBlurSuppressed = NO; // 全局 block 0x68e40 推断为复位
@@ -3515,7 +3523,7 @@ static void SBHelper_0x390d8(id sliderView) {
     }
     if (![label isKindOfClass:[UILabel class]]) {
         label = [[UILabel alloc] initWithFrame:CGRectZero];
-        [label setFont:[UIFont boldSystemFontOfSize:13]];
+        [label setFont:[UIFont boldSystemFontOfSize:13.5]];
         [label setTextAlignment:NSTextAlignmentCenter];
         [label setTextColor:[UIColor whiteColor]];
         [label setUserInteractionEnabled:NO];
@@ -3534,10 +3542,12 @@ static void SBHelper_0x390d8(id sliderView) {
     }
     if (value > 1.0) value = value / 100.0;
     NSInteger percent = (NSInteger)lround(MAX(0, MIN(1, value)) * 100);
-    [label setText:[NSString stringWithFormat:@"%ld%%", (long)percent]];
     CGRect bounds = [host bounds];
-    [label setFrame:CGRectMake(0, bounds.size.height - 24,
-                               bounds.size.width, 20)];
+    if (bounds.size.width < 30) { [label setHidden:YES]; return; } // 收起窄条不显示(原版)
+    [label setTextColor:(value > 0.5 ? [UIColor blackColor] : [UIColor whiteColor])]; // 白填充上黑字
+    [label setText:[NSString stringWithFormat:@"%ld%%", (long)percent]];
+    [label sizeToFit];
+    [label setCenter:CGPointMake(bounds.size.width / 2, bounds.size.height / 2)];
     [label setHidden:NO];
     [host bringSubviewToFront:label];
 }
@@ -3583,6 +3593,15 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
     SBLoadPrefs(); // 只重读全局并刷新 UI,不补装 hook(报告 §1.4)
     dispatch_async(dispatch_get_main_queue(), ^{
         SBXRefreshIconControllerGestures_37920(); // 双击锁屏等手势开关改后立即补装/移除
+        if (sbx_coverSheetVC_743f0) { // 锁屏手势同步补装/移除(原版 0x19e5c)
+            if (sb_doubleTapToLock && !sb_doubleTapToLockExcludeLockScreen)
+                SBXInstallTapGestureOnView([sbx_coverSheetVC_743f0 view],
+                    @"SBLockScreenDoubleTapLockGestureTarget",
+                    @"handleLockScreenDoubleTapToLock:", 2, 1);
+            else
+                SBXRemoveTapGestureFromVC(sbx_coverSheetVC_743f0,
+                    @"SBLockScreenDoubleTapLockGestureTarget");
+        }
         for (id v in [sb_batteryPercentViews allObjects]) {
             if (sb_fakeBatteryPercent >= 1 && sb_fakeBatteryPercent <= 100) SBHelper_0x38a7c(v);
             else SBHelper_0x3855c(v); // 未伪装时只刷新真实电量,不能把百分比写成 0%
