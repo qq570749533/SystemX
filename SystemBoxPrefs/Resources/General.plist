@@ -226,6 +226,26 @@
 			<key>systemImage</key>
 			<string>sun.max</string>
 		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>全应用强制画中画支持，视频播放器允许画中画并可自动进入；需重开应用生效。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<string>0</string>
+			<key>defaults</key>
+			<string>com.wkk.systembox</string>
+			<key>key</key>
+			<string>pipHookEnabled</string>
+			<key>label</key>
+			<string>PiP 画中画</string>
+			<key>systemImage</key>
+			<string>pip.fill</string>
+		</dict>
 	</array>
 </dict>
 </plist>
