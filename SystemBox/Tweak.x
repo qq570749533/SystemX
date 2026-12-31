@@ -209,6 +209,8 @@ static double sb_brightnessEnhanceLevel = 130; // brightnessEnhanceLevel 百分�
 static BOOL sb_pipHookEnabled; // pipHookEnabled default=NO
 static BOOL sb_internalStorageEnabled; // internalStorageEnabled default=NO
 static BOOL sb_fiveGAEnabled; // fiveGAEnabled default=NO
+static BOOL sb_kbDefaultEnabled; // kbDefaultEnabled default=NO
+static BOOL sb_photoHideEnabled; // photoHideEnabled default=NO
 static BOOL sb_noLockAfterRespring; // noLockAfterRespring default=NO
 static BOOL sb_markAlbumsAsNotUserCreated; // markAlbumsAsNotUserCreated default=NO global=0x75842
 static BOOL sb_saveIconLayout; // saveIconLayout default=NO global=0x75568
@@ -384,6 +386,8 @@ static void SBLoadPrefs(void) {
     sb_pipHookEnabled = SBBool(d, @"pipHookEnabled");
     sb_internalStorageEnabled = SBBool(d, @"internalStorageEnabled");
     sb_fiveGAEnabled = SBBool(d, @"fiveGAEnabled");
+    sb_kbDefaultEnabled = SBBool(d, @"kbDefaultEnabled");
+    sb_photoHideEnabled = SBBool(d, @"photoHideEnabled");
     sb_noLockAfterRespring = SBBool(d, @"noLockAfterRespring");
     sb_markAlbumsAsNotUserCreated = SBBool(d, @"markAlbumsAsNotUserCreated");
     sb_saveIconLayout = SBBool(d, @"saveIconLayout");
@@ -1562,6 +1566,24 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 // segment=Photos gate=(常驻)
 %group G6_PXPhotoKitCollectionsDataSourceManager
 %hook PXPhotoKitCollectionsDataSourceManager
+// Photohide:相簿页隐藏个人收藏/已隐藏/重复项目/导入项目/截屏,
+// 保留最近项目/最近删除(按用户 Photohide 枚举判定)
+- (BOOL)_shouldIncludeCollection:(id)arg1 {
+    SBRefreshPhotosPrefsIfStale();
+    BOOL orig = %orig(arg1);
+    if (!orig || !sb_photoHideEnabled || !arg1) return orig;
+    SEL subSel = NSSelectorFromString(@"assetCollectionSubtype");
+    SEL typeSel = NSSelectorFromString(@"assetCollectionType");
+    if (![arg1 respondsToSelector:subSel]) return orig;
+    long subtype = ((long (*)(id, SEL))objc_msgSend)(arg1, subSel);
+    long type = [arg1 respondsToSelector:typeSel]
+        ? ((long (*)(id, SEL))objc_msgSend)(arg1, typeSel) : -1;
+    if (subtype == 1000000201 || subtype == 209) return orig;
+    if (subtype == 203 || subtype == 205 || subtype == 211 ||
+        subtype == 1000000212) return NO;
+    if (type == 9 && subtype == 200) return NO;
+    return orig;
+}
 // IMP 0x1968c (reconstructed, see analysis/reconstruction/)
 - (BOOL)_containsAnyAssets:(id)arg1 {
     SBRefreshPhotosPrefsIfStale();
@@ -2620,6 +2642,90 @@ static void SBXInstallInternalStorage(void) {
     });
 }
 
+// KBDefault 第三方输入法优先(按用户 KBDefault 机制):键盘收起后把
+// 下一次输入法预置为第三方输入法,下次唤起直接构建无切换白帧;
+// 地球键切换照旧,密码/安全输入框不干预。
+static BOOL sb_kbSecureShowing = NO;
+static BOOL SBXKBIsThirdParty(id mode) {
+    return mode && [NSStringFromClass(object_getClass(mode))
+        containsString:@"Extension"];
+}
+static NSString *SBXKBIdentifier(id mode) {
+    id v = SBXMsg(mode, NSSelectorFromString(@"identifier"));
+    return [v isKindOfClass:[NSString class]] ? v : nil;
+}
+static id SBXKBController(void) {
+    Class cls = NSClassFromString(@"UIKeyboardInputModeController");
+    return SBXMsg(cls, NSSelectorFromString(@"sharedInputModeController"));
+}
+static id SBXKBThirdPartyMode(void) {
+    Class cls = NSClassFromString(@"UITextInputMode");
+    id modes = SBXMsg(cls, NSSelectorFromString(@"activeInputModes"));
+    if ([modes isKindOfClass:[NSArray class]])
+        for (id mode in modes) if (SBXKBIsThirdParty(mode)) return mode;
+    id list = SBXMsg(SBXKBController(), NSSelectorFromString(@"inputModeList"));
+    if ([list isKindOfClass:[NSArray class]])
+        for (id mode in list) if (SBXKBIsThirdParty(mode)) return mode;
+    return nil;
+}
+static UIView *SBXKBFirstResponder(UIView *view) {
+    if (!view) return nil;
+    if ([view isFirstResponder]) return view;
+    for (UIView *sub in [view subviews]) {
+        UIView *found = SBXKBFirstResponder(sub);
+        if (found) return found;
+    }
+    return nil;
+}
+static BOOL SBXKBSecureActive(void) {
+    for (UIWindow *window in [[UIApplication sharedApplication] windows]) {
+        UIView *responder = SBXKBFirstResponder(window);
+        if (!responder) continue;
+        return SBXMsgBool(responder, NSSelectorFromString(@"isSecureTextEntry"));
+    }
+    return NO;
+}
+static void SBXKBPreset(void) {
+    BOOL secure = sb_kbSecureShowing;
+    sb_kbSecureShowing = NO;
+    if (!sb_kbDefaultEnabled || secure) return;
+    id controller = SBXKBController();
+    SEL setSel = NSSelectorFromString(@"setCurrentInputModeInPreference:");
+    if (!controller || ![controller respondsToSelector:setSel]) return;
+    id thirdParty = SBXKBThirdPartyMode();
+    if (!thirdParty) return;
+    id current = SBXMsg(controller,
+        NSSelectorFromString(@"currentInputModeInPreference"));
+    if (SBXKBIsThirdParty(current)) return;
+    NSString *curID = SBXKBIdentifier(current);
+    NSString *targetID = SBXKBIdentifier(thirdParty);
+    if (curID && targetID && [curID isEqualToString:targetID]) return;
+    @try {
+        ((void (*)(id, SEL, id))objc_msgSend)(controller, setSel, thirdParty);
+    } @catch (__unused NSException *e) {}
+}
+static void SBXInstallKBDefault(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+        [center addObserverForName:UIKeyboardWillShowNotification object:nil
+            queue:[NSOperationQueue mainQueue]
+            usingBlock:^(__unused NSNotification *note) {
+                sb_kbSecureShowing = SBXKBSecureActive();
+            }];
+        [center addObserverForName:UIKeyboardDidHideNotification object:nil
+            queue:[NSOperationQueue mainQueue]
+            usingBlock:^(__unused NSNotification *note) {
+                sb_kbSecureShowing = NO;
+            }];
+        [center addObserverForName:UIKeyboardWillHideNotification object:nil
+            queue:[NSOperationQueue mainQueue]
+            usingBlock:^(__unused NSNotification *note) {
+                SBXKBPreset();
+            }];
+    });
+}
+
 // segment=SpringBoard gate=(常驻)
 %group G148_CSCoverSheetViewController
 %hook CSCoverSheetViewController
@@ -3307,6 +3413,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
         if (!isSpringBoard && !isPreferences && !isPhotos) {
             // 普通应用只装 PiP Hook,不跑防篡改/其它 hook
             SBLoadPrefs();
+            SBXInstallKBDefault();
             dlopen("/System/Library/Frameworks/AVKit.framework/AVKit", RTLD_LAZY);
             %init(GPiPHook);
             CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
@@ -3369,6 +3476,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             if (!valid && isSpringBoard) return; // Photos/Preferences 沙盒可能读不到 dpkg status,不能整段失效
         }
         SBLoadPrefs();
+        SBXInstallKBDefault();
         if (isSpringBoard) %init(GNew_SBIconListFlowExtendedLayout); // %new 常驻,maximumIconCount 按布局返回
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
             isPreferences ? SBPreferencesPrefsChanged : SBPrefsChanged,
