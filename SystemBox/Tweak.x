@@ -202,6 +202,7 @@ static BOOL sb_hideDesktopSearchPill; // hideDesktopSearchPill default=NO
 static BOOL sb_hideZoomLevelControl; // hideZoomLevelControl default=NO global=0x7584b
 static double sb_lockScreenBottomCornerRadius; // lockScreenBottomCornerRadius default=60 global=0x74228
 static BOOL sb_lockScreenBottomCornersEnabled; // lockScreenBottomCornersEnabled default=NO global=0x757ce
+static BOOL sb_lockScreenTimeSeconds; // lockScreenTimeSeconds default=NO
 static BOOL sb_noLockAfterRespring; // noLockAfterRespring default=NO
 static BOOL sb_markAlbumsAsNotUserCreated; // markAlbumsAsNotUserCreated default=NO global=0x75842
 static BOOL sb_saveIconLayout; // saveIconLayout default=NO global=0x75568
@@ -339,6 +340,7 @@ static void SBLoadPrefs(void) {
     sb_hideZoomLevelControl = SBBool(d, @"hideZoomLevelControl");
     sb_lockScreenBottomCornerRadius = MAX(0, MIN(200, SBDouble(d, @"lockScreenBottomCornerRadius", 60)));
     sb_lockScreenBottomCornersEnabled = SBBool(d, @"lockScreenBottomCornersEnabled");
+    sb_lockScreenTimeSeconds = SBBool(d, @"lockScreenTimeSeconds");
     sb_noLockAfterRespring = SBBool(d, @"noLockAfterRespring");
     sb_markAlbumsAsNotUserCreated = SBBool(d, @"markAlbumsAsNotUserCreated");
     sb_saveIconLayout = SBBool(d, @"saveIconLayout");
@@ -2045,6 +2047,162 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
 @interface SBCoverSheetPrimarySlidingViewController : UIViewController
 @end
 
+
+// 锁屏时间显示秒(机制参考 LSTimeSeconds,干净自写):iOS16 锁屏大时间在
+// CSProminentDisplayViewController.view 的 _timeView(CSProminentTimeView),
+// 其 _timeFormatter 决定格式。开启时把格式改成带 :ss 并每秒对齐整秒刷新
+// _updateTimeString;关闭时恢复原格式。原格式按 formatter 关联保存,只存一次,
+// 避免系统 updateTimeFormatter 重置后把带秒格式当原格式存下。
+static __weak id sbx_prominentDisplayVC;
+static NSTimer *sbx_lockSecondsTimer;
+static char sbxKeyOriginalTimeFormat;
+static UIView *SBXProminentTimeViewOf(id vc) {
+    UIView *view = SBXMsg(vc, @selector(view));
+    if (![view isKindOfClass:[UIView class]]) return nil;
+    id timeView = SBValueForIvar(view, "_timeView");
+    if ([timeView isKindOfClass:[UIView class]]) return timeView;
+    return SBXFirstSubviewOfClassName(view, @"CSProminentTimeView", YES);
+}
+static NSString *SBXSecondsTimeFormat(NSString *original) {
+    if ([original containsString:@"ss"]) return original;
+    if ([original containsString:@"HH"]) return @"HH:mm:ss";
+    if ([original containsString:@"H"]) return @"H:mm:ss";
+    if ([original containsString:@"hh"]) return @"hh:mm:ss";
+    return @"h:mm:ss";
+}
+static void SBXApplyLockScreenSeconds(id vc, BOOL enabled) {
+    UIView *timeView = SBXProminentTimeViewOf(vc);
+    if (!timeView || SBXObjectIsDeallocating(timeView)) return;
+    id formatter = SBValueForIvar(timeView, "_timeFormatter");
+    if ([formatter isKindOfClass:[NSDateFormatter class]]) {
+        if (enabled) {
+            NSString *original = objc_getAssociatedObject(formatter, &sbxKeyOriginalTimeFormat);
+            if (![original isKindOfClass:[NSString class]]) {
+                original = [(NSDateFormatter *)formatter dateFormat] ?: @"";
+                objc_setAssociatedObject(formatter, &sbxKeyOriginalTimeFormat, original,
+                                         OBJC_ASSOCIATION_COPY_NONATOMIC);
+            }
+            [(NSDateFormatter *)formatter setDateFormat:SBXSecondsTimeFormat(original)];
+        } else {
+            NSString *original = objc_getAssociatedObject(formatter, &sbxKeyOriginalTimeFormat);
+            if ([original isKindOfClass:[NSString class]] && original.length)
+                [(NSDateFormatter *)formatter setDateFormat:original];
+            objc_setAssociatedObject(formatter, &sbxKeyOriginalTimeFormat, nil,
+                                     OBJC_ASSOCIATION_COPY_NONATOMIC);
+        }
+    }
+    SEL updateSel = NSSelectorFromString(@"_updateTimeString");
+    if ([timeView respondsToSelector:updateSel])
+        (void)((id (*)(id, SEL))objc_msgSend)(timeView, updateSel);
+    else if ([timeView respondsToSelector:@selector(updateTimeLabel)])
+        SBXMsgVoid(timeView, @selector(updateTimeLabel));
+    [timeView setNeedsLayout];
+}
+static void SBXStopLockSecondsTimer(void) {
+    [sbx_lockSecondsTimer invalidate];
+    sbx_lockSecondsTimer = nil;
+}
+static void SBXStartLockSecondsTimer(id vc) {
+    SBXStopLockSecondsTimer();
+    if (!sb_lockScreenTimeSeconds || !vc) return;
+    SBXApplyLockScreenSeconds(vc, YES);
+    __weak id weakVC = vc;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSTimeInterval delay = 1.0 - fmod(now, 1.0) + 0.02; // 对齐整秒,秒数不滞后
+    sbx_lockSecondsTimer = [[NSTimer alloc]
+        initWithFireDate:[NSDate dateWithTimeIntervalSinceNow:delay]
+                interval:1.0 repeats:YES
+                   block:^(NSTimer *timer) {
+                       id strongVC = weakVC;
+                       if (!sb_lockScreenTimeSeconds || !strongVC) {
+                           SBXStopLockSecondsTimer();
+                           return;
+                       }
+                       SBXApplyLockScreenSeconds(strongVC, YES);
+                   }];
+    [[NSRunLoop mainRunLoop] addTimer:sbx_lockSecondsTimer
+                              forMode:NSRunLoopCommonModes];
+}
+static void SBXRefreshLockScreenSeconds(void) {
+    id vc = sbx_prominentDisplayVC;
+    if (sb_lockScreenTimeSeconds && vc && [[vc view] window])
+        SBXStartLockSecondsTimer(vc);
+    else {
+        SBXStopLockSecondsTimer();
+        if (vc) SBXApplyLockScreenSeconds(vc, NO);
+    }
+}
+@interface CSProminentDisplayViewController : UIViewController
+@end
+@interface CSProminentTimeView (SystemBoxSeconds)
+- (void)updateTimeFormatter;
+@end
+%group GLockScreenSeconds
+%hook CSProminentDisplayViewController
+- (void)viewWillAppear:(BOOL)arg1 {
+    %orig(arg1);
+    SBXSetWeak(&sbx_prominentDisplayVC, self);
+    if (sb_lockScreenTimeSeconds) SBXStartLockSecondsTimer(self);
+    else SBXApplyLockScreenSeconds(self, NO);
+}
+- (void)viewDidAppear:(BOOL)arg1 {
+    %orig(arg1);
+    SBXSetWeak(&sbx_prominentDisplayVC, self);
+    if (sb_lockScreenTimeSeconds && !sbx_lockSecondsTimer)
+        SBXStartLockSecondsTimer(self);
+}
+- (void)viewWillDisappear:(BOOL)arg1 {
+    if (sbx_prominentDisplayVC == self) SBXStopLockSecondsTimer();
+    %orig(arg1);
+}
+- (void)dealloc {
+    if (sbx_prominentDisplayVC == self) {
+        SBXStopLockSecondsTimer();
+        sbx_prominentDisplayVC = nil;
+    }
+    %orig;
+}
+%end
+%hook CSProminentTimeView
+- (void)updateTimeFormatter {
+    %orig; // 系统按分钟重置格式后,开启状态下立即补回带秒格式
+    if (!sb_lockScreenTimeSeconds) return;
+    id formatter = SBValueForIvar(self, "_timeFormatter");
+    if (![formatter isKindOfClass:[NSDateFormatter class]]) return;
+    NSString *original = objc_getAssociatedObject(formatter, &sbxKeyOriginalTimeFormat);
+    if (![original isKindOfClass:[NSString class]]) {
+        original = [(NSDateFormatter *)formatter dateFormat] ?: @"";
+        objc_setAssociatedObject(formatter, &sbxKeyOriginalTimeFormat, original,
+                                 OBJC_ASSOCIATION_COPY_NONATOMIC);
+    }
+    [(NSDateFormatter *)formatter setDateFormat:SBXSecondsTimeFormat(original)];
+}
+- (void)layoutSubviews {
+    %orig;
+    if (!sb_lockScreenTimeSeconds) return;
+    // 带秒后文本变宽:把时间标签扩到实测宽度并居中,防截断/偏左
+    id label = SBValueForIvar(self, "_textLabel");
+    if (![label isKindOfClass:[UILabel class]])
+        label = SBXFirstSubviewOfClassName(self, @"AnimatingLabel", YES);
+    if (![label isKindOfClass:[UILabel class]]) return;
+    UILabel *timeLabel = label;
+    NSString *text = [timeLabel text];
+    if ([text componentsSeparatedByString:@":"].count < 3) return;
+    UIFont *font = [timeLabel font];
+    if (!font) return;
+    CGFloat width = ceil([text sizeWithAttributes:@{NSFontAttributeName: font}].width) + 4;
+    CGFloat maxWidth = [self bounds].size.width;
+    if (maxWidth > 0) width = MIN(width, maxWidth);
+    CGRect frame = [timeLabel frame];
+    if (fabs(frame.size.width - width) < 0.5 &&
+        fabs(CGRectGetMidX(frame) - maxWidth / 2) < 0.5) return;
+    frame.size.width = width;
+    frame.origin.x = (maxWidth - width) / 2;
+    [timeLabel setFrame:frame];
+}
+%end
+%end
+
 // segment=SpringBoard gate=(常驻)
 %group G148_CSCoverSheetViewController
 %hook CSCoverSheetViewController
@@ -2235,22 +2393,94 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
 
 
 
-// 隐藏桌面底部搜索图标(pill):只藏 pill 视图本身,不动下拉搜索/负一屏
+// 隐藏桌面底部搜索:图标与椭圆背景一起隐藏并禁止点击,只能下拉搜索。
+// 椭圆背景不在 pill 子树里——SBHSearchPillView 的 backgroundView /
+// searchAffordanceBackgroundView 是挂在参考容器上的独立视图,只藏 pill
+// 本体会剩一个椭圆底且仍可点。连同内容/参考视图与同框兄弟背景一起藏,
+// hitTest/pointInside 直接拒绝,手势禁用;不动下拉搜索/负一屏。
+static NSHashTable *sb_searchPillViews;
+static void SBXApplySearchPillVisibility(UIView *pill) {
+    if (![pill isKindOfClass:[UIView class]] ||
+        SBXObjectIsDeallocating(pill)) return;
+    if (!sb_searchPillViews)
+        sb_searchPillViews = [NSHashTable weakObjectsHashTable];
+    if (![sb_searchPillViews containsObject:pill])
+        [sb_searchPillViews addObject:pill];
+    BOOL hide = sb_hideDesktopSearchPill;
+    NSMutableArray<UIView *> *views = [NSMutableArray arrayWithObject:pill];
+    for (NSString *name in @[@"backgroundView", @"searchAffordanceBackgroundView",
+                             @"searchAffordanceContentView", @"contentContainerView",
+                             @"searchLabel", @"searchGlyphImageView",
+                             @"searchAffordanceReferenceView"]) {
+        id v = SBXMsg(pill, NSSelectorFromString(name));
+        if ([v isKindOfClass:[UIView class]] && v != pill &&
+            ![views containsObject:v])
+            [views addObject:v];
+    }
+    // 同框兄弟视图即椭圆背景本体(与 pill 等大同心),一并处理
+    for (UIView *sub in [[pill superview] subviews]) {
+        if (sub == pill || [views containsObject:sub]) continue;
+        CGRect a = [sub frame], b = [pill frame];
+        if (fabs(CGRectGetMidX(a) - CGRectGetMidX(b)) <= 2 &&
+            fabs(CGRectGetMidY(a) - CGRectGetMidY(b)) <= 2 &&
+            fabs(a.size.width - b.size.width) <= 2 &&
+            fabs(a.size.height - b.size.height) <= 2)
+            [views addObject:sub];
+    }
+    for (UIView *v in views) {
+        [v setHidden:hide];
+        [v setAlpha:hide ? 0 : 1];
+        [v setUserInteractionEnabled:!hide];
+    }
+    for (UIGestureRecognizer *gesture in [pill gestureRecognizers])
+        [gesture setEnabled:!hide];
+}
+static void SBXRefreshSearchPills(void) {
+    for (id pill in [sb_searchPillViews allObjects])
+        SBXApplySearchPillVisibility(pill);
+}
 @interface SBHSearchPillView : UIView @end
 @interface SBSearchPillView : UIView @end
 @interface SBHomeScreenSearchPillView : UIView @end
 %group GSearchPill
 %hook SBHSearchPillView
-- (void)layoutSubviews { %orig; if (sb_hideDesktopSearchPill) { [self setHidden:YES]; [self setAlpha:0]; } }
+- (void)layoutSubviews { %orig; SBXApplySearchPillVisibility(self); }
+- (void)didMoveToWindow { %orig; SBXApplySearchPillVisibility(self); }
 - (void)setHidden:(BOOL)arg1 { %orig(sb_hideDesktopSearchPill ? YES : arg1); }
+- (void)setAlpha:(CGFloat)arg1 { %orig(sb_hideDesktopSearchPill ? 0 : arg1); }
+- (void)setUserInteractionEnabled:(BOOL)arg1 { %orig(sb_hideDesktopSearchPill ? NO : arg1); }
+- (UIView *)hitTest:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
+    return sb_hideDesktopSearchPill ? nil : %orig(arg1, arg2);
+}
+- (BOOL)pointInside:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
+    return sb_hideDesktopSearchPill ? NO : %orig(arg1, arg2);
+}
 %end
 %hook SBSearchPillView
-- (void)layoutSubviews { %orig; if (sb_hideDesktopSearchPill) { [self setHidden:YES]; [self setAlpha:0]; } }
+- (void)layoutSubviews { %orig; SBXApplySearchPillVisibility(self); }
+- (void)didMoveToWindow { %orig; SBXApplySearchPillVisibility(self); }
 - (void)setHidden:(BOOL)arg1 { %orig(sb_hideDesktopSearchPill ? YES : arg1); }
+- (void)setAlpha:(CGFloat)arg1 { %orig(sb_hideDesktopSearchPill ? 0 : arg1); }
+- (void)setUserInteractionEnabled:(BOOL)arg1 { %orig(sb_hideDesktopSearchPill ? NO : arg1); }
+- (UIView *)hitTest:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
+    return sb_hideDesktopSearchPill ? nil : %orig(arg1, arg2);
+}
+- (BOOL)pointInside:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
+    return sb_hideDesktopSearchPill ? NO : %orig(arg1, arg2);
+}
 %end
 %hook SBHomeScreenSearchPillView
-- (void)layoutSubviews { %orig; if (sb_hideDesktopSearchPill) { [self setHidden:YES]; [self setAlpha:0]; } }
+- (void)layoutSubviews { %orig; SBXApplySearchPillVisibility(self); }
+- (void)didMoveToWindow { %orig; SBXApplySearchPillVisibility(self); }
 - (void)setHidden:(BOOL)arg1 { %orig(sb_hideDesktopSearchPill ? YES : arg1); }
+- (void)setAlpha:(CGFloat)arg1 { %orig(sb_hideDesktopSearchPill ? 0 : arg1); }
+- (void)setUserInteractionEnabled:(BOOL)arg1 { %orig(sb_hideDesktopSearchPill ? NO : arg1); }
+- (UIView *)hitTest:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
+    return sb_hideDesktopSearchPill ? nil : %orig(arg1, arg2);
+}
+- (BOOL)pointInside:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
+    return sb_hideDesktopSearchPill ? NO : %orig(arg1, arg2);
+}
 %end
 %end
 
@@ -2608,6 +2838,8 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
     SBLoadPrefs(); // 只重读全局并刷新 UI,不补装 hook(报告 §1.4)
     dispatch_async(dispatch_get_main_queue(), ^{
         SBXRefreshDockReflections(); // Dock 双阴影开/关即时增删对应层,不等重排/注销
+        SBXRefreshSearchPills(); // 搜索椭圆开/关即时隐藏/恢复
+        SBXRefreshLockScreenSeconds(); // 锁屏秒开/关即时启停定时器并恢复格式
         if (sbx_coverSheetVC2_743f8)
             SBXApplyLockScreenBottomCorners(sbx_coverSheetVC2_743f8);
         for (id v in [sb_batteryPercentViews allObjects]) {
@@ -2735,7 +2967,9 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             %init(G149_CSPasscodeViewController);
             %init(G189_UIContextMenuInteraction); // gate touch3DAcceleration
             %init(G190_CCUIContinuousSliderView);
+            dlopen("/System/Library/PrivateFrameworks/SpringBoardHome.framework/SpringBoardHome", RTLD_LAZY);
             %init(GSearchPill);
+            %init(GLockScreenSeconds);
             %init(G212_SBFolderContainerView); // gate gracefulCloseFolder
             %init(G214_SBDefaultIconModelStore); // gate saveIconLayout
             %init(G215_SBIconListFlowLayout); // gate enableFolder4x4

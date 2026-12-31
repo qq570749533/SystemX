@@ -148,6 +148,26 @@
 			<key>systemImage</key>
 			<string>lock.open.fill</string>
 		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>锁屏大时间显示秒，每秒刷新；关闭后恢复系统原生时分显示。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<string>0</string>
+			<key>defaults</key>
+			<string>com.wkk.systembox</string>
+			<key>key</key>
+			<string>lockScreenTimeSeconds</string>
+			<key>label</key>
+			<string>锁屏时间显示秒</string>
+			<key>systemImage</key>
+			<string>clock.fill</string>
+		</dict>
 	</array>
 </dict>
 </plist>
