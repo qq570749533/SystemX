@@ -19,7 +19,7 @@ build_tweak() {
   codesign -f -s - "build/root/Library/MobileSubstrate/DynamicLibraries/$name.dylib"
 }
 
-build_tweak SystemBox SystemBox/Tweak.x vendor/fishhook/fishhook.c \
+build_tweak SystemBox SystemBox/Tweak.x vendor/fishhook/fishhook.c SystemBox/RingVolume.m SystemBox/RingVolumeRingerSliderView.m SystemBox/OledKeyboard.m SystemBox/SafariDownloadClear.m SystemBox/AutoLockSchedule.m \
   -framework UIKit -framework QuartzCore -framework CoreGraphics \
   -framework CoreImage -framework CoreMotion -framework Photos \
   -framework PhotosUI -framework AudioToolbox
