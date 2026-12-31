@@ -24,22 +24,6 @@
 			<key>cell</key>
 			<string>PSLinkCell</string>
 			<key>detail</key>
-			<string>SystemBoxClockListController</string>
-			<key>isController</key>
-			<true/>
-			<key>label</key>
-			<string>锁屏时间大字体</string>
-			<key>systemImage</key>
-			<string>clock.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSLinkCell</string>
-			<key>detail</key>
 			<string>SystemBoxPhotosListController</string>
 			<key>isController</key>
 			<true/>

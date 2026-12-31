@@ -186,7 +186,7 @@ static NSString *SBHelper_0x4cfa4(NSDate *date, NSTimeZone *tz); // 英文日期
 static void SBHelper_0x3855c(id batteryView);                // 电量视图刷新(setNeedsDisplay/Layout,164B)
 static void SBHelper_0x38a7c(id batteryView);                // 伪装电量文本刷新('%d%%',252B)
 static void SBHelper_0x38cc8(id folderIconImageView, BOOL flag); // 文件夹图标 crossfade 子视图处理(352B)
-static NSString *SBHelper_0x4d128(NSInteger percent);        // stringWithFormat:@"%ld%%"(116B;多处调用后丢弃返回值)
+static NSInteger SBHelper_0x4d128(NSInteger percent); // 返回原 percent 整数,写 NSString* 会被 ARC retain        // stringWithFormat:@"%ld%%"(116B;多处调用后丢弃返回值)
 
 // ---------- 偏好全局(地址见 main.md §2) ----------
 static BOOL sb_allowSelectAll; // allowSelectAll default=NO global=0x75848
@@ -369,6 +369,10 @@ static void SBLoadPrefs(void) {
 static id SBXMsg(id obj, SEL sel) {
     return (obj && sel && [obj respondsToSelector:sel])
         ? ((id (*)(id, SEL))objc_msgSend)(obj, sel) : nil;
+}
+static void SBXMsgVoid(id obj, SEL sel) { // void 方法专用:按 id 接收返回值会被 ARC retain 未定义 x0
+    if (obj && sel && [obj respondsToSelector:sel])
+        ((void (*)(id, SEL))objc_msgSend)(obj, sel);
 }
 static BOOL SBXMsgBool(id obj, SEL sel) {
     return (obj && sel && [obj respondsToSelector:sel])
@@ -966,7 +970,7 @@ void SBXRefreshIconControllerGestures_37920(void) {
                                 @"_updateGestureRecognizers"]) {
         SEL sel = NSSelectorFromString(selName);
         if ([controller respondsToSelector:sel]) {
-            SBXMsg(controller, sel);
+            SBXMsgVoid(controller, sel);
             return;
         }
     }
@@ -1247,7 +1251,7 @@ static void SBHelper_0x3855c(id batteryView) {
     Ivar ivar = class_getInstanceVariable([batteryView class],
                                          "_percentString");
     if (ivar) object_setIvar(batteryView, ivar, nil);
-    SBXMsg(batteryView, NSSelectorFromString(@"_updatePercentString"));
+    SBXMsgVoid(batteryView, NSSelectorFromString(@"_updatePercentString"));
     if ([batteryView isKindOfClass:[UIView class]]) {
         [(UIView *)batteryView setNeedsDisplay];
         [(UIView *)batteryView setNeedsLayout];
@@ -1277,18 +1281,18 @@ static void SBHelper_0x38cc8(id folderIconImageView, BOOL flag) {
             [sub setAlpha:flag ? 1 : 0];
         }
     }
-    SBXMsg(host, NSSelectorFromString(@"_updateCurrentBackgroundStyle"));
+    SBXMsgVoid(host, NSSelectorFromString(@"_updateCurrentBackgroundStyle"));
     [host setNeedsLayout];
 }
 // SBHelper_0x4d128(116B)：精确——percent clamp[0,100] 后格式化 %ld%%
 // 存入全局(0x74378)，返回原 percent（反汇编确证；调用方多丢弃返回值）。
 static NSString *sbxLastPercentString; // 0x74378
-static NSString *SBHelper_0x4d128(NSInteger percent) {
+static NSInteger SBHelper_0x4d128(NSInteger percent) {
     NSInteger clamped = percent > 0 ? percent : 0;
     if (clamped >= 100) clamped = 100;
     sbxLastPercentString = [NSString stringWithFormat:@"%ld%%",
                             (long)clamped];
-    return (__bridge NSString *)(void *)(uintptr_t)percent; // 原样返回入参
+    return percent; // 原样返回入参
 }
 // ---------- 内部 helper 本体完 ----------
 
@@ -1437,7 +1441,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
         id master = SBXNotificationMasterList_2f4e0();
         SEL masterClearSel = NSSelectorFromString(@"clearAllNotifications");
         if ([master respondsToSelector:masterClearSel])
-            ((void (*)(id, SEL, id))objc_msgSend)(master, masterClearSel, list);
+            ((void (*)(id, SEL))objc_msgSend)(master, masterClearSel); // 无冒号 selector 不带参
     }
 }
 // 已展开安装 helper 用的 action 名(别名转发,勿删)
@@ -2950,8 +2954,8 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 %group G188_SBDeviceApplicationSceneStatusBarBreadcrumbProvider
 %hook SBDeviceApplicationSceneStatusBarBreadcrumbProvider
 // IMP 0x29a3c (reconstructed, see analysis/reconstruction/)
-+ (id)_shouldAddBreadcrumbToActivatingSceneEntity:(id)arg1 sceneHandle:(id)arg2 withTransitionContext:(id)arg3 {
-    if (sb_hideStatusBarBreadcrumb) return nil; // 返回值实为 BOOL 语义的 0
++ (BOOL)_shouldAddBreadcrumbToActivatingSceneEntity:(id)arg1 sceneHandle:(id)arg2 withTransitionContext:(id)arg3 {
+    if (sb_hideStatusBarBreadcrumb) return NO; // 返回 BOOL,写 id 会被 ARC retain 枚举值
     return %orig(arg1, arg2, arg3);
 }
 %end
@@ -2997,11 +3001,11 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 // IMP 0x29eb4 (reconstructed, see analysis/reconstruction/)
 - (void)_handleValueChangeGestureRecognizer:(id)arg1 { %orig(arg1); SBHelper_0x390d8(self); }
 // IMP 0x29f34 (reconstructed, see analysis/reconstruction/)
-- (void)setValue:(id)arg1 { %orig(arg1); SBHelper_0x390d8(self); }
+- (void)setValue:(float)arg1 { %orig(arg1); SBHelper_0x390d8(self); } // value 为 float,写 id 会被 ARC retain 垃圾寄存器致卡注销(ips 实锤)
 // IMP 0x29fb4 (reconstructed, see analysis/reconstruction/)
 - (void)_handleFluidSliderInteractionUpdate:(id)arg1 { %orig(arg1); SBHelper_0x390d8(self); }
 // IMP 0x2a034 (reconstructed, see analysis/reconstruction/)
-- (void)setValue:(id)arg1 animated:(BOOL)arg2 { %orig(arg1, arg2); SBHelper_0x390d8(self); }
+- (void)setValue:(float)arg1 animated:(BOOL)arg2 { %orig(arg1, arg2); SBHelper_0x390d8(self); } // value 为 float,同上
 %end
 %end
 
@@ -3468,13 +3472,8 @@ static void SBHelper_0x390d8(id sliderView) {
     double value = 0;
     SEL valueSel = @selector(value);
     if ([sliderView respondsToSelector:valueSel]) {
-        // value 可能为 NSNumber 或 double，两种都试
-        id objectValue = SBXMsg(sliderView, valueSel);
-        if ([objectValue isKindOfClass:[NSNumber class]]) {
-            value = [objectValue doubleValue];
-        } else {
-            value = ((double (*)(id, SEL))objc_msgSend)(sliderView, valueSel);
-        }
+        // value 为 float,返回值在 s0;按 id/double 读都会把浮点位当对象 retain 致崩
+        value = ((float (*)(id, SEL))objc_msgSend)(sliderView, valueSel);
     }
     if (value > 1.0) value = value / 100.0;
     NSInteger percent = (NSInteger)lround(MAX(0, MIN(1, value)) * 100);

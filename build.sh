@@ -23,13 +23,7 @@ build_tweak SystemBox SystemBox/Tweak.x \
   -framework UIKit -framework QuartzCore -framework CoreGraphics \
   -framework CoreImage -framework CoreMotion -framework Photos \
   -framework PhotosUI -framework AudioToolbox
-build_tweak SystemBoxClockGlass SystemBoxClockGlass/ClockGlass.x \
-  -framework UIKit -framework QuartzCore -framework CoreText \
-  -framework CoreGraphics -framework CoreMotion
-build_tweak SystemBoxClockGlassBackboardd SystemBoxClockGlassBackboardd/ClockGlassBackboardd.x \
-  -framework Metal -framework QuartzCore
-cp SystemBox/SystemBox.plist SystemBoxClockGlass/SystemBoxClockGlass.plist \
-   SystemBoxClockGlassBackboardd/SystemBoxClockGlassBackboardd.plist \
+cp SystemBox/SystemBox.plist \
    build/root/Library/MobileSubstrate/DynamicLibraries/
 
 # shellcheck disable=SC2086

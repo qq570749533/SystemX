@@ -5,6 +5,5 @@ Maintainer: wkk
 Author: wkk
 Section: Tweaks
 Depends: mobilesubstrate, preferenceloader
-Conflicts: com.wkk.clockglass
 Architecture: iphoneos-arm64e
 Version: 1.5.9

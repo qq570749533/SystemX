@@ -5,8 +5,6 @@
 
 ## 结构
 - `SystemBox/` 主插件（注入 SpringBoard/Preferences/相册/电话/信息），522 个 MSHookMessageEx + 13 个 class_addMethod，183 个被 hook 类
-- `SystemBoxClockGlass/` 液态玻璃 SpringBoard 侧（注入 UIKit），56 个 hook，6 个新增类
-- `SystemBoxClockGlassBackboardd/` backboardd 侧 CAFilter/Metal 折射（无 substrate，动态解析 MSHookFunction）
 - `SystemBoxPrefs/` 设置页，14 类 95 方法，Resources 为原版 plist/图标
 - `analysis/` 三份逆向报告、classdump、hook 注册表、偏好键表（179 键）、strings、arm64e 反汇编
 
