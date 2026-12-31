@@ -452,6 +452,33 @@ static void SBRefreshPhotosPrefsIfStale(void) {
     if (now - last < 1.0) return;
     last = now;
     SBLoadPrefs();
+    // 偏好进 Photos 进程:沙盒里 jbroot 文件可能读到旧值,域直读覆盖
+    // 相册相关键(设置页双写文件+域,SpringBoard 还会镜像进域)
+    if ([[NSBundle mainBundle].bundleIdentifier
+            isEqualToString:@"com.apple.mobileslideshow"]) {
+        CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
+        struct { NSString *key; BOOL *slot; } slots[] = {
+            {@"hideZoomLevelControl", &sb_hideZoomLevelControl},
+            {@"hideSearchTab", &sb_hideSearchTab},
+            {@"hideForYouTab", &sb_hideForYouTab},
+            {@"hideOneUpScrubber", &sb_hideOneUpScrubber},
+            {@"markAlbumsAsNotUserCreated", &sb_markAlbumsAsNotUserCreated},
+            {@"hidePeopleAndPlaces", &sb_hidePeopleAndPlaces},
+            {@"allowSelectAll", &sb_allowSelectAll},
+            {@"unlockZoomScale", &sb_unlockZoomScale},
+            {@"disableSwipeUp", &sb_disableSwipeUp},
+            {@"photoHideEnabled", &sb_photoHideEnabled},
+        };
+        for (unsigned i = 0; i < sizeof(slots) / sizeof(slots[0]); i++) {
+            CFPropertyListRef v = CFPreferencesCopyAppValue(
+                (__bridge CFStringRef)slots[i].key, CFSTR("com.wkk.systembox"));
+            id value = (__bridge id)v;
+            if ([value isKindOfClass:[NSNumber class]] ||
+                [value isKindOfClass:[NSString class]])
+                *slots[i].slot = [value boolValue];
+            if (v) CFRelease(v);
+        }
+    }
 }
 
 // ---------- 内部 helper 本体（子任务B 补全）----------
@@ -4514,21 +4541,56 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
                 usingBlock:^(NSNotification *note) { SBLoadPrefs(); }];
         }
         if (isPhotos) {
-            // 相册 hook 类在 Photos/PhotosUI/PhotosUICore 里,ctor 时可能尚未加载,
-            // 类不存在时 Logos 静默装不上、功能全失效;先 dlopen 再 %init
-            dlopen("/System/Library/Frameworks/Photos.framework/Photos", RTLD_LAZY);
-            dlopen("/System/Library/PrivateFrameworks/PhotosUI.framework/PhotosUI", RTLD_LAZY);
-            dlopen("/System/Library/PrivateFrameworks/PhotosUICore.framework/PhotosUICore", RTLD_LAZY);
-            dlopen("/System/Library/PrivateFrameworks/PhotoLibraryServices.framework/PhotoLibraryServices", RTLD_LAZY);
-            %init(G1_PHAssetCollection);
-            %init(G4_PUOneUpBarsController);
-            %init(G5_PUTabbedLibrarySettings);
-            %init(G6_PXPhotoKitCollectionsDataSourceManager);
-            %init(G7_PXPhotoKitCollectionsDataSourceManagerConfiguration);
-            %init(G8_PXPhotosViewModel);
-            %init(G9_PUUserTransformView);
-            %init(G10_PXVerticalSwipeGestureRecognizerHelper);
-            %init(G11_PXCuratedLibraryZoomLevelControl);
+            // 相册 hook 类晚加载:dlopen 后逐组检查类是否存在,缺失的组
+            // 延迟重试补装(只补缺失组,不重复 %init 已装组防双 hook);
+            // 参考相册优化包 ctor 直装机制,杀相册重开必走此路径
+            static BOOL photosGroupDone[9] = {0};
+            void (^installPhotosGroups)(void) = ^{
+                dlopen("/System/Library/Frameworks/Photos.framework/Photos", RTLD_LAZY);
+                dlopen("/System/Library/PrivateFrameworks/PhotosUI.framework/PhotosUI", RTLD_LAZY);
+                dlopen("/System/Library/PrivateFrameworks/PhotosUICore.framework/PhotosUICore", RTLD_LAZY);
+                dlopen("/System/Library/PrivateFrameworks/PhotoLibraryServices.framework/PhotoLibraryServices", RTLD_LAZY);
+                if (!photosGroupDone[0] && NSClassFromString(@"PHAssetCollection")) {
+                    photosGroupDone[0] = YES; %init(G1_PHAssetCollection);
+                }
+                if (!photosGroupDone[1] && NSClassFromString(@"PUOneUpBarsController")) {
+                    photosGroupDone[1] = YES; %init(G4_PUOneUpBarsController);
+                }
+                if (!photosGroupDone[2] && NSClassFromString(@"PUTabbedLibrarySettings")) {
+                    photosGroupDone[2] = YES; %init(G5_PUTabbedLibrarySettings);
+                }
+                if (!photosGroupDone[3] && NSClassFromString(@"PXPhotoKitCollectionsDataSourceManager")) {
+                    photosGroupDone[3] = YES; %init(G6_PXPhotoKitCollectionsDataSourceManager);
+                }
+                if (!photosGroupDone[4] && NSClassFromString(@"PXPhotoKitCollectionsDataSourceManagerConfiguration")) {
+                    photosGroupDone[4] = YES; %init(G7_PXPhotoKitCollectionsDataSourceManagerConfiguration);
+                }
+                if (!photosGroupDone[5] && NSClassFromString(@"PXPhotosViewModel")) {
+                    photosGroupDone[5] = YES; %init(G8_PXPhotosViewModel);
+                }
+                if (!photosGroupDone[6] && NSClassFromString(@"PUUserTransformView")) {
+                    photosGroupDone[6] = YES; %init(G9_PUUserTransformView);
+                }
+                if (!photosGroupDone[7] && NSClassFromString(@"PXVerticalSwipeGestureRecognizerHelper")) {
+                    photosGroupDone[7] = YES; %init(G10_PXVerticalSwipeGestureRecognizerHelper);
+                }
+                if (!photosGroupDone[8] && NSClassFromString(@"PXCuratedLibraryZoomLevelControl")) {
+                    photosGroupDone[8] = YES; %init(G11_PXCuratedLibraryZoomLevelControl);
+                }
+            };
+            installPhotosGroups();
+            for (NSNumber *delay in @[@0.5, @2.0, @5.0]) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                    (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                    dispatch_get_main_queue(), installPhotosGroups);
+            }
+            [[NSNotificationCenter defaultCenter] addObserverForName:
+                UIApplicationDidBecomeActiveNotification object:nil
+                queue:[NSOperationQueue mainQueue]
+                usingBlock:^(__unused NSNotification *note) {
+                    installPhotosGroups();
+                    SBLoadPrefs();
+                }];
         }
         if (isPreferences) {
             SBXInstallInternalStorage(); // fishhook 对晚加载的 Storage 框架同样生效
