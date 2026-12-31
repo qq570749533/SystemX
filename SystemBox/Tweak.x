@@ -1256,45 +1256,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 }
 // 0x9c68:同门控;触点须在通知列表区域内(0x9eb0/0xa0b0 区域判定近似,见 helper 注)
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
-    if (!sb_twoFingerDoubleTapClearNotifications ||
-        !SBIsOwnGesture(gesture, sbx_twoFingerClearGesture_743b8)) return NO;
-    if (SBIsPasscodeOrCoverSheetPresented()) return NO;
-    return SBXTwoFingerTouchAllowed_9c68(gesture, touch);
-}
-// 0xa294:ended 且主线程、非呈现态时清除全部通知
-// (selref 0x727c0 前置判定名未解出,此处未还原;master 回退 selref 0x72a00 名为推断)
-- (void)handleTwoFingerDoubleTapClearNotifications:(UIGestureRecognizer *)gesture {
-    if (!sb_twoFingerDoubleTapClearNotifications ||
-        !SBIsOwnGesture(gesture, sbx_twoFingerClearGesture_743b8)) return;
-    if (gesture.state != UIGestureRecognizerStateEnded) return;
-    if (SBIsPasscodeOrCoverSheetPresented()) return;
-    if (![NSThread isMainThread]) return;
-    // 原版(0xa294):清除发给 masterList;正在清除中则不重复发;
-    // master 不响应时回退结构化列表的组件请求(参数为 master)
-    id master = SBXNotificationMasterList_2f404();
-    if (!master) return;
-    if (SBXMsgBool(master, NSSelectorFromString(@"isPerformingClearAll")))
-        return;
-    SEL clearSel = NSSelectorFromString(@"_clearAllNotifications:supplementaryViewControllers:");
-    if ([master respondsToSelector:clearSel]) {
-        ((void (*)(id, SEL, BOOL, id))objc_msgSend)(master, clearSel, YES, nil);
-    } else {
-        id structured = SBXNotificationStructuredList_2f4e0();
-        SEL requestSel = NSSelectorFromString(
-            @"notificationListComponentRequestsClearingAllNotificationRequests:");
-        if ([structured respondsToSelector:requestSel])
-            ((void (*)(id, SEL, id))objc_msgSend)(structured, requestSel, master);
-    }
-}
-// 已展开安装 helper 用的 action 名(别名转发,勿删)
-- (void)handleTwoFingerDoubleTapClear:(UIGestureRecognizer *)gesture {
-    [self handleTwoFingerDoubleTapClearNotifications:gesture];
-}
-@end
-@implementation SBGracefulCloseFolderTapTarget
-// 0xe03c:tapCount==1、文件夹未编辑/未滚动、触点在文件夹外才接收(点外部关闭;
-// 后段沿 superview 链的类名判定调 0x30a58 三次,未还原,近似)
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+    if (!sb_gracefulCloseFolder) return NO;
     if (![gesture isKindOfClass:[UITapGestureRecognizer class]]) return NO;
     if ([(UITapGestureRecognizer *)gesture numberOfTapsRequired] != 1) return NO;
     id container = self.containerView;
@@ -1302,18 +1264,24 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
         ? [container folderView] : nil;
     if ([folderView respondsToSelector:@selector(isEditing)] && [folderView isEditing]) return NO;
     if ([folderView respondsToSelector:@selector(isScrolling)] && [folderView isScrolling]) return NO;
-    UIView *view = gesture.view;
-    CGPoint point = [touch locationInView:view];
-    SEL insideSel = NSSelectorFromString(@"locationCountsAsInsideFolder:");
-    if ([container respondsToSelector:insideSel])
-        return !((BOOL (*)(id, SEL, CGPoint))objc_msgSend)(container, insideSel, point);
-    if ([folderView isKindOfClass:[UIView class]])
-        return !CGRectContainsPoint([(UIView *)folderView frame], point);
-    return NO;
+    // 优雅关闭=点文件夹内空白处关闭(设置说明),旧判定只收文件夹外触点,
+    // 而手势装在容器上收不到外部触点,故恒无效。点在图标上不关,其余都关
+    for (UIView *v = touch.view; v && v != gesture.view; v = v.superview) {
+        NSString *name = NSStringFromClass([v class]);
+        if ([name containsString:@"SBIconView"] ||
+            [name containsString:@"SBFolderIcon"] ||
+            [name isEqualToString:@"SBIconImageView"]) return NO;
+    }
+    return YES;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES; // 与系统手势并行,不被滚动/长按手势吞掉
 }
 // 0xe424:ended 时经 delegate/iconManager 关闭文件夹
 - (void)handleGracefulCloseFolderTap:(UIGestureRecognizer *)gesture {
     if (gesture.state != UIGestureRecognizerStateEnded) return;
+    if (!sb_gracefulCloseFolder) return;
     id container = self.containerView;
     id folderView = [container respondsToSelector:@selector(folderView)]
         ? [container folderView] : nil;
@@ -1321,10 +1289,23 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
         ? [folderView delegate] : nil;
     id iconManager = [delegate respondsToSelector:@selector(iconManager)]
         ? [delegate iconManager] : nil;
-    if ([iconManager respondsToSelector:@selector(closeFolderAnimated:withCompletion:)])
-        [iconManager closeFolderAnimated:YES withCompletion:nil];
-    else if ([delegate respondsToSelector:@selector(closeFolderAnimated:withCompletion:)])
-        [delegate closeFolderAnimated:YES withCompletion:nil];
+    if (!iconManager) { // 经 SBIconController 兜底取 iconManager
+        Class ctrlCls = NSClassFromString(@"SBIconController");
+        id ctrl = SBXMsg(ctrlCls, NSSelectorFromString(@"sharedInstance"));
+        iconManager = SBXMsg(ctrl, NSSelectorFromString(@"iconManager"));
+        if (!delegate) delegate = ctrl;
+    }
+    for (id target in @[iconManager ?: [NSNull null], delegate ?: [NSNull null],
+                        container ?: [NSNull null]]) {
+        if (![target isKindOfClass:[NSObject class]]) continue;
+        if ([target respondsToSelector:@selector(closeFolderAnimated:withCompletion:)]) {
+            [target closeFolderAnimated:YES withCompletion:nil]; return;
+        }
+        if ([target respondsToSelector:@selector(closeFolderAnimated:)]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(target,
+                @selector(closeFolderAnimated:), YES); return;
+        }
+    }
 }
 // 已展开安装 helper(SBHelper_0x4a730)用的 action 名(别名转发,勿删)
 - (void)handleTap:(UIGestureRecognizer *)gesture {
@@ -1657,6 +1638,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     }
     SBLayoutDockReflection(ultraView, self, imageView, image,
                            ultraClear, sb_dockReflectionUltraClearSpacingOffset, 0);
+}
 %end
 %end
 
