@@ -377,7 +377,8 @@ static NSArray<NSString *> *SBXGateKeys(void) {
             @"twoFingerDoubleTapClearNotifications", @"unlockZoomScale",
             @"disableAppLibrary", @"folderExpandedTitleEnabled",
             @"folderMultiItemDrag", @"widgetMultiItemDrag",
-            @"hideFolderTitleBackground"];
+            @"hideFolderTitleBackground",
+            @"appStoreAdEnabled", @"noCShareEnabled", @"batmanEnabled", @"filesBrowsingOnlyEnabled", @"rippleEnabled", @"silkCursorEnabled", @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled", @"recordAnywhereEnabled"];
     });
     return keys;
 }
@@ -399,17 +400,23 @@ static void SBXPublishGateMask(NSDictionary *d) {
         notify_post("com.wkk.systembox.gates");
     }
     // 单键状态供独立 .m 模块(OLED/Safari)直读
-    static int gateTokens[4] = {-1, -1, -1, -1};
+    static int gateTokens[14] = {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
     NSArray<NSString *> *gateKeys = @[@"kbDefaultEnabled", @"oledKeyboardEnabled",
                                       @"safariDownloadClearEnabled",
-                                      @"internalStorageEnabled"];
+                                      @"internalStorageEnabled",
+                                      @"appStoreAdEnabled", @"noCShareEnabled",
+                                      @"batmanEnabled", @"filesBrowsingOnlyEnabled",
+                                      @"rippleEnabled", @"silkCursorEnabled",
+                                      @"lensLockEnabled", @"alarmSearchEnabled",
+                                      @"hideUpdateEraseEnabled",
+                                      @"recordAnywhereEnabled"];
     for (NSUInteger i = 0; i < gateKeys.count; i++) {
         NSString *name = [@"com.wkk.systembox.gate." stringByAppendingString:gateKeys[i]];
         if (gateTokens[i] == -1 &&
             notify_register_check(name.UTF8String, &gateTokens[i]) != NOTIFY_STATUS_OK)
             gateTokens[i] = -1;
         if (gateTokens[i] != -1) {
-            notify_set_state(gateTokens[i], (i < 2 ? (d[gateKeys[i]] ? SBBool(d, gateKeys[i]) : YES) : SBBool(d, gateKeys[i])) ? 2 : 1); // kb/oled 缺键默认开防误发显式关;internal 缺键按 UI 默认关发 1,true 发 2
+            notify_set_state(gateTokens[i], (i == 3 ? SBBool(d, gateKeys[i]) : (d[gateKeys[i]] ? SBBool(d, gateKeys[i]) : YES)) ? 2 : 1); // kb/oled 缺键默认开防误发显式关;internal 缺键按 UI 默认关发 1,true 发 2
             notify_post(name.UTF8String);
         }
     }
@@ -470,7 +477,8 @@ static NSSet<NSString *> *SBXPrefWhitelist(void) {
             @"disableAppLibrary", @"folderExpandedTitleEnabled",
             @"folderExpandedTitleMode", @"folderMultiItemDrag",
             @"widgetMultiItemDrag",
-            @"hideFolderTitleBackground"]];
+            @"hideFolderTitleBackground",
+            @"appStoreAdEnabled", @"noCShareEnabled", @"batmanEnabled", @"filesBrowsingOnlyEnabled", @"rippleEnabled", @"silkCursorEnabled", @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled", @"recordAnywhereEnabled"]];
     });
     return keys;
 }
@@ -513,6 +521,16 @@ static void SBLoadPrefs(void) {
     if (!d[@"pipHookEnabled"]) d[@"pipHookEnabled"] = @YES;
     if (!d[@"photoHideEnabled"]) d[@"photoHideEnabled"] = @YES;
     if (!d[@"safariDownloadClearEnabled"]) d[@"safariDownloadClearEnabled"] = @YES;
+    if (!d[@"appStoreAdEnabled"]) d[@"appStoreAdEnabled"] = @YES;
+    if (!d[@"noCShareEnabled"]) d[@"noCShareEnabled"] = @YES;
+    if (!d[@"batmanEnabled"]) d[@"batmanEnabled"] = @YES;
+    if (!d[@"filesBrowsingOnlyEnabled"]) d[@"filesBrowsingOnlyEnabled"] = @YES;
+    if (!d[@"rippleEnabled"]) d[@"rippleEnabled"] = @YES;
+    if (!d[@"silkCursorEnabled"]) d[@"silkCursorEnabled"] = @YES;
+    if (!d[@"lensLockEnabled"]) d[@"lensLockEnabled"] = @YES;
+    if (!d[@"alarmSearchEnabled"]) d[@"alarmSearchEnabled"] = @YES;
+    if (!d[@"hideUpdateEraseEnabled"]) d[@"hideUpdateEraseEnabled"] = @YES;
+    if (!d[@"recordAnywhereEnabled"]) d[@"recordAnywhereEnabled"] = @YES;
     SBMirrorPrefsToDomain(d);
     sb_allowSelectAll = SBBool(d, @"allowSelectAll");
     sb_controlCenterPercentEnabled = SBBool(d, @"controlCenterPercentEnabled");
@@ -4448,8 +4466,64 @@ static void SBXApplySearchPillVisibility(UIView *pill) {
         [pill setAlpha:0];
         [pill setUserInteractionEnabled:NO];
         [[pill layer] setHidden:YES];
+        // 下拉搜索时图标与"搜索"文字可能不在 pill 本体内:递归藏 pill
+        // 全部子视图,并藏同级中文字恰为搜索/Search 的标签(不碰搜索框)
+        NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:pill];
+        while (stack.count) {
+            UIView *view = stack.lastObject;
+            [stack removeLastObject];
+            for (UIView *sub in view.subviews) {
+                [sub setHidden:YES];
+                [sub setAlpha:0];
+                [[sub layer] setHidden:YES];
+                [stack addObject:sub];
+            }
+        }
+        for (UIView *sibling in pill.superview.subviews) {
+            if (sibling == pill) continue;
+            NSMutableArray<UIView *> *siblingStack =
+                [NSMutableArray arrayWithObject:sibling];
+            while (siblingStack.count) {
+                UIView *view = siblingStack.lastObject;
+                [siblingStack removeLastObject];
+                if ([view isKindOfClass:[UILabel class]]) {
+                    NSString *text = [(UILabel *)view text];
+                    if ([text isEqualToString:@"搜索"] ||
+                        [text isEqualToString:@"Search"]) {
+                        [view setHidden:YES];
+                        [view setAlpha:0];
+                        [[view layer] setHidden:YES];
+                    }
+                }
+                [siblingStack addObjectsFromArray:view.subviews];
+            }
+        }
         sbx_pillApplying = NO;
         return;
+    }
+    {
+        NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:pill];
+        while (stack.count) {
+            UIView *view = stack.lastObject;
+            [stack removeLastObject];
+            for (UIView *sub in view.subviews) {
+                [sub setHidden:NO];
+                [sub setAlpha:1];
+                [[sub layer] setHidden:NO];
+                [stack addObject:sub];
+            }
+        }
+        for (UIView *sibling in pill.superview.subviews) {
+            if ([sibling isKindOfClass:[UILabel class]]) {
+                NSString *text = [(UILabel *)sibling text];
+                if ([text isEqualToString:@"搜索"] ||
+                    [text isEqualToString:@"Search"]) {
+                    [sibling setHidden:NO];
+                    [sibling setAlpha:1];
+                    [[sibling layer] setHidden:NO];
+                }
+            }
+        }
     }
     NSDictionary *system = objc_getAssociatedObject(pill,
                                                     &sbxKeyPillSystemState);

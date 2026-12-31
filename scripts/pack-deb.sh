@@ -39,6 +39,13 @@ def add_control(tf):
     info = tarfile.TarInfo("./control")
     info.size = len(ctrl); info.mode = 0o644; info.mtime = 0
     tf.addfile(info, io.BytesIO(ctrl))
+    for name in ("postinst", "prerm"):
+        path = os.path.join("debian", name)
+        if os.path.isfile(path):
+            data = open(path, "rb").read()
+            info = tarfile.TarInfo("./" + name)
+            info.size = len(data); info.mode = 0o755; info.mtime = 0
+            tf.addfile(info, io.BytesIO(data))
 
 def add_data(tf):
     for dirpath, dirnames, filenames in os.walk(root):

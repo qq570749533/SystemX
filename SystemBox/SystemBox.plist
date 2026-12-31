@@ -7,7 +7,13 @@
 			"com.apple.mobilephone",
 			"com.apple.MobileSMS",
 			"com.apple.UIKit",
-			"com.apple.mobilesafari"
+			"com.apple.mobilesafari",
+			"com.apple.AppStore",
+			"com.apple.AppStore.ProductPageExtension",
+			"com.apple.AppStore.SubscribePageExtension",
+			"com.apple.DocumentsApp",
+			"com.apple.camera",
+			"com.apple.mobiletimer"
 		);
 	};
 }
