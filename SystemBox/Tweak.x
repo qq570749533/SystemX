@@ -24,15 +24,8 @@
 // libroothide 的 jbroot(NSString*) 为 C++ 符号 __Z6jbrootP8NSString(0x4dbb0);
 // 本工程 Makefile 未链 libroothide,故 dlsym 动态解析(已加载时语义同原版,未加载返回 nil)。
 static NSString *SBJBRootPath(NSString *path) {
-    typedef NSString *(*SBJBRootFn)(NSString *);
-    static SBJBRootFn fn;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        fn = (SBJBRootFn)dlsym(RTLD_DEFAULT, "__Z6jbrootP8NSString");
-    });
-    if (fn) return fn(path);
-    // 自身 dylib 就在当前 jbroot 内,dladdr 路径推导比扫描残留目录可靠,
-    // 与设置页同一套推导,保证两边读写同一份偏好文件
+    // 自身 dylib 就在当前 jbroot 内,dladdr 路径推导优先(与设置页同一套,
+    // 保证两边读写同一份偏好文件);dlsym jbroot 可能指向残留 jbroot
     {
         Dl_info info;
         if (dladdr((void *)SBJBRootPath, &info) && info.dli_fname) {
@@ -47,6 +40,15 @@ static NSString *SBJBRootPath(NSString *path) {
                             stringByAppendingString:path];
             }
         }
+    }
+    {
+        typedef NSString *(*SBJBRootFn)(NSString *);
+        static SBJBRootFn fn;
+        static dispatch_once_t onceToken;
+        dispatch_once(&onceToken, ^{
+            fn = (SBJBRootFn)dlsym(RTLD_DEFAULT, "__Z6jbrootP8NSString");
+        });
+        if (fn) { NSString *r = fn(path); if (r.length) return r; }
     }
     // libroothide 未预加载时扫描 RootHide 随机 jbroot 目录兜底
     NSString *bundleDir = @"/var/containers/Bundle/Application";
@@ -560,34 +562,7 @@ static void SBRefreshPhotosPrefsIfStale(void) {
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (now - last < 1.0) return;
     last = now;
-    SBLoadPrefs();
-    // 偏好进 Photos 进程:沙盒里 jbroot 文件可能读到旧值,域直读覆盖
-    // 相册相关键(设置页双写文件+域,SpringBoard 还会镜像进域)
-    if ([[NSBundle mainBundle].bundleIdentifier
-            isEqualToString:@"com.apple.mobileslideshow"]) {
-        CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
-        struct { NSString *key; BOOL *slot; } slots[] = {
-            {@"hideZoomLevelControl", &sb_hideZoomLevelControl},
-            {@"hideSearchTab", &sb_hideSearchTab},
-            {@"hideForYouTab", &sb_hideForYouTab},
-            {@"hideOneUpScrubber", &sb_hideOneUpScrubber},
-            {@"markAlbumsAsNotUserCreated", &sb_markAlbumsAsNotUserCreated},
-            {@"hidePeopleAndPlaces", &sb_hidePeopleAndPlaces},
-            {@"allowSelectAll", &sb_allowSelectAll},
-            {@"unlockZoomScale", &sb_unlockZoomScale},
-            {@"disableSwipeUp", &sb_disableSwipeUp},
-            {@"photoHideEnabled", &sb_photoHideEnabled},
-        };
-        for (unsigned i = 0; i < sizeof(slots) / sizeof(slots[0]); i++) {
-            CFPropertyListRef v = CFPreferencesCopyAppValue(
-                (__bridge CFStringRef)slots[i].key, CFSTR("com.wkk.systembox"));
-            id value = (__bridge id)v;
-            if ([value isKindOfClass:[NSNumber class]] ||
-                [value isKindOfClass:[NSString class]])
-                *slots[i].slot = [value boolValue];
-            if (v) CFRelease(v);
-        }
-    }
+    SBLoadPrefs(); // 掩码为最终权威,域旧值不得覆盖
 }
 
 // ---------- 内部 helper 本体（子任务B 补全）----------
@@ -3142,17 +3117,15 @@ static void SBXLayoutBrightnessSliders(id vc) {
     if (![root isKindOfClass:[UIView class]]) return;
     sbx_brightnessLayoutBusy = YES;
     @try {
-        UIView *native = SBXFindNativeBrightnessSliderInWindow(root);
+        // 原包机制:原生滑条在父级 module VC,背景 VC 只有材质+按钮;
+        // 左右滑条贴背景层两侧,全程不查找/不移动原生滑条
         id white = objc_getAssociatedObject(vc, kSBXWhiteSlider);
         id night = objc_getAssociatedObject(vc, kSBXNightSlider);
         UIView *whiteBox = objc_getAssociatedObject(vc, kSBXWhiteButtonBox);
         UIView *nightBox = objc_getAssociatedObject(vc, kSBXNightButtonBox);
-        if (!sb_brightnessEnhanceEnabled || !native || !native.superview) {
+        if (!sb_brightnessEnhanceEnabled) {
             [white setHidden:YES]; [night setHidden:YES];
             [whiteBox setHidden:YES]; [nightBox setHidden:YES];
-            NSValue *orig = objc_getAssociatedObject(vc, kSBXNativeSliderFrame);
-            if (native && orig && !sb_brightnessEnhanceEnabled)
-                SBXSetFrameIfNeeded(native, [orig CGRectValue]);
             return;
         }
         BOOL whiteOK = SBXWhitePointAvailable();
@@ -3180,48 +3153,45 @@ static void SBXLayoutBrightnessSliders(id vc) {
                                             @selector(sbx_nightShiftButtonPressed:));
             objc_setAssociatedObject(vc, kSBXNightButtonBox, nightBox, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        UIView *host = native.superview ?: root;
+        UIView *host = root;
         for (UIView *v in @[white ?: [NSNull null], night ?: [NSNull null],
                             whiteBox ?: [NSNull null], nightBox ?: [NSNull null]]) {
             if (![v isKindOfClass:[UIView class]]) continue;
             if (v.superview != host) [host addSubview:v];
             [host bringSubviewToFront:v];
         }
-        // 原生滑条帧(转到展开页根视图坐标)决定三滑条的纵向范围;
-        // 首次见到时存原帧,关开关时还原。原生 layout 每轮会重置帧,
-        // 宽度明显大于三等分时刷新存档,避免把我们缩过的帧当原帧。
-        CGRect nativeInRoot = native.frame; // host 坐标
-        CGRect rootInHost = [root convertRect:root.bounds toView:host];
-        CGFloat rootW = rootInHost.size.width;
-        if (rootW < 120 || nativeInRoot.size.height < 80) return;
+        // 按展开模块尺寸定位左右三分之一,中间留给父级原生滑条 overlay
+        CGFloat rootW = root.bounds.size.width;
+        CGFloat totalH = root.bounds.size.height;
+        typedef CGFloat (*SBXDimFn)(void);
+        SBXDimFn widthFn = (SBXDimFn)dlsym(RTLD_DEFAULT,
+            "CCUISliderExpandedContentModuleWidth");
+        SBXDimFn heightFn = (SBXDimFn)dlsym(RTLD_DEFAULT,
+            "CCUISliderExpandedContentModuleHeight");
+        if (widthFn && widthFn() > 120) rootW = MAX(rootW, widthFn());
+        if (heightFn && heightFn() > 120) totalH = MAX(totalH, heightFn());
+        if (rootW < 90 || totalH < 90) return;
         CGFloat gap = rootW >= 280 ? 16 : 8;
         CGFloat sliderW = floor((rootW - gap * 4) / 3.0);
-        if (sliderW < 36) return;
-        if (nativeInRoot.size.width > sliderW + 8)
-            objc_setAssociatedObject(vc, kSBXNativeSliderFrame,
-                                     [NSValue valueWithCGRect:native.frame],
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        CGFloat y = nativeInRoot.origin.y;
-        CGFloat totalH = nativeInRoot.size.height;
+        if (sliderW < 24) return;
+        CGFloat y = 0;
         BOOL showButtons = totalH > 200;
         CGFloat sliderH = showButtons ? totalH - 68 : totalH;
-        CGFloat x0 = rootInHost.origin.x + gap;
+        CGFloat x0 = gap;
         CGRect whiteFrame = CGRectMake(x0, y, sliderW, sliderH);
-        CGRect nativeFrame = CGRectMake(x0 + (sliderW + gap), y, sliderW, sliderH);
         CGRect nightFrame = CGRectMake(x0 + (sliderW + gap) * 2, y, sliderW, sliderH);
         [white setHidden:!white]; [night setHidden:!night];
         SBXSetFrameIfNeeded(white, whiteFrame);
         SBXSetFrameIfNeeded(night, nightFrame);
-        SBXSetFrameIfNeeded(native, nativeFrame); // 已是 host 坐标
-        // 圆角与原生一致
+        // 圆角与展开模块一致
         @try {
-            id r = [native valueForKey:@"continuousSliderCornerRadius"];
-            if ([r isKindOfClass:[NSNumber class]]) {
-                CGFloat radius = [r doubleValue];
+            SBXDimFn radiusFn = (SBXDimFn)dlsym(RTLD_DEFAULT,
+                "CCUISliderExpandedModuleContinuousCornerRadius");
+            if (radiusFn) {
                 SEL sel = NSSelectorFromString(@"setContinuousSliderCornerRadius:");
                 for (id s in @[white ?: [NSNull null], night ?: [NSNull null]])
                     if ([s respondsToSelector:sel])
-                        ((void (*)(id, SEL, CGFloat))objc_msgSend)(s, sel, radius);
+                        ((void (*)(id, SEL, CGFloat))objc_msgSend)(s, sel, radiusFn());
             }
         } @catch (__unused NSException *e) {}
         for (id s in @[white ?: [NSNull null], night ?: [NSNull null]]) {
@@ -3490,8 +3460,7 @@ static void SBXReloadInternalStoragePrefIfStale(void) {
 static BOOL SBXSTStorageIsInternalInstall(void) {
     SBXReloadInternalStoragePrefIfStale();
     if (sb_internalStorageEnabled) return YES;
-    return sb_origSTStorageIsInternalInstall
-        ? sb_origSTStorageIsInternalInstall() : NO;
+    return NO; // 零售机原值恒 false,不调用 fishhook 回填的 orig(PAC 风险)
 }
 static BOOL SBXInternalStorageTargetLoaded(void) {
     static BOOL loaded = NO;
