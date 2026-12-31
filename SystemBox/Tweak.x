@@ -1833,28 +1833,50 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 %end
 %end
 
-// 锁屏底部圆角:此前只有设置项/全局、无 hook,功能失效;在常驻 cover sheet 组补齐
-static void SBXApplyLockScreenBottomCorners(id vc) {
-    UIView *view = SBXMsg(vc, @selector(view));
-    if (!view) return;
+// 锁屏底部圆角:只裁 CSCoverSheetViewController.view 不够——壁纸/背景材质
+// 在滑动容器层,静止与上滑时底部仍是方角,表现为失效。cover sheet 本体、
+// 其全屏子视图(背景/scrollView)与滑动容器(SBCoverSheetPrimarySliding-
+// ViewController)一起裁,偏好变更时对已存 VC 重刷,不等下次布局。
+static void SBXApplyLockScreenBottomCornersToView(UIView *view) {
+    if (![view isKindOfClass:[UIView class]]) return;
     CALayer *layer = [view layer];
     if (sb_lockScreenBottomCornersEnabled && sb_lockScreenBottomCornerRadius > 0) {
         [layer setCornerRadius:sb_lockScreenBottomCornerRadius];
+        [layer setCornerCurve:kCACornerCurveContinuous];
         [layer setMaskedCorners:kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner];
         [layer setMasksToBounds:YES];
+        [view setClipsToBounds:YES];
     } else if ([layer cornerRadius] != 0 && [layer maskedCorners] == (kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner)) {
         [layer setCornerRadius:0];
         [layer setMasksToBounds:NO];
+        [view setClipsToBounds:NO];
     }
 }
+static void SBXApplyLockScreenBottomCorners(id vc) {
+    UIView *view = SBXMsg(vc, @selector(view));
+    if (![view isKindOfClass:[UIView class]]) return;
+    SBXApplyLockScreenBottomCornersToView(view);
+    for (UIView *sub in [view subviews]) {
+        if (CGRectEqualToRect([sub frame], [view bounds]))
+            SBXApplyLockScreenBottomCornersToView(sub);
+    }
+}
+@interface SBCoverSheetPrimarySlidingViewController : UIViewController
+@end
 
 // segment=SpringBoard gate=(常驻)
 %group G148_CSCoverSheetViewController
 %hook CSCoverSheetViewController
 // IMP 0x25ad4 (reconstructed, see analysis/reconstruction/)
+- (void)viewWillAppear:(BOOL)arg1 {
+    %orig(arg1);
+    sbx_coverSheetVC2_743f8 = self;
+    SBXApplyLockScreenBottomCorners(self);
+}
 - (void)viewDidAppear:(BOOL)arg1 {
     %orig(arg1);
     sbx_coverSheetVC2_743f8 = self;
+    SBXApplyLockScreenBottomCorners(self);
     if (sb_twoFingerDoubleTapClearNotifications)
         SBXInstallTwoFingerClearOnView_375a4([self view]);
     else
@@ -1882,6 +1904,24 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
 - (void)setPasscodeLockVisible:(BOOL)arg1 animated:(BOOL)arg2 forceBiometricPresentation:(BOOL)arg3 completion:(id /*block*/)arg4 {
     sbx_passcodeVisible_75778 = arg1;
     %orig(arg1, arg2, arg3, arg4);
+}
+%end
+%end
+
+// segment=SpringBoard gate=(常驻)
+%group G148b_SBCoverSheetPrimarySlidingViewController
+%hook SBCoverSheetPrimarySlidingViewController
+- (void)viewWillAppear:(BOOL)arg1 {
+    %orig(arg1);
+    SBXApplyLockScreenBottomCorners(self);
+}
+- (void)viewDidAppear:(BOOL)arg1 {
+    %orig(arg1);
+    SBXApplyLockScreenBottomCorners(self);
+}
+- (void)viewDidLayoutSubviews {
+    %orig;
+    SBXApplyLockScreenBottomCorners(self);
 }
 %end
 %end
@@ -2350,6 +2390,8 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
                            CFDictionaryRef userInfo) { // 0x19988,1948B
     SBLoadPrefs(); // 只重读全局并刷新 UI,不补装 hook(报告 §1.4)
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (sbx_coverSheetVC2_743f8)
+            SBXApplyLockScreenBottomCorners(sbx_coverSheetVC2_743f8);
         for (id v in [sb_batteryPercentViews allObjects]) {
             if (sb_fakeBatteryPercent >= 1 && sb_fakeBatteryPercent <= 100) SBHelper_0x38a7c(v);
             else SBHelper_0x3855c(v); // 未伪装时只刷新真实电量,不能把百分比写成 0%
@@ -2439,6 +2481,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
         if (isPreferences) {
         }
         if (isSpringBoard) {
+            dlopen("/System/Library/PrivateFrameworks/CoverSheet.framework/CoverSheet", RTLD_LAZY);
             %init(G29_SBUIController); // hook 内判 disableLockScreenChargingWake，原版无条件装
             %init(G33_RPScreenRecorder); // gate screenRecordingDND
             %init(G42_WGShortLookStyleButton); // gate disableTodayViewEditButton
@@ -2456,6 +2499,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             %init(G146_NCNotificationMasterList);
             %init(G147_NCNotificationStructuredListViewController);
             %init(G148_CSCoverSheetViewController);
+            %init(G148b_SBCoverSheetPrimarySlidingViewController);
             %init(G149_CSPasscodeViewController);
             %init(G189_UIContextMenuInteraction); // gate touch3DAcceleration
             %init(G190_CCUIContinuousSliderView);
