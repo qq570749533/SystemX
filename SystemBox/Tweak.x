@@ -9001,7 +9001,7 @@ void SBXLRegisterMaterialHost(long hostType, BOOL (^matcher)(UIView *), UIEdgeIn
 %group G214_SBDefaultIconModelStore
 %hook SBDefaultIconModelStore
 // IMP 0x2c370 (reconstructed, see analysis/reconstruction/)
-- (id)loadCurrentIconState:(id)arg1 {
+- (id)loadCurrentIconState:(NSError **)arg1 { // arg1 为 NSError** 出参,写 id 会被 ARC retain 栈地址致 SpringBoard 启动崩溃
     id state = %orig(arg1);
     NSMutableDictionary *saved = SBHelper_0x4afa8();
     if (!saved[@"IconOrder"] && state) {
@@ -9011,7 +9011,7 @@ void SBXLRegisterMaterialHost(long hostType, BOOL (^matcher)(UIView *), UIEdgeIn
     return state;
 }
 // IMP 0x2c458 (reconstructed, see analysis/reconstruction/)
-- (id)saveCurrentIconState:(id)arg1 error:(id)arg2 {
+- (BOOL)saveCurrentIconState:(id)arg1 error:(NSError **)arg2 { // arg2 为 NSError** 出参(ips: objc_retain 栈地址 x20 崩溃)
     if (arg1) {
         NSMutableDictionary *saved = SBHelper_0x4afa8();
         saved[@"IconOrder"] = arg1;
