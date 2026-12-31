@@ -12,7 +12,7 @@
 			<key>isController</key>
 			<true/>
 			<key>label</key>
-			<string>Folder</string>
+			<string>文件夹</string>
 			<key>systemImage</key>
 			<string>folder.fill</string>
 		</dict>

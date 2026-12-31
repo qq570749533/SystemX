@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include <dlfcn.h>
 #include <math.h>
+#include <sys/wait.h>
 
 // ---- Minimal Preferences.framework declarations (Theos private headers provide these) ----
 @class PSSpecifier;
@@ -66,7 +67,7 @@ static NSString *jbroot(NSString *path) {
     dispatch_once(&once, ^{
         fn = (SBJBRootFn)dlsym(RTLD_DEFAULT, "__Z6jbrootP8NSString");
     });
-    if (fn) return fn(path);
+    if (fn) { NSString *r = fn(path); if (r.length) return r; }
     NSString *bundleDir = @"/var/containers/Bundle/Application";
     NSArray *entries = [[[NSFileManager defaultManager]
         contentsOfDirectoryAtPath:bundleDir error:nil]
@@ -97,13 +98,14 @@ static NSDictionary *SBLoadPrefs(void) {
     return [NSDictionary dictionaryWithContentsOfFile:jbroot(kSBPrefsPath)] ?: @{};
 }
 // sub_da88 and inlined elsewhere: write atomically + Darwin notification.
-static void SBWritePrefsAndNotify(NSDictionary *prefs) {
+static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
     NSString *path = jbroot(kSBPrefsPath);
     [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
                               withIntermediateDirectories:YES attributes:nil error:nil];
-    if (![prefs writeToFile:path atomically:YES]) return; // 写失败不发通知,避免 UI 与落盘不一致
+    if (![prefs writeToFile:path atomically:YES]) return NO;
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          (__bridge CFStringRef)kSBPrefsChanged, NULL, NULL, YES);
+    return YES;
 }
 // sub_8ed8: resolve executable: jbroot(plain) via dlsym("jbroot") if executable,
 // else /var/jb/... path, else plain path; NULL if none is executable (access X_OK).
@@ -171,6 +173,13 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
     for (NSString *path in @[@"/var/jb/var/lib/dpkg/status", @"/var/lib/dpkg/status", @"/Library/dpkg/status"]) {
         if (![paths containsObject:path]) [paths addObject:path];
     }
+    for (NSString *entry in [[NSFileManager defaultManager]
+            contentsOfDirectoryAtPath:@"/var/containers/Bundle/Application" error:nil]) {
+        if (![entry hasPrefix:@".jbroot-"]) continue;
+        NSString *p = [[@"/var/containers/Bundle/Application" stringByAppendingPathComponent:entry]
+            stringByAppendingPathComponent:@"var/lib/dpkg/status"];
+        if (![paths containsObject:p]) [paths addObject:p]; // 与 Tweak 一致枚举全部候选,残留 jbroot 不锁死设置页
+    }
     BOOL valid = NO;
     for (NSString *statusPath in paths) {
       if (valid) break;
@@ -228,6 +237,8 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
                           imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
         cell.imageView.image = image;
         cell.imageView.tintColor = [UIColor colorWithRed:0.45 green:0.5 blue:0.74 alpha:1];
+    } else {
+        cell.imageView.image = nil; // 复用 cell 不能残留上一个图标
     }
     NSString *subtitle = [specifier propertyForKey:@"subtitle"];
     if (subtitle.length && cell.detailTextLabel) {
@@ -276,6 +287,8 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
     NSString *key = [specifier propertyForKey:@"key"];
     if (!key) return [specifier propertyForKey:@"default"];
     id value = SBLoadPrefs()[key];
+    if (value && ![value isKindOfClass:[NSNumber class]] && ![value isKindOfClass:[NSString class]])
+        value = nil; // 损坏偏好的数组/字典值会让开关 cell 崩
     return value ?: [specifier propertyForKey:@"default"];
 }
 
@@ -297,9 +310,12 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
                         : [key isEqualToString:@"folderPreviewIconScale"] ? 0.85 : 0;
         NSString *text = [value isKindOfClass:[NSString class]]
             ? [value stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] : nil;
-        double v = text.length ? [text doubleValue]
-                 : [value respondsToSelector:@selector(doubleValue)] ? [value doubleValue] : fallback;
-        if ([key isEqualToString:@"lockScreenBottomCornerRadius"]) v = fmax(v, 0);
+        double v = fallback;
+        if (text.length) {
+            NSScanner *scanner = [NSScanner scannerWithString:text];
+            double parsed; if ([scanner scanDouble:&parsed] && [scanner isAtEnd] && isfinite(parsed)) v = parsed;
+        } else if ([value isKindOfClass:[NSNumber class]]) v = [value doubleValue];
+        if ([key isEqualToString:@"lockScreenBottomCornerRadius"]) v = fmin(fmax(v, 0), 200);
         if ([key isEqualToString:@"folderPreviewIconScale"]) v = fmin(fmax(v, 0.6), 1);
         if ([key hasPrefix:@"dockReflection"]) v = fmin(fmax(v, -100), 100);
         v = round(v * 100) / 100;
@@ -309,8 +325,11 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
         NSInteger fallback = [key isEqualToString:@"iPadFloatingDockIconCount"] ? 4 : 3;
         NSString *text = [value isKindOfClass:[NSString class]]
             ? [value stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] : nil;
-        NSInteger v = text.length ? [text integerValue]
-                    : [value respondsToSelector:@selector(integerValue)] ? [value integerValue] : fallback;
+        NSInteger v = fallback;
+        if (text.length) {
+            NSScanner *scanner = [NSScanner scannerWithString:text];
+            NSInteger parsed; if ([scanner scanInteger:&parsed] && [scanner isAtEnd]) v = parsed;
+        } else if ([value isKindOfClass:[NSNumber class]]) v = [value integerValue];
         newValue = [NSString stringWithFormat:@"%ld", (long)MIN(MAX(v, 1), 10)];
     }
     NSMutableDictionary *prefs = SBLoadMutablePrefs();
@@ -326,7 +345,7 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
         prefs[@"dockReflectionGaussianEnabled"] = @NO;
         changed[@"dockReflectionGaussianEnabled"] = @NO;
     }
-    SBWritePrefsAndNotify(prefs);
+    if (!SBWritePrefsAndNotify(prefs)) { [self reloadSpecifiers]; return; } // 写失败回滚 UI,不假装已保存
     [changed enumerateKeysAndObjectsUsingBlock:^(NSString *changedKey, NSNumber *changedValue, BOOL *stop) {
         [self sb_updateVisibleSwitchForKey:changedKey value:changedValue.boolValue];
     }];
@@ -344,13 +363,23 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
         if (sbreload) {
             char *const argv[] = {(char *)"sbreload", NULL};
             pid_t pid = 0;
-            if (posix_spawn(&pid, sbreload, NULL, NULL, argv, NULL) == 0) return;
+            if (posix_spawn(&pid, sbreload, NULL, NULL, argv, NULL) == 0) {
+                int status = 0;
+                if (waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0) return;
+            }
         }
         const char *killall = SBResolveExecutable("/var/jb/usr/bin/killall", "/usr/bin/killall");
+        BOOL spawned = NO;
         if (killall) {
             char *const argv[] = {(char *)"killall", (char *)"-9", (char *)"SpringBoard", NULL};
             pid_t pid = 0;
-            posix_spawn(&pid, killall, NULL, NULL, argv, NULL);
+            spawned = posix_spawn(&pid, killall, NULL, NULL, argv, NULL) == 0;
+        }
+        if (!spawned) {
+            UIAlertController *fail = [UIAlertController alertControllerWithTitle:@"注销失败"
+                message:@"找不到 sbreload/killall，请手动注销。" preferredStyle:UIAlertControllerStyleAlert];
+            [fail addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+            [self presentViewController:fail animated:YES completion:nil];
         }
     }]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -362,26 +391,7 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
 @interface SystemBoxGeneralListController : SystemBoxRootListController @end
 @implementation SystemBoxGeneralListController
 - (NSString *)sb_specifierPlistName { return @"General"; } // 0x8f90
-// 0x8f9c — like super, but on iOS < 17 the 5GA group+switch are filtered out
-// (sub_ef48 is the compiler's isPlatformVersionAtLeast(ios, 17, 0, 0) helper).
-- (NSMutableArray *)specifiers {
-    if (!_specifiers) {
-        NSMutableArray *specifiers = [[self loadSpecifiersFromPlistName:[self sb_specifierPlistName]
-                                                                 target:self] mutableCopy];
-        if (@available(iOS 17, *)) {
-            _specifiers = specifiers;
-        } else {
-            NSMutableArray *filtered = [NSMutableArray arrayWithCapacity:specifiers.count];
-            for (PSSpecifier *specifier in specifiers) {
-                if ([[specifier propertyForKey:@"key"] isEqualToString:@"force5GAStatusBar"]) continue;
-                if ([[specifier propertyForKey:@"id"] isEqualToString:@"force5GAStatusBarGroup"]) continue;
-                [filtered addObject:specifier];
-            }
-            _specifiers = filtered;
-        }
-    }
-    return _specifiers;
-}
+// 5GA 在 iOS 16.5 同样显示(状态栏 hook 不依赖 iOS17)
 @end
 
 @interface SystemBoxDesktopListController : SystemBoxRootListController @end

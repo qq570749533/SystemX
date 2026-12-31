@@ -12,7 +12,7 @@
 				<key>id</key>
 				<string>force5GAStatusBarGroup</string>
 				<key>footerText</key>
-				<string>仅将状态栏蜂窝网络类型文字显示为 5GA，不会改变实际网络制式。仅适用于 iOS 17 及以上。</string>
+				<string>仅将状态栏蜂窝网络类型文字显示为 5GA，不会改变实际网络制式。iOS 16.5 同样适用。</string>
 			</dict>
 			<dict>
 				<key>cell</key>
@@ -43,6 +43,8 @@
 			<string>com.wkk.systembox</string>
 			<key>key</key>
 			<string>fakeBatteryPercent</string>
+			<key>keyboardType</key>
+			<integer>4</integer>
 			<key>label</key>
 			<string>伪装电量</string>
 			<key>placeholder</key>
@@ -194,7 +196,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>在控制中心的亮度和音量滑块显示百分比；收起的窄侧边条不显示，支持 iOS 15、16 和 17。</string>
+			<string>在控制中心的亮度和音量滑块显示百分比；收起的窄侧边条不显示，支持 iOS 16 和 17。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

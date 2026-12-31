@@ -4,6 +4,6 @@ Description: 系统军刀不支持15系统。
 Maintainer: wkk
 Author: wkk
 Section: Tweaks
-Depends: mobilesubstrate, preferenceloader
+Depends: mobilesubstrate, preferenceloader, firmware (>= 16.0)
 Architecture: iphoneos-arm64e
 Version: 1.5.9

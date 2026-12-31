@@ -127,8 +127,9 @@ static __weak id sbx_notifListVC_74400, sbx_masterList_74408;
 static __strong id sbx_floatingDockController_744c0;
 
 // 关联对象 key（原为静态地址/selector 指针）
-static const void *kSBXSectionIdentifierKey_742e8, *kSBXBundleIdentifierKey_742f8;
-static const void *kSBXAirplaneOverrideKey_73550; // 原为 selref 0x73550
+static const void *kSBXSectionIdentifierKey_742e8 = &kSBXSectionIdentifierKey_742e8;
+static const void *kSBXBundleIdentifierKey_742f8 = &kSBXBundleIdentifierKey_742f8;
+static const void *kSBXAirplaneOverrideKey_73550 = &kSBXAirplaneOverrideKey_73550; // NULL key 会与其它 NULL-key 关联对象冲突
 
 // __const double(真值已从原包 arm64e slice __const 读回,定义见下方 extern 定义段)
 extern const double SBXConst_5b160, SBXConst_5b168;
@@ -152,7 +153,7 @@ void SBXInstallTwoFingerClearOnView_375a4(UIView *view);
 void SBXRemoveTwoFingerClear_37798(id vc);
 void SBXSetFloatingDockPresented_46524(BOOL presented);
 BOOL SBXShouldHideFloatingDock_46694(id obj);
-static const void *sb_5gaWidthKey;     // 0x74308:关联对象 key(5GA 宽度约束)
+static const void *sb_5gaWidthKey = &sb_5gaWidthKey; // 关联对象 key 不能为 NULL
 static NSHashTable *sb_batteryPercentViews; // 0x74448:弱引用表(UIStatusBarBatteryPercentItemView)
 static id sb_lastTappedIcon;           // 0x74528:上次点击的 icon(iconTapped 防连点)
 static BOOL sb_folderBlurSuppressed;   // 0x7d930:setBackgroundBlurEnabled: 改写依据(见 0x2bec0)
@@ -249,39 +250,37 @@ static BOOL sb_twoFingerDoubleTapClearNotifications; // twoFingerDoubleTapClearN
 static BOOL sb_unlockZoomScale; // unlockZoomScale default=NO global=0x75849
 
 // ---------- 偏好读取(对应 0x36148/0x36564/0x365bc/0x36870/0x368e8/0x17aec) ----------
-static NSDictionary *SBLoadPrefsDict(void) { // 0x36148,四源合并顺序见 main.md §2
+static NSDictionary *SBLoadPrefsDict(void) { // 文件路先合并,CFPreferences 最后覆盖,残留 jbroot 旧文件不能盖掉当前设置
     NSMutableDictionary *dict = [NSMutableDictionary dictionary];
-    CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
-    CFArrayRef keys = CFPreferencesCopyKeyList(CFSTR("com.wkk.systembox"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-    if (keys) { NSDictionary *d = CFBridgingRelease(CFPreferencesCopyMultiple(keys, CFSTR("com.wkk.systembox"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost));
-        if (d) [dict addEntriesFromDictionary:d]; CFRelease(keys); }
-    NSDictionary *suite = [[[NSUserDefaults alloc] initWithSuiteName:@"com.wkk.systembox"] dictionaryRepresentation];
-    if ([suite isKindOfClass:[NSDictionary class]]) [dict addEntriesFromDictionary:suite];
-    // ③ plist 文件四路路径变体,逐个 dictionaryWithContentsOfFile 后合并(后者覆盖前者,0x36264)
     {
         NSString *plistPath = @"/var/mobile/Library/Preferences/com.wkk.systembox.plist";
         NSMutableArray<NSString *> *paths = [NSMutableArray array];
-        [paths addObject:plistPath];                                    // 原路径
-        NSString *varJbPath = [@"/var/jb" stringByAppendingString:plistPath];
-        if (![paths containsObject:varJbPath]) [paths addObject:varJbPath];
+        NSString *jbrootPath = SBJBRootPath(plistPath);
+        if (jbrootPath.length) [paths addObject:jbrootPath];
         const char *(*jbrootFn)(const char *) =
             (const char *(*)(const char *))dlsym(RTLD_DEFAULT, "jbroot");
-        if (jbrootFn) {                                                 // dlsym 版 jbroot(C 串)
+        if (jbrootFn) {
             const char *converted = jbrootFn([plistPath fileSystemRepresentation]);
             if (converted) {
                 NSString *path = [NSString stringWithUTF8String:converted];
                 if (path.length && ![paths containsObject:path]) [paths addObject:path];
             }
         }
-        NSString *jbrootPath = SBJBRootPath(plistPath);                 // libroothide 版 jbroot
-        if (jbrootPath.length && ![paths containsObject:jbrootPath])
-            [paths addObject:jbrootPath];
+        NSString *varJbPath = [@"/var/jb" stringByAppendingString:plistPath];
+        if (![paths containsObject:varJbPath]) [paths addObject:varJbPath];
+        if (![paths containsObject:plistPath]) [paths addObject:plistPath];
         for (NSString *path in paths) {
             NSDictionary *fileDict = [NSDictionary dictionaryWithContentsOfFile:path];
             if ([fileDict isKindOfClass:[NSDictionary class]])
                 [dict addEntriesFromDictionary:fileDict];
         }
     }
+    NSDictionary *suite = [[[NSUserDefaults alloc] initWithSuiteName:@"com.wkk.systembox"] dictionaryRepresentation];
+    if ([suite isKindOfClass:[NSDictionary class]]) [dict addEntriesFromDictionary:suite];
+    CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
+    CFArrayRef keys = CFPreferencesCopyKeyList(CFSTR("com.wkk.systembox"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    if (keys) { NSDictionary *d = CFBridgingRelease(CFPreferencesCopyMultiple(keys, CFSTR("com.wkk.systembox"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost));
+        if (d) [dict addEntriesFromDictionary:d]; CFRelease(keys); }
     return dict;
 }
 static BOOL SBBool(NSDictionary *d, NSString *k) { id v=d[k]; return ([v isKindOfClass:[NSNumber class]]||[v isKindOfClass:[NSString class]]) ? [v boolValue] : NO; } // 类型守卫:损坏 plist 的数组/字典值 boolValue 会抛异常崩 SpringBoard
@@ -292,7 +291,10 @@ static NSInteger SBInt(NSDictionary *d, NSString *k, NSInteger def, NSInteger mn
     else if ([v isKindOfClass:[NSNumber class]]) r = [v integerValue];
     return MAX(mn, MIN(mx, r)); }
 static double SBDouble(NSDictionary *d, NSString *k, double def) { // 0x36870
-    id v = d[k]; return [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : def; }
+    id v = d[k];
+    if (![v isKindOfClass:[NSNumber class]] && ![v isKindOfClass:[NSString class]]) return def;
+    double r = [v doubleValue];
+    return isfinite(r) ? r : def; }
 static void SBLoadPrefs(void) {
     NSDictionary *d = SBLoadPrefsDict();
     sb_allowSelectAll = SBBool(d, @"allowSelectAll");
@@ -311,7 +313,7 @@ static void SBLoadPrefs(void) {
     sb_disconnectWiFiBT = SBBool(d, @"disconnectWiFiBT");
     sb_dockReflectionGaussianEnabled = SBBool(d, @"dockReflectionGaussianEnabled");
     sb_dockReflectionGaussianSpacingOffset = MAX(-100, MIN(100, SBDouble(d, @"dockReflectionGaussianSpacingOffset", 0)));
-    sb_dockReflectionUltraClearEnabled = SBBool(d, @"dockReflectionUltraClearEnabled");
+    sb_dockReflectionUltraClearEnabled = SBBool(d, @"dockReflectionUltraClearEnabled") && !sb_dockReflectionGaussianEnabled; // 存量双开归一化,只留高斯
     sb_dockReflectionUltraClearSpacingOffset = MAX(-100, MIN(100, SBDouble(d, @"dockReflectionUltraClearSpacingOffset", 0)));
     sb_doubleTapLockScreenWake = SBBool(d, @"doubleTapLockScreenWake");
     sb_doubleTapToLock = SBBool(d, @"doubleTapToLock");
@@ -319,7 +321,7 @@ static void SBLoadPrefs(void) {
     sb_enableFolder4x4 = SBBool(d, @"enableFolder4x4");
     sb_fakeBatteryPercent = (int)SBInt(d, @"fakeBatteryPercent", 0, 0, 100);
     sb_folderPreviewIconScale = MAX(0.6, MIN(1.0, SBDouble(d, @"folderPreviewIconScale", 0.85)));
-    sb_force5GAStatusBar = (@available(iOS 17, *) ? SBBool(d, @"force5GAStatusBar") : NO); // 设置页 iOS<17 隐藏此项,残留偏好不得隐形生效
+    sb_force5GAStatusBar = SBBool(d, @"force5GAStatusBar"); // iOS 16.5 状态栏同样走 G173/G174,放开原 iOS17 gate
     sb_forceZoomToSystemAperture = SBBool(d, @"forceZoomToSystemAperture");
     sb_gracefulCloseFolder = SBBool(d, @"gracefulCloseFolder");
     sb_hideBannerNotificationBadges = SBBool(d, @"hideBannerNotificationBadges");
@@ -342,7 +344,7 @@ static void SBLoadPrefs(void) {
     sb_iPadFloatingDockRecentCount = (int)SBInt(d, @"iPadFloatingDockRecentCount", 3, 1, 10);
     sb_iPadFloatingDockShowInApps = SBBool(d, @"iPadFloatingDockShowInApps");
     sb_iPadFloatingDockShowInSwitcher = SBBool(d, @"iPadFloatingDockShowInSwitcher");
-    sb_lockScreenBottomCornerRadius = MAX(0, SBDouble(d, @"lockScreenBottomCornerRadius", 60));
+    sb_lockScreenBottomCornerRadius = MAX(0, MIN(200, SBDouble(d, @"lockScreenBottomCornerRadius", 60)));
     sb_lockScreenBottomCornersEnabled = SBBool(d, @"lockScreenBottomCornersEnabled");
     sb_markAlbumsAsNotUserCreated = SBBool(d, @"markAlbumsAsNotUserCreated");
     sb_noLockAfterRespring = SBBool(d, @"noLockAfterRespring");
@@ -432,6 +434,8 @@ SEL SBXSel_72008 = NULL, SBXSel_72768 = NULL;
 // SBIsDNDActive 0x3cd54(240B)：近似。经 DND 状态服务/UIApplication 私有
 // 接口判断专注模式是否激活（报告 selector 仅 sharedApplication 可见）。
 BOOL SBIsDNDActive(void) {
+    dlopen("/System/Library/PrivateFrameworks/DoNotDisturb.framework/DoNotDisturb", RTLD_LAZY);
+    dlopen("/System/Library/PrivateFrameworks/DoNotDisturbKit.framework/DoNotDisturbKit", RTLD_LAZY);
     Class stateCls = SBXCls(@"DNDStateService");
     id service = SBXMsg(stateCls, NSSelectorFromString(@"sharedService"));
     id state = SBXMsg(service, NSSelectorFromString(@"currentState"));
@@ -466,6 +470,8 @@ id SBValueForIvar(id object, const char *ivarName) {
     if (!object || !ivarName) return nil;
     Ivar ivar = class_getInstanceVariable([object class], ivarName);
     if (!ivar) return nil;
+    const char *enc = ivar_getTypeEncoding(ivar);
+    if (!enc || (enc[0] != '@' && enc[0] != '#')) return nil; // 标量 ivar 不能当对象 retain
     return object_getIvar(object, ivar);
 }
 id SBXIvarValue_3ce44(id obj, const char *ivarName) { // 同址转发
@@ -545,7 +551,8 @@ BOOL SBIsOpenProtectionEnabledForKey(NSString *key) {
     if (!sb_disableOpenProtection || ![key length]) return NO;
     NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:
                           SBXOpenProtectionPlistPath()];
-    return [dict[key] boolValue];
+    id v = dict[key];
+    return ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]]) ? [v boolValue] : NO;
 }
 
 // SBIsApplicationOpenProtected 0x3e2bc(228B)：近似。
@@ -605,7 +612,8 @@ BOOL SBHandleOpenProtectionShortcutItem(id item, id iconView) {
     NSString *key = SBOpenProtectionKeyForIconView(iconView);
     if (![key length]) return YES;
     NSMutableDictionary *dict = SBXOpenProtectionDict();
-    BOOL enabled = [dict[key] boolValue];
+    id cur = dict[key];
+    BOOL enabled = ([cur isKindOfClass:[NSNumber class]] || [cur isKindOfClass:[NSString class]]) ? [cur boolValue] : NO;
     dict[key] = @(!enabled);
     [dict writeToFile:SBXOpenProtectionPlistPath() atomically:YES];
     SBOpenProtectionHaptic();
@@ -814,7 +822,10 @@ id SBEnsureDockReflectionView(id iconView, const void *key) {
     if (![iconView isKindOfClass:[UIView class]]) return nil;
     const void *assocKey = key ?: &sbxKeyDockReflection;
     id existing = objc_getAssociatedObject(iconView, assocKey);
-    if ([existing isKindOfClass:[UIImageView class]]) return existing;
+    if ([existing isKindOfClass:[UIImageView class]]) {
+        if ([existing superview] != iconView) [(UIView *)iconView addSubview:existing]; // 被 Remove 移出层级后要重新挂回,否则关再开永久不显示
+        return existing;
+    }
     UIImageView *reflection = [[UIImageView alloc] initWithFrame:CGRectZero];
     [reflection setContentMode:UIViewContentModeScaleAspectFit];
     [reflection setUserInteractionEnabled:NO];
@@ -870,17 +881,22 @@ void SBLayoutDockReflection(id reflectionView, id iconView, id imageView,
 
 // SBRemoveDockReflection 0x3f958(208B)：近似。
 void SBRemoveDockReflection(id iconView) {
-    UIImageView *reflection = SBXDockReflectionViewOf(iconView);
-    [reflection setHidden:YES];
-    [reflection removeFromSuperview];
-    objc_setAssociatedObject(iconView, &sbxKeyDockReflection, nil,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!iconView) return;
+    const void *keys[3] = {kSBDockReflectionGaussianKey, kSBDockReflectionUltraClearKey, &sbxKeyDockReflection};
+    for (int i = 0; i < 3; i++) { const void *key = keys[i];
+        UIImageView *reflection = objc_getAssociatedObject(iconView, key);
+        [reflection setHidden:YES];
+        [reflection removeFromSuperview];
+        objc_setAssociatedObject(iconView, key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 }
 
 // SBInvalidateDockReflection 0x40740(216B)：近似。递增代次使待执行更新失效。
 void SBInvalidateDockReflection(id iconView) {
     if (!iconView) return;
     SBXBumpDockReflectionGeneration(iconView);
+    [objc_getAssociatedObject(iconView, kSBDockReflectionGaussianKey) setHidden:YES];
+    [objc_getAssociatedObject(iconView, kSBDockReflectionUltraClearKey) setHidden:YES];
     [SBXDockReflectionViewOf(iconView) setHidden:YES];
 }
 
@@ -888,9 +904,14 @@ void SBInvalidateDockReflection(id iconView) {
 void SBClearDockReflection(id iconView) {
     if (!iconView) return;
     SBXBumpDockReflectionGeneration(iconView);
-    UIImageView *reflection = SBXDockReflectionViewOf(iconView);
-    [reflection setImage:nil];
-    [reflection setHidden:YES];
+    for (id reflection in @[objc_getAssociatedObject(iconView, kSBDockReflectionGaussianKey) ?: [NSNull null],
+                            objc_getAssociatedObject(iconView, kSBDockReflectionUltraClearKey) ?: [NSNull null],
+                            SBXDockReflectionViewOf(iconView) ?: [NSNull null]]) {
+        if ([reflection isKindOfClass:[UIImageView class]]) {
+            [reflection setImage:nil];
+            [reflection setHidden:YES];
+        }
+    }
 }
 
 // SBScheduleDockReflectionUpdate 0x4041c(516B)：近似。
@@ -973,8 +994,10 @@ void SBXRefreshIconControllerGestures_37920(void) {
     UIView *view = SBXMsg(controller, @selector(view));
     if ([view isKindOfClass:[UIView class]]) {
         if (sb_doubleTapToLock) SBXInstallDoubleTapLockOnView_37310(view);
+        else SBXRemoveDoubleTapLock_37514(controller);
         if (sb_twoFingerDoubleTapClearNotifications)
             SBXInstallTwoFingerClearOnView_375a4(view);
+        else SBXRemoveTwoFingerClear_37798(controller);
     }
 }
 
@@ -1019,8 +1042,12 @@ static void SBXRemoveTapGestureFromVC(id vc, NSString *targetClassName) {
     Class targetCls = SBXCls(targetClassName);
     for (UIGestureRecognizer *gesture in [[view gestureRecognizers] copy]) {
         id target = objc_getAssociatedObject(gesture, &sbxKeyGestureTarget);
-        if (targetCls && [target isKindOfClass:targetCls])
+        if (targetCls && [target isKindOfClass:targetCls]) {
             [view removeGestureRecognizer:gesture];
+            if (gesture == sbx_doubleTapLockGesture_743a8) sbx_doubleTapLockGesture_743a8 = nil;
+            if (gesture == sbx_lockScreenDoubleTapGesture_743b0) sbx_lockScreenDoubleTapGesture_743b0 = nil;
+            if (gesture == sbx_twoFingerClearGesture_743b8) sbx_twoFingerClearGesture_743b8 = nil;
+        }
     }
 }
 // SBXInstallDoubleTapLockOnView_37310(516B)：近似（selector 确证）。
@@ -1759,22 +1786,30 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     if (arg1) {
         if (!sb_screenRecordingDND) return;
         sb_dndWasActiveBeforeRecording = SBIsDNDActive();
-        sb_dndAssertionTaken = YES;
+        sb_dndAssertionTaken = NO;
         if (sb_dndWasActiveBeforeRecording) return;
         Class detailsCls = NSClassFromString(@"DNDModeAssertionDetails");
         id service = SBGetDNDAssertionService();
+        SEL detailsSel = NSSelectorFromString(@"userRequestedAssertionDetailsWithIdentifier:modeIdentifier:lifetime:");
+        SEL takeSel = NSSelectorFromString(@"takeModeAssertionWithDetails:error:");
         if (!detailsCls || !service) return;
-        id details = [detailsCls userRequestedAssertionDetailsWithIdentifier:@"com.apple.control-center.manual-toggle"
-                                                               modeIdentifier:@"com.apple.donotdisturb.mode.default"
-                                                                     lifetime:0];
-        [service takeModeAssertionWithDetails:details error:nil];
+        if (![detailsCls respondsToSelector:detailsSel] || ![service respondsToSelector:takeSel]) return;
+        id details = ((id (*)(id, SEL, id, id, NSInteger))objc_msgSend)(detailsCls, detailsSel,
+            @"com.apple.control-center.manual-toggle",
+            @"com.apple.donotdisturb.mode.default", 0);
+        if (!details) return;
+        NSError *error = nil;
+        BOOL ok = ((BOOL (*)(id, SEL, id, NSError **))objc_msgSend)(service, takeSel, details, &error);
+        sb_dndAssertionTaken = ok && !error;
     } else {
         if (!sb_dndAssertionTaken) return;
         sb_dndAssertionTaken = NO;
         if (sb_dndWasActiveBeforeRecording) return;
         if (!SBIsDNDActive()) return;
         id service = SBGetDNDAssertionService();
-        if (service) [service invalidateAllActiveModeAssertionsWithError:nil];
+        SEL invalidateSel = NSSelectorFromString(@"invalidateAllActiveModeAssertionsWithError:");
+        if (service && [service respondsToSelector:invalidateSel])
+            ((void (*)(id, SEL, NSError **))objc_msgSend)(service, invalidateSel, nil);
     }
 }
 %end
@@ -1943,7 +1978,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
         if (![image isKindOfClass:[UIImage class]]) {
             id contents = [[imageView layer] contents];
             if ([contents isKindOfClass:[UIImage class]]) image = (UIImage *)contents;
-            else if (contents) image = [UIImage imageWithCGImage:(CGImageRef)contents];
+            else if (contents && CFGetTypeID((__bridge CFTypeRef)contents) == CGImageGetTypeID()) image = [UIImage imageWithCGImage:(CGImageRef)contents];
         }
     }
     UIImage *blurred = (gaussian && image)
@@ -2091,7 +2126,12 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 // IMP 0x1f168 (reconstructed, see analysis/reconstruction/)
 - (void)layoutSubviews {
     %orig;
-    if (!sb_dockReflectionGaussianEnabled && !sb_dockReflectionUltraClearEnabled) return;
+    if (!sb_dockReflectionGaussianEnabled && !sb_dockReflectionUltraClearEnabled) {
+        if (objc_getAssociatedObject(self, kSBDockReflectionGaussianKey) ||
+            objc_getAssociatedObject(self, kSBDockReflectionUltraClearKey))
+            SBRemoveDockReflection(self); // 关开关后清掉已挂的倒影,不能一直残留
+        return;
+    }
     if (SBIsDockIconView(self)) [self setClipsToBounds:NO];
     if (![self isHidden] && [self alpha] >= SBConst_0x5b110) { // __const 0x5b110=0.01(原包读回)
         [self _systemBoxUpdateDockReflection];
@@ -2646,16 +2686,18 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     %orig(arg1);
     sbx_coverSheetVC_743f0 = self;
     if (sb_doubleTapToLock && !sb_doubleTapToLockExcludeLockScreen)
-        SBXInstallDoubleTapLockOnView_37310([self view]);
+        SBXInstallTapGestureOnView([self view], @"SBLockScreenDoubleTapLockGestureTarget",
+                                   @"handleLockScreenDoubleTapToLock:", 2, 1);
     else
-        SBXRemoveDoubleTapLock_37514(self);
+        SBXRemoveTapGestureFromVC(self, @"SBLockScreenDoubleTapLockGestureTarget");
 }
 // IMP 0x25794 (reconstructed, see analysis/reconstruction/)
 - (void)viewDidLayoutSubviews {
     %orig;
     sbx_coverSheetVC_743f0 = self;
     if (sb_doubleTapToLock && !sb_doubleTapToLockExcludeLockScreen)
-        SBXInstallDoubleTapLockOnView_37310([self view]);
+        SBXInstallTapGestureOnView([self view], @"SBLockScreenDoubleTapLockGestureTarget",
+                                   @"handleLockScreenDoubleTapToLock:", 2, 1);
 }
 // IMP 0x25838 (reconstructed, see analysis/reconstruction/)
 - (void)setPasscodeLockVisible:(BOOL)arg1 animated:(BOOL)arg2 {
@@ -3167,16 +3209,18 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
 // IMP 0x2c370 (reconstructed, see analysis/reconstruction/)
 - (id)loadCurrentIconState:(NSError **)arg1 { // arg1 为 NSError** 出参,写 id 会被 ARC retain 栈地址致 SpringBoard 启动崩溃
     id state = %orig(arg1);
+    if (!sb_saveIconLayout) return state;
     NSMutableDictionary *saved = SBHelper_0x4afa8();
     if (!saved[@"IconOrder"] && state) {
         saved[@"IconOrder"] = state;
         SBHelper_0x4b084(saved);
     }
+    if (!state && saved[@"IconOrder"]) return saved[@"IconOrder"]; // 系统布局丢失时用存档恢复,不能只存不恢复
     return state;
 }
 // IMP 0x2c458 (reconstructed, see analysis/reconstruction/)
 - (BOOL)saveCurrentIconState:(id)arg1 error:(NSError **)arg2 { // arg2 为 NSError** 出参(ips: objc_retain 栈地址 x20 崩溃)
-    if (arg1) {
+    if (sb_saveIconLayout && arg1) {
         NSMutableDictionary *saved = SBHelper_0x4afa8();
         saved[@"IconOrder"] = arg1;
         SBHelper_0x4b084(saved);
@@ -3358,7 +3402,7 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
 %group G238_UIStatusBarBatteryPercentItemView
 %hook UIStatusBarBatteryPercentItemView
 // IMP 0x2ef58 (reconstructed, see analysis/reconstruction/)
-- (void)updateForNewData:(id)arg1 actions:(id)arg2 {
+- (void)updateForNewData:(id)arg1 actions:(NSInteger)arg2 { // actions 为位掩码整数,写 id 会被 ARC retain 小整数崩 SpringBoard
     int fake = sb_fakeBatteryPercent;
     if (!(fake >= 1 && fake <= 101)) SBHelper_0x3855c(self);
     %orig(arg1, arg2);
@@ -3538,6 +3582,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
                            CFDictionaryRef userInfo) { // 0x19988,1948B
     SBLoadPrefs(); // 只重读全局并刷新 UI,不补装 hook(报告 §1.4)
     dispatch_async(dispatch_get_main_queue(), ^{
+        SBXRefreshIconControllerGestures_37920(); // 双击锁屏等手势开关改后立即补装/移除
         for (id v in [sb_batteryPercentViews allObjects]) {
             if (sb_fakeBatteryPercent >= 1 && sb_fakeBatteryPercent <= 100) SBHelper_0x38a7c(v);
             else SBHelper_0x3855c(v); // 未伪装时只刷新真实电量,不能把百分比写成 0%
@@ -3605,10 +3650,10 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
                 }
                 if (valid) break;
             }
-            if (!valid) return;
+            if (!valid && isSpringBoard) return; // Photos/Preferences 沙盒可能读不到 dpkg status,不能整段失效
         }
         SBLoadPrefs();
-        if (isSpringBoard && sb_enableFolder4x4) %init(GNew_SBIconListFlowExtendedLayout);
+        if (isSpringBoard) %init(GNew_SBIconListFlowExtendedLayout); // %new 常驻,maximumIconCount 按布局返回
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
             isPreferences ? SBPreferencesPrefsChanged : SBPrefsChanged,
             CFSTR("com.wkk.systembox.prefschanged"), NULL,
@@ -3632,60 +3677,60 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             %init(G27_SBSystemApertureController);
             %init(G28_SBSystemActionPreviewCoordinator);
             %init(G29_SBUIController); // hook 内判 disableLockScreenChargingWake，原版无条件装
-            if (sb_screenRecordingDND) %init(G33_RPScreenRecorder); // gate screenRecordingDND
-            if (sb_disableAppLibrary) %init(G34_SBRootFolderControllerConfiguration); // gate disableAppLibrary
-            if (sb_disableAppLibrary) %init(G35_SBRootFolderView); // gate disableAppLibrary
-            if (sb_disableAppLibrary) %init(G36_SBIconController); // gate disableAppLibrary
-            if (sb_disableTodayViewEditButton) %init(G42_WGShortLookStyleButton); // gate disableTodayViewEditButton
-            if (sb_disableHomeScreenLongPress) %init(G50_SBIconController); // gate disableHomeScreenLongPress
-            if (sb_disableOpenProtection) %init(G51_SBIconController); // gate disableOpenProtection
+            %init(G33_RPScreenRecorder); // gate screenRecordingDND
+            %init(G34_SBRootFolderControllerConfiguration); // gate disableAppLibrary
+            %init(G35_SBRootFolderView); // gate disableAppLibrary
+            %init(G36_SBIconController); // gate disableAppLibrary
+            %init(G42_WGShortLookStyleButton); // gate disableTodayViewEditButton
+            %init(G50_SBIconController); // gate disableHomeScreenLongPress
+            %init(G51_SBIconController); // gate disableOpenProtection
             %init(G52_SBIconView); // 含 %new Dock倒影方法，常驻
-            if (sb_disableOpenProtection) %init(G53_SBHIconManager); // gate disableOpenProtection
-            if (sb_disableOpenProtection) %init(G54_SBUIController); // gate disableOpenProtection
-            if (sb_hideOpenFolderTitle) %init(G57_SBFolderView); // gate hideOpenFolderTitle
-            if (sb_hideOpenFolderTitle) %init(G58_SBFolderTitleTextField); // gate hideOpenFolderTitle
+            %init(G53_SBHIconManager); // gate disableOpenProtection
+            %init(G54_SBUIController); // gate disableOpenProtection
+            %init(G57_SBFolderView); // gate hideOpenFolderTitle
+            %init(G58_SBFolderTitleTextField); // gate hideOpenFolderTitle
             %init(G65_SBIconView);
             %init(G66_SBIconImageView);
             %init(G94_SBUIController); // 充电亮屏 fallback，hook 内判 disableLockScreenChargingWake
             %init(G95_SBBacklightController); // 充电亮屏 fallback，hook 内判 disableLockScreenChargingWake
-            if (sb_hideBannerNotificationBadges) %init(G109_NCBadgedIconView); // gate hideBannerNotificationBadges
+            %init(G109_NCBadgedIconView); // gate hideBannerNotificationBadges
             %init(G114_SBIconListGridLayoutConfiguration);
             %init(G117_SpringBoard);
-            if (sb_disableLockScreenCamera) %init(G118_CSScrollView); // gate disableLockScreenCamera
-            if (sb_disableLockScreenTodayView) %init(G119_SBMainDisplayPolicyAggregator); // gate disableLockScreenTodayView
-            if (sb_disableLockScreenLongPress) %init(G120_CSCoverSheetViewController); // gate disableLockScreenLongPress
-            if (sb_hideLockScreenControlCenterGrabber) %init(G121_CSTeachableMomentsContainerView); // gate hideLockScreenControlCenterGrabber
-            if (sb_hideLockScreenControlCenterGrabber) %init(G122_SBControlCenterController); // gate hideLockScreenControlCenterGrabber
+            %init(G118_CSScrollView); // gate disableLockScreenCamera
+            %init(G119_SBMainDisplayPolicyAggregator); // gate disableLockScreenTodayView
+            %init(G120_CSCoverSheetViewController); // gate disableLockScreenLongPress
+            %init(G121_CSTeachableMomentsContainerView); // gate hideLockScreenControlCenterGrabber
+            %init(G122_SBControlCenterController); // gate hideLockScreenControlCenterGrabber
             %init(G127_SBFluidSwitcherViewController);
-            if (sb_forceZoomToSystemAperture) %init(G128_SBSwitcherModifier); // gate forceZoomToSystemAperture
-            if (sb_disconnectWiFiBT) %init(G130_BluetoothManager); // gate disconnectWiFiBT
-            if (sb_disconnectWiFiBT) %init(G131_WFControlCenterStateMonitor); // gate disconnectWiFiBT
-            if (sb_iPadFloatingDockEnabled) %init(G133_SBFloatingDockController); // gate iPadFloatingDockEnabled
-            if (sb_iPadFloatingDockEnabled) %init(G134_SBFloatingDockBehaviorAssertion); // gate iPadFloatingDockEnabled
-            if (sb_iPadFloatingDockEnabled) %init(G135__SBGridFloorSwitcherModifier); // gate iPadFloatingDockEnabled
-            if (sb_iPadFloatingDockEnabled) %init(G136_SBDeckSwitcherModifier); // gate iPadFloatingDockEnabled
-            if (sb_iPadFloatingDockEnabled) %init(G137_SBFloatingDockViewController); // gate iPadFloatingDockEnabled
-            if (sb_iPadFloatingDockEnabled) %init(G138_SBFloatingDockDefaults); // gate iPadFloatingDockEnabled
-            if (sb_iPadFloatingDockEnabled) %init(G139_SBFloatingDockView); // gate iPadFloatingDockEnabled
-            if (sb_iPadFloatingDockEnabled) %init(G140_SBIconListView); // gate iPadFloatingDockEnabled
-            if (sb_iPadFloatingDockEnabled) %init(G141_SBFloatingDockSuggestionsModel); // gate iPadFloatingDockEnabled
-            if (sb_iPadFloatingDockEnabled) %init(G142_SBFloatingDockSuggestionsViewController); // gate iPadFloatingDockEnabled
-            if (sb_iPadFloatingDockEnabled) %init(G143_SBRecentDisplayItemsController); // gate iPadFloatingDockEnabled
-            if (sb_doubleTapToLock) %init(G144_CSCoverSheetViewController); // gate doubleTapToLock
-            if (sb_doubleTapToLock) %init(G145_CSPasscodeViewController); // gate doubleTapToLock
+            %init(G128_SBSwitcherModifier); // gate forceZoomToSystemAperture
+            %init(G130_BluetoothManager); // gate disconnectWiFiBT
+            %init(G131_WFControlCenterStateMonitor); // gate disconnectWiFiBT
+            %init(G133_SBFloatingDockController); // gate iPadFloatingDockEnabled
+            %init(G134_SBFloatingDockBehaviorAssertion); // gate iPadFloatingDockEnabled
+            %init(G135__SBGridFloorSwitcherModifier); // gate iPadFloatingDockEnabled
+            %init(G136_SBDeckSwitcherModifier); // gate iPadFloatingDockEnabled
+            %init(G137_SBFloatingDockViewController); // gate iPadFloatingDockEnabled
+            %init(G138_SBFloatingDockDefaults); // gate iPadFloatingDockEnabled
+            %init(G139_SBFloatingDockView); // gate iPadFloatingDockEnabled
+            %init(G140_SBIconListView); // gate iPadFloatingDockEnabled
+            %init(G141_SBFloatingDockSuggestionsModel); // gate iPadFloatingDockEnabled
+            %init(G142_SBFloatingDockSuggestionsViewController); // gate iPadFloatingDockEnabled
+            %init(G143_SBRecentDisplayItemsController); // gate iPadFloatingDockEnabled
+            %init(G144_CSCoverSheetViewController); // gate doubleTapToLock
+            %init(G145_CSPasscodeViewController); // gate doubleTapToLock
             %init(G146_NCNotificationMasterList);
             %init(G147_NCNotificationStructuredListViewController);
             %init(G148_CSCoverSheetViewController);
             %init(G149_CSPasscodeViewController);
             %init(G150_SBFTapToWakeGestureRecognizer);
-            if (sb_noLockAfterRespring) %init(G158_SBBootDefaults); // gate noLockAfterRespring
-            if (sb_springBoardRestartAnimation) %init(G160_SBHUnlockSettings); // gate springBoardRestartAnimation
+            %init(G158_SBBootDefaults); // gate noLockAfterRespring
+            %init(G160_SBHUnlockSettings); // gate springBoardRestartAnimation
             %init(G173_STUIStatusBarCellularNetworkTypeView);
             %init(G174_STUIStatusBarStringView);
-            if (sb_hideVPNFlyInAnimation) %init(G180__UIStatusBarIndicatorVPNItem); // gate hideVPNFlyInAnimation
-            if (sb_hideVPNFlyInAnimation) %init(G181_STUIStatusBarItem); // gate hideVPNFlyInAnimation
-            if (sb_hideStatusBarBreadcrumb) %init(G188_SBDeviceApplicationSceneStatusBarBreadcrumbProvider); // gate hideStatusBarBreadcrumb
-            if (sb_touch3DAcceleration) %init(G189_UIContextMenuInteraction); // gate touch3DAcceleration
+            %init(G180__UIStatusBarIndicatorVPNItem); // gate hideVPNFlyInAnimation
+            %init(G181_STUIStatusBarItem); // gate hideVPNFlyInAnimation
+            %init(G188_SBDeviceApplicationSceneStatusBarBreadcrumbProvider); // gate hideStatusBarBreadcrumb
+            %init(G189_UIContextMenuInteraction); // gate touch3DAcceleration
             %init(G190_CCUIContinuousSliderView);
             %init(G192_SBCoverSheetPrimarySlidingViewController);
             %init(G207_SBIconLegibilityLabelView);
@@ -3693,19 +3738,19 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             %init(G209_SBIconDotLabelAccessoryView);
             %init(G210_SBUIController);
             %init(G211_SBFolderController);
-            if (sb_gracefulCloseFolder) %init(G212_SBFolderContainerView); // gate gracefulCloseFolder
-            if (sb_saveIconLayout) %init(G214_SBDefaultIconModelStore); // gate saveIconLayout
-            if (sb_enableFolder4x4) %init(G215_SBIconListFlowLayout); // gate enableFolder4x4
-            if (sb_enableFolder4x4) %init(G216_SBFloatyFolderView); // gate enableFolder4x4
-            if (sb_enableFolder4x4) %init(G217_SBFolderBackgroundView); // gate enableFolder4x4
-            if (sb_enableFolder4x4) %init(G218__SBIconGridWrapperView); // gate enableFolder4x4
-            if (sb_hideLowBatteryAlert) %init(G232_SBAlertItemsController); // gate hideLowBatteryAlert
-            if (sb_hideLowBatteryAlert) %init(G233_SBLowPowerAlertItem); // gate hideLowBatteryAlert
-            if (sb_fakeBatteryPercent >= 1 && sb_fakeBatteryPercent <= 100) %init(G236_SBUIController); // gate fakeBatteryPercent
-            if (sb_fakeBatteryPercent >= 1 && sb_fakeBatteryPercent <= 100) %init(G237__UIStatusBarDataBatteryEntry); // gate fakeBatteryPercent
-            if (sb_fakeBatteryPercent >= 1 && sb_fakeBatteryPercent <= 100) %init(G238_UIStatusBarBatteryPercentItemView); // gate fakeBatteryPercent
-            if (sb_fakeBatteryPercent >= 1 && sb_fakeBatteryPercent <= 100) %init(G239_UIDevice); // gate fakeBatteryPercent
-            if (sb_fakeBatteryPercent >= 1 && sb_fakeBatteryPercent <= 100) %init(G240_BCBatteryDevice); // gate fakeBatteryPercent
+            %init(G212_SBFolderContainerView); // gate gracefulCloseFolder
+            %init(G214_SBDefaultIconModelStore); // gate saveIconLayout
+            %init(G215_SBIconListFlowLayout); // gate enableFolder4x4
+            %init(G216_SBFloatyFolderView); // gate enableFolder4x4
+            %init(G217_SBFolderBackgroundView); // gate enableFolder4x4
+            %init(G218__SBIconGridWrapperView); // gate enableFolder4x4
+            %init(G232_SBAlertItemsController); // gate hideLowBatteryAlert
+            %init(G233_SBLowPowerAlertItem); // gate hideLowBatteryAlert
+            %init(G236_SBUIController); // gate fakeBatteryPercent
+            %init(G237__UIStatusBarDataBatteryEntry); // gate fakeBatteryPercent
+            %init(G238_UIStatusBarBatteryPercentItemView); // gate fakeBatteryPercent
+            %init(G239_UIDevice); // gate fakeBatteryPercent
+            %init(G240_BCBatteryDevice); // gate fakeBatteryPercent
         }
     }
 }

@@ -32,6 +32,10 @@ clang $CFLAGS -bundle SystemBoxPrefs/SystemBoxPrefs.m $LDFLAGS \
   -o build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs
 codesign -f -s - build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs
 cp SystemBoxPrefs/Resources/* build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/
+for f in Root General Desktop Folder Photos Disable Hide Info; do
+  test -s "build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/$f.plist" || { echo "missing $f.plist"; exit 1; }
+done
+test -s build/root/Library/PreferenceLoader/Preferences/SystemBoxPrefs.plist
 
 find build/root -type d -exec chmod 755 {} +
 find build/root -type f -exec chmod 644 {} +
@@ -54,7 +58,7 @@ PY
 # 内部未定义符号自检：骨架函数只有声明时在此拦下，不再出加载即崩的包
 for bin in build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib \
            build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs; do
-  undef=$(nm -u "$bin" 2>/dev/null | grep -E '(__Z.*(LG|lg)|_OBJC_CLASS_\$_(LG|SBX))' || true)
+  undef=$(nm -u "$bin" 2>/dev/null | grep -E '(__Z[0-9]+(SB|LG)|_OBJC_CLASS_\$_(LG|SBX|SB[A-Z]))' || true)
   if [ -n "$undef" ]; then echo "undefined internal symbols in $bin:"; echo "$undef"; exit 1; fi
 done
 

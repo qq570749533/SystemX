@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>title</key>
-	<string>Folder</string>
+	<string>文件夹</string>
 	<key>items</key>
 	<array>
 		<dict>
@@ -35,6 +35,8 @@
 			<string>com.wkk.systembox</string>
 			<key>key</key>
 			<string>folderPreviewIconScale</string>
+			<key>keyboardType</key>
+			<integer>8</integer>
 			<key>label</key>
 			<string>文件夹预览图标大小</string>
 			<key>placeholder</key>
@@ -91,6 +93,8 @@
 			<string>com.wkk.systembox</string>
 			<key>key</key>
 			<string>dockReflectionGaussianSpacingOffset</string>
+			<key>keyboardType</key>
+			<integer>2</integer>
 			<key>label</key>
 			<string>高斯阴影间距</string>
 			<key>placeholder</key>
@@ -121,6 +125,8 @@
 			<string>com.wkk.systembox</string>
 			<key>key</key>
 			<string>dockReflectionUltraClearSpacingOffset</string>
+			<key>keyboardType</key>
+			<integer>2</integer>
 			<key>label</key>
 			<string>超清阴影间距</string>
 			<key>placeholder</key>
