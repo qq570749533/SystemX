@@ -5,6 +5,6 @@
 		detail = SystemBoxRootListController;
 		icon = "icon.png";
 		isController = 1;
-		label = SystemX;
+		label = "系统军刀";
 	};
 }

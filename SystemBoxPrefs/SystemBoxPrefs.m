@@ -292,8 +292,7 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
     return value ?: [specifier propertyForKey:@"default"];
 }
 
-// 0x75c4 — write path for all plist specifiers. Sanitizes some numeric keys, applies
-// mutual-exclusion rules, writes the whole plist atomically, posts Darwin notification,
+// 0x75c4 — write path for all plist specifiers. Sanitizes some numeric keys, writes the whole plist atomically, posts Darwin notification,
 // then syncs visible switches for every changed key (block at 0x7eb4).
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     NSString *key = [specifier propertyForKey:@"key"];
@@ -325,15 +324,7 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
     NSMutableDictionary *changed = [NSMutableDictionary dictionary]; // key -> value, for UI sync
     if (newValue) prefs[key] = newValue; else [prefs removeObjectForKey:key];
 
-    BOOL boolValue = [newValue respondsToSelector:@selector(boolValue)] && [newValue boolValue];
-    // Dock 倒影高斯/超清互斥:开一个关另一个,同步可见开关
-    if (boolValue && [key isEqualToString:@"dockReflectionGaussianEnabled"]) {
-        prefs[@"dockReflectionUltraClearEnabled"] = @NO;
-        changed[@"dockReflectionUltraClearEnabled"] = @NO;
-    } else if (boolValue && [key isEqualToString:@"dockReflectionUltraClearEnabled"]) {
-        prefs[@"dockReflectionGaussianEnabled"] = @NO;
-        changed[@"dockReflectionGaussianEnabled"] = @NO;
-    }
+    // Dock 高斯/超清阴影可同时开启,不互斥
     if (!SBWritePrefsAndNotify(prefs)) { [self reloadSpecifiers]; return; } // 写失败回滚 UI,不假装已保存
     [changed enumerateKeysAndObjectsUsingBlock:^(NSString *changedKey, NSNumber *changedValue, BOOL *stop) {
         [self sb_updateVisibleSwitchForKey:changedKey value:changedValue.boolValue];

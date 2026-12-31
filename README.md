@@ -1,4 +1,4 @@
-# SystemX 逆向源码（com.wkk.systembox）
+# 系统军刀（SystemX）逆向源码（com.wkk.systembox）
 
 由 `com.wkk.systembox_1.5-8-23end_iphoneos-arm64e.deb` 逆向整理。
 注意：文件名写 1.5-8-23end，但包内 control 实际 Version 为 **1.5-8end**，本工程按包内为准。

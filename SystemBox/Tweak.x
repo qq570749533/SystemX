@@ -252,7 +252,7 @@ static void SBLoadPrefs(void) {
     sb_disableTodayViewEditButton = SBBool(d, @"disableTodayViewEditButton");
     sb_dockReflectionGaussianEnabled = SBBool(d, @"dockReflectionGaussianEnabled");
     sb_dockReflectionGaussianSpacingOffset = MAX(-100, MIN(100, SBDouble(d, @"dockReflectionGaussianSpacingOffset", 0)));
-    sb_dockReflectionUltraClearEnabled = SBBool(d, @"dockReflectionUltraClearEnabled") && !sb_dockReflectionGaussianEnabled; // 存量双开归一化,只留高斯
+    sb_dockReflectionUltraClearEnabled = SBBool(d, @"dockReflectionUltraClearEnabled"); // 高斯/超清可同时开启
     sb_dockReflectionUltraClearSpacingOffset = MAX(-100, MIN(100, SBDouble(d, @"dockReflectionUltraClearSpacingOffset", 0)));
     sb_enableFolder4x4 = SBBool(d, @"enableFolder4x4");
     sb_fakeBatteryPercent = (int)SBInt(d, @"fakeBatteryPercent", 0, 0, 100);
@@ -666,11 +666,6 @@ static BOOL SBXDockReflectionEnabled(void) {
     return sb_dockReflectionGaussianEnabled ||
            sb_dockReflectionUltraClearEnabled;
 }
-static double SBXDockReflectionSpacing(void) {
-    return sb_dockReflectionUltraClearEnabled
-        ? sb_dockReflectionUltraClearSpacingOffset
-        : sb_dockReflectionGaussianSpacingOffset;
-}
 
 // SBOwningIconView 0x4097c(208B)：近似。沿 superview 找 SBIconView。
 id SBOwningIconView(id iconImageView) {
@@ -732,9 +727,6 @@ id SBEnsureDockReflectionView(id iconView, const void *key) {
     [(UIView *)iconView addSubview:reflection];
     objc_setAssociatedObject(iconView, assocKey, reflection,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (assocKey != &sbxKeyDockReflection)
-        objc_setAssociatedObject(iconView, &sbxKeyDockReflection, reflection,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return reflection;
 }
 
@@ -822,20 +814,31 @@ void SBScheduleDockReflectionUpdate(id iconView) {
         if (!strongIconView) return;
         if (SBXDockReflectionGeneration(strongIconView) != generation) return;
         if (!SBIconViewNeedsDockReflection(strongIconView)) {
+            [objc_getAssociatedObject(strongIconView, kSBDockReflectionGaussianKey) setHidden:YES];
+            [objc_getAssociatedObject(strongIconView, kSBDockReflectionUltraClearKey) setHidden:YES];
             [SBXDockReflectionViewOf(strongIconView) setHidden:YES];
             return;
         }
-        id reflection = SBEnsureDockReflectionView(strongIconView, NULL);
+        // 高斯/超清各一层倒影,可同时开启:分别用各自图片与间距布局,互不覆盖
+        BOOL gaussian = sb_dockReflectionGaussianEnabled;
+        BOOL ultraClear = sb_dockReflectionUltraClearEnabled;
+        id gaussianView = gaussian ? SBEnsureDockReflectionView(strongIconView, kSBDockReflectionGaussianKey)
+                                   : objc_getAssociatedObject(strongIconView, kSBDockReflectionGaussianKey);
+        id ultraView = ultraClear ? SBEnsureDockReflectionView(strongIconView, kSBDockReflectionUltraClearKey)
+                                  : objc_getAssociatedObject(strongIconView, kSBDockReflectionUltraClearKey);
         id imageView = SBXDockIconImageView(strongIconView);
         UIImage *image = SBXDockIconImage(imageView);
-        if (sb_dockReflectionGaussianEnabled && image &&
+        UIImage *blurred = nil;
+        if (gaussian && image &&
             [image respondsToSelector:
                 NSSelectorFromString(@"systemBox_dockReflectionGaussianBlurImage")]) {
-            image = SBXMsg(image, NSSelectorFromString(
+            blurred = SBXMsg(image, NSSelectorFromString(
                 @"systemBox_dockReflectionGaussianBlurImage")) ?: image;
         }
-        SBLayoutDockReflection(reflection, strongIconView, imageView, image,
-                               YES, SBXDockReflectionSpacing());
+        SBLayoutDockReflection(gaussianView, strongIconView, imageView, blurred,
+                               gaussian, sb_dockReflectionGaussianSpacingOffset);
+        SBLayoutDockReflection(ultraView, strongIconView, imageView, image,
+                               ultraClear, sb_dockReflectionUltraClearSpacingOffset);
     });
 }
 
