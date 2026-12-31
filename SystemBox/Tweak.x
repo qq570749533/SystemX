@@ -14,6 +14,23 @@
 #import <math.h>
 #import <limits.h>
 
+// 安全副本:私有设置/参数类常只实现 NSCopying 不实现 NSMutableCopying,
+// 直接 mutableCopy 会抛 NSInvalidArgumentException(2026-12-31 卡注销实锤:
+// SBIconSimpleLabelView settings)。按协议判定,异常兜底返回 nil。
+static id SBXSafeCopy(id object) {
+    if (!object) return nil;
+    @try {
+        if ([object conformsToProtocol:@protocol(NSMutableCopying)])
+            return [object mutableCopy];
+        if ([object conformsToProtocol:@protocol(NSCopying)] ||
+            [object respondsToSelector:@selector(copyWithZone:)])
+            return [object copy];
+    } @catch (NSException *e) {
+        return nil;
+    }
+    return nil;
+}
+
 // libroothide 的 jbroot(NSString*) 为 C++ 符号 __Z6jbrootP8NSString(0x4dbb0);
 // 本工程 Makefile 未链 libroothide,故 dlsym 动态解析(已加载时语义同原版,未加载返回 nil)。
 static NSString *SBJBRootPath(NSString *path) {
@@ -2334,7 +2351,7 @@ void SBXPresentChangeBadgeUI_44b68(NSString *bundleId, id iconView) {
 // SBXLabelParametersWithCustomColor_45808(340B)：近似（selector 确证）。
 id SBXLabelParametersWithCustomColor_45808(id params) {
     if (!sb_desktopTextCustom || !params) return params;
-    id copy = [params mutableCopy] ?: [params copy];
+    id copy = SBXSafeCopy(params);
     if (!copy) return params;
     UIColor *color = [UIColor colorWithRed:sb_desktopTextColorRed
                                      green:sb_desktopTextColorGreen
@@ -2939,7 +2956,7 @@ static id SBXReplaceEntry(id data, id entry, NSString *key) {
     SEL sel = NSSelectorFromString(@"dataByReplacingEntry:forKey:");
     if ([data respondsToSelector:sel])
         return ((id (*)(id, SEL, id, id))objc_msgSend)(data, sel, entry, key);
-    id copy = [data mutableCopy] ?: [data copy];
+    id copy = SBXSafeCopy(data);
     NSString *setter = [NSString stringWithFormat:@"set%@%@:",
         [[key substringToIndex:1] uppercaseString],
         [key substringFromIndex:1]];
@@ -2953,7 +2970,7 @@ static id SBXMakeQuietEntryLike(id entry, NSString *focusName) {
         return ((id (*)(id, SEL, id, id, BOOL))objc_msgSend)(
             cls, sel, focusName, nil, YES);
     }
-    id copy = [entry mutableCopy] ?: [entry copy];
+    id copy = SBXSafeCopy(entry);
     SBXMsgVoidId(copy, NSSelectorFromString(@"setFocusName:"), focusName);
     return copy;
 }
@@ -2988,7 +3005,7 @@ static id SBHelper_0x475c8(id data, id currentData) {
                             @"wifiEntry"]) {
         id entry = SBXMsg(result, NSSelectorFromString(key));
         if (!entry) continue;
-        id copy = [entry mutableCopy] ?: [entry copy];
+        id copy = SBXSafeCopy(entry);
         if (!copy) continue;
         // 变色标记：styleAttributes 注入 VPN 色（近似字段）
         id style = SBXMsg(copy, NSSelectorFromString(@"styleAttributes"));
@@ -3046,7 +3063,7 @@ static id SBHelper_0x488f8(id data, id currentData) {
                   SBXDataHasVPNEntry(currentData);
     sb_vpnActive = hasVPN && (sb_colorizeVPNStatusBar || sb_vpnStatusBarIcon);
     if (!hasVPN || !sb_colorizeVPNStatusBar) return data;
-    id copy = [data mutableCopy] ?: [data copy];
+    id copy = SBXSafeCopy(data);
     if (!copy) return data;
     struct { NSString *getter; NSString *setter; BOOL isWifi; } entries[] = {
         {@"cellularEntry", @"setCellularEntry:", NO},
@@ -3056,7 +3073,7 @@ static id SBHelper_0x488f8(id data, id currentData) {
     for (int i = 0; i < 3; i++) {
         id entry = SBXMsg(copy, NSSelectorFromString(entries[i].getter));
         if (!entry) continue;
-        id entryCopy = [entry mutableCopy] ?: [entry copy];
+        id entryCopy = SBXSafeCopy(entry);
         if (!entryCopy) continue;
         id style = SBXMsg(entryCopy, NSSelectorFromString(@"styleAttributes"));
         SBXMsgVoidId(entryCopy, NSSelectorFromString(@"setStyleAttributes:"),
@@ -3079,7 +3096,7 @@ static id SBHelper_0x48c44(id data, id currentData) {
     if (sb_vpnStatusBarIcon && hasVPN) focusName = @"!VPN";
     else if (sb_silentStatusBarIcon && sbx_ringerMuted_75768)
         focusName = @"!Mute";
-    id copy = [data mutableCopy] ?: [data copy];
+    id copy = SBXSafeCopy(data);
     if (!copy) return data;
     if (!focusName) {
         if ([existing isEqualToString:@"!Mute"] ||
@@ -3116,7 +3133,7 @@ static id SBHelper_0x481cc(id styleAttributes, UIColor *color, BOOL isWifi) {
         copy[NSForegroundColorAttributeName] = effective;
         return [copy copy];
     }
-    id copy = [styleAttributes mutableCopy] ?: [styleAttributes copy];
+    id copy = SBXSafeCopy(styleAttributes);
     if (!copy) {
         Class cls = SBXCls(@"STUIStatusBarStyleAttributes");
         copy = cls ? [[cls alloc] init] : nil;
@@ -3424,7 +3441,7 @@ static void SBHelper_0x4a368(id containerView) {
 static id SBHelper_0x4a420(id settings) {
     if (!settings) return settings;
     if (!sb_hideHomeIconLabelShadow) return settings;
-    id copy = [settings mutableCopy] ?: [settings copy];
+    id copy = SBXSafeCopy(settings);
     if (!copy) return settings;
     SEL alphaSel = NSSelectorFromString(@"setShadowAlpha:");
     if ([copy respondsToSelector:alphaSel])
