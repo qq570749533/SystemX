@@ -198,6 +198,7 @@ static BOOL sb_hideForYouTab; // hideForYouTab default=NO global=0x75846
 static BOOL sb_hideOneUpScrubber; // hideOneUpScrubber default=NO global=0x75844
 static BOOL sb_hidePeopleAndPlaces; // hidePeopleAndPlaces default=NO global=0x75847
 static BOOL sb_hideSearchTab; // hideSearchTab default=NO global=0x75845
+static BOOL sb_hideDesktopSearchPill; // hideDesktopSearchPill default=NO
 static BOOL sb_hideZoomLevelControl; // hideZoomLevelControl default=NO global=0x7584b
 static double sb_lockScreenBottomCornerRadius; // lockScreenBottomCornerRadius default=60 global=0x74228
 static BOOL sb_lockScreenBottomCornersEnabled; // lockScreenBottomCornersEnabled default=NO global=0x757ce
@@ -334,6 +335,7 @@ static void SBLoadPrefs(void) {
     sb_hideOneUpScrubber = SBBool(d, @"hideOneUpScrubber");
     sb_hidePeopleAndPlaces = SBBool(d, @"hidePeopleAndPlaces");
     sb_hideSearchTab = SBBool(d, @"hideSearchTab");
+    sb_hideDesktopSearchPill = SBBool(d, @"hideDesktopSearchPill");
     sb_hideZoomLevelControl = SBBool(d, @"hideZoomLevelControl");
     sb_lockScreenBottomCornerRadius = MAX(0, MIN(200, SBDouble(d, @"lockScreenBottomCornerRadius", 60)));
     sb_lockScreenBottomCornersEnabled = SBBool(d, @"lockScreenBottomCornersEnabled");
@@ -1255,6 +1257,35 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     return ((NSInteger (*)(id, SEL))objc_msgSend)(list, countSel) != 0;
 }
 // 0x9c68:同门控;触点须在通知列表区域内(0x9eb0/0xa0b0 区域判定近似,见 helper 注)
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+    if (!sb_twoFingerDoubleTapClearNotifications ||
+        !SBIsOwnGesture(gesture, sbx_twoFingerClearGesture_743b8)) return NO;
+    return SBXTwoFingerTouchAllowed_9c68(gesture, touch);
+}
+- (void)handleTwoFingerDoubleTapClearNotifications:(UIGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateEnded) return;
+    if (!sb_twoFingerDoubleTapClearNotifications) return;
+    if (SBIsPasscodeOrCoverSheetPresented()) return;
+    id master = SBXNotificationMasterList_2f404();
+    SEL performingSel = NSSelectorFromString(@"isPerformingClearAll");
+    if (master && [master respondsToSelector:performingSel] &&
+        ((BOOL (*)(id, SEL))objc_msgSend)(master, performingSel)) return;
+    SEL clearSel = NSSelectorFromString(@"_clearAllNotifications:");
+    if (master && [master respondsToSelector:clearSel]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(master, clearSel, nil);
+        return;
+    }
+    id structured = SBXNotificationStructuredList_2f4e0();
+    SEL reqSel = NSSelectorFromString(
+        @"notificationListComponentRequestsClearingAllNotificationRequests:");
+    if (structured && [structured respondsToSelector:reqSel])
+        ((void (*)(id, SEL, id))objc_msgSend)(structured, reqSel, nil);
+}
+- (void)handleTwoFingerDoubleTapClear:(UIGestureRecognizer *)gesture {
+    [self handleTwoFingerDoubleTapClearNotifications:gesture];
+}
+@end
+@implementation SBGracefulCloseFolderTapTarget
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
     if (!sb_gracefulCloseFolder) return NO;
     if (![gesture isKindOfClass:[UITapGestureRecognizer class]]) return NO;
@@ -2203,6 +2234,23 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
 
 
 
+
+// 隐藏桌面底部搜索图标(pill):只藏 pill 视图本身,不动下拉搜索/负一屏
+%group GSearchPill
+%hook SBHSearchPillView
+- (void)layoutSubviews { %orig; if (sb_hideDesktopSearchPill) { [self setHidden:YES]; [self setAlpha:0]; } }
+- (void)setHidden:(BOOL)arg1 { %orig(sb_hideDesktopSearchPill ? YES : arg1); }
+%end
+%hook SBSearchPillView
+- (void)layoutSubviews { %orig; if (sb_hideDesktopSearchPill) { [self setHidden:YES]; [self setAlpha:0]; } }
+- (void)setHidden:(BOOL)arg1 { %orig(sb_hideDesktopSearchPill ? YES : arg1); }
+%end
+%hook SBHomeScreenSearchPillView
+- (void)layoutSubviews { %orig; if (sb_hideDesktopSearchPill) { [self setHidden:YES]; [self setAlpha:0]; } }
+- (void)setHidden:(BOOL)arg1 { %orig(sb_hideDesktopSearchPill ? YES : arg1); }
+%end
+%end
+
 // segment=SpringBoard gate=gracefulCloseFolder
 %group G212_SBFolderContainerView
 %hook SBFolderContainerView
@@ -2684,6 +2732,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             %init(G149_CSPasscodeViewController);
             %init(G189_UIContextMenuInteraction); // gate touch3DAcceleration
             %init(G190_CCUIContinuousSliderView);
+            %init(GSearchPill);
             %init(G212_SBFolderContainerView); // gate gracefulCloseFolder
             %init(G214_SBDefaultIconModelStore); // gate saveIconLayout
             %init(G215_SBIconListFlowLayout); // gate enableFolder4x4

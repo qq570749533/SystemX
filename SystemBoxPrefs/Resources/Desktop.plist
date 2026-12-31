@@ -26,6 +26,26 @@
 			<key>systemImage</key>
 			<string>bell.slash.fill</string>
 		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>隐藏桌面底部搜索图标；下拉搜索不受影响。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<string>0</string>
+			<key>defaults</key>
+			<string>com.wkk.systembox</string>
+			<key>key</key>
+			<string>hideDesktopSearchPill</string>
+			<key>label</key>
+			<string>隐藏桌面搜索图标</string>
+			<key>systemImage</key>
+			<string>magnifyingglass</string>
+		</dict>
 	</array>
 </dict>
 </plist>
