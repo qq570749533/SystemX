@@ -940,7 +940,7 @@ static void SBHelper_0x3e4c4(UIView *v) { SBXHideView_3e4c4(v); } // 同址转�
 static BOOL sbxDoubleTapLockScheduled;
 static id sbxDoubleTapLockTarget;
 void SBXInstallDoubleTapLock_37294(void) {
-    if (sb_doubleTapToLock && sbxDoubleTapLockTarget) return;
+    if (!sb_doubleTapToLock || sbxDoubleTapLockTarget) return;
     if (sbxDoubleTapLockScheduled) return;
     sbxDoubleTapLockScheduled = YES;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
@@ -948,6 +948,7 @@ void SBXInstallDoubleTapLock_37294(void) {
         Class cls = SBXCls(@"SBDoubleTapLockGestureTarget");
         if (cls && !sbxDoubleTapLockTarget)
             sbxDoubleTapLockTarget = [[cls alloc] init];
+        sbxDoubleTapLockScheduled = NO; // 允许失败后重试,不能永久失效
         SBXRefreshIconControllerGestures_37920();
     });
 }
@@ -963,14 +964,11 @@ void SBXRefreshIconControllerGestures_37920(void) {
     Class cls = SBXCls(@"SBIconController");
     id controller = SBXMsg(cls, NSSelectorFromString(@"sharedInstance"));
     if (!controller) return;
-    for (NSString *selName in @[@"_systemBoxRefreshGestures",
-                                @"refreshGestures",
-                                @"_updateGestureRecognizers"]) {
-        SEL sel = NSSelectorFromString(selName);
-        if ([controller respondsToSelector:sel]) {
-            SBXMsgVoid(controller, sel);
-            return;
-        }
+    // 只认自家刷新方法;系统私有刷新方法存在也不能跳过自家手势安装(安装器有去重)
+    SEL ownSel = NSSelectorFromString(@"_systemBoxRefreshGestures");
+    if ([controller respondsToSelector:ownSel]) {
+        SBXMsgVoid(controller, ownSel);
+        return;
     }
     UIView *view = SBXMsg(controller, @selector(view));
     if ([view isKindOfClass:[UIView class]]) {
@@ -1110,8 +1108,8 @@ static void SBHelper_0x48354(UIView *stringView) {
         SBXMsgVoidId(stringView, @selector(setText:), @"5GA");
         return;
     }
-    if (!SBHelper_0x480b8([label text]) &&
-        ![[label text] isEqualToString:@"5GA"]) return;
+    if ([[label text] isEqualToString:@"5GA"]) return; // 已改写,避免 layout 路径反复重写
+    if (!SBHelper_0x480b8([label text])) return;
     UIFont *font = [label font] ?: [UIFont systemFontOfSize:12];
     UIColor *color = [label textColor] ?: [UIColor whiteColor];
     NSDictionary *attributes = @{
@@ -1120,8 +1118,7 @@ static void SBHelper_0x48354(UIView *stringView) {
     };
     [label setAttributedText:
         [[NSAttributedString alloc] initWithString:@"5GA"
-                                        attributes:attributes]];
-    [label setText:@"5GA"];
+                                        attributes:attributes]]; // setText 会清掉富文本,不能再调
 }
 
 // SBHelper_0x49190(140B)：近似(低)。取 displayItem/identifier。
@@ -1218,6 +1215,7 @@ static void SBHelper_0x4a730(id containerView) {
     [gesture setCancelsTouchesInView:NO];
     [gesture setDelaysTouchesBegan:NO];
     [gesture setDelaysTouchesEnded:NO];
+    [gesture setDelegate:target]; // shouldReceiveTouch 靠 delegate 生效,缺了点文件夹内任意处都会关
     objc_setAssociatedObject(gesture, &sbxKeyGestureTarget, target,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [view addGestureRecognizer:gesture];
@@ -1262,9 +1260,9 @@ static void SBHelper_0x38a7c(id batteryView) {
     NSString *text = [NSString stringWithFormat:@"%d%%", (int)percent];
     id percentView = SBValueForIvar(batteryView, "_percentView") ?:
                      SBXMsg(batteryView, NSSelectorFromString(@"percentView"));
+    SBHelper_0x3855c(batteryView); // 先刷新真实值,再写假文本,否则假电量被立即覆盖
     if (percentView) SBXMsgVoidId(percentView, @selector(setText:), text);
     else SBXMsgVoidId(batteryView, @selector(setText:), text);
-    SBHelper_0x3855c(batteryView);
 }
 // SBHelper_0x38cc8(352B)：近似。文件夹图标 crossfade 子视图处理。
 static void SBHelper_0x38cc8(id folderIconImageView, BOOL flag) {
@@ -1322,15 +1320,8 @@ static void SBSimulateLockButtonPress(void) {
 // 0x9b88:密码界面/cover sheet 已呈现判定(全局 0x75778 + 弱引用 VC 0x743f0/0x743f8;
 // selref 0x727b8/0x72778 名为推断)
 static BOOL SBIsPasscodeOrCoverSheetPresented(void) {
-    if (sbx_passcodeVisible_75778) return YES;
-    id vc = sbx_coverSheetVC_743f0 ?: sbx_coverSheetVC2_743f8;
-    SEL sel1 = NSSelectorFromString(@"isPresented");
-    if ([vc respondsToSelector:sel1] &&
-        ((BOOL (*)(id, SEL))objc_msgSend)(vc, sel1)) return YES;
-    SEL sel2 = NSSelectorFromString(@"isCoverSheetPresented");
-    if ([vc respondsToSelector:sel2] &&
-        ((BOOL (*)(id, SEL))objc_msgSend)(vc, sel2)) return YES;
-    return NO;
+    // 只判密码界面:锁屏/通知中心本就是 cover sheet 呈现态,判它会让锁屏手势恒失效
+    return sbx_passcodeVisible_75778;
 }
 // 0x2f404/0x2f4e0:通知列表控制器/主列表查找(复用 hook 段写入的弱缓存 0x74400/0x74408;
 // 原查找链未逐指令还原,缓存未命中时按 selector 名回退查找,近似)
@@ -1457,11 +1448,15 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 }
 // 0xa464:同 §5.6 区域判定(近似)
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+    if (!sb_doubleTapToLock || sb_doubleTapToLockExcludeLockScreen ||
+        !SBIsOwnGesture(gesture, sbx_lockScreenDoubleTapGesture_743b0)) return NO;
     if (SBIsPasscodeOrCoverSheetPresented()) return NO;
     return SBXTwoFingerTouchAllowed_9c68(gesture, touch);
 }
 // 0xa558:ended 时锁屏(另查 0x9b88)
 - (void)handleLockScreenDoubleTapToLock:(UIGestureRecognizer *)gesture {
+    if (!sb_doubleTapToLock || sb_doubleTapToLockExcludeLockScreen ||
+        !SBIsOwnGesture(gesture, sbx_lockScreenDoubleTapGesture_743b0)) return;
     if (gesture.state == UIGestureRecognizerStateEnded &&
         !SBIsPasscodeOrCoverSheetPresented()) SBSimulateLockButtonPress();
 }
@@ -1472,7 +1467,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 // 后段沿 superview 链的类名判定调 0x30a58 三次,未还原,近似)
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
     if (![gesture isKindOfClass:[UITapGestureRecognizer class]]) return NO;
-    if ([(UITapGestureRecognizer *)gesture tapCount] != 1) return NO;
+    if ([(UITapGestureRecognizer *)gesture numberOfTapsRequired] != 1) return NO;
     id container = self.containerView;
     id folderView = [container respondsToSelector:@selector(folderView)]
         ? [container folderView] : nil;
@@ -1483,7 +1478,9 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     SEL insideSel = NSSelectorFromString(@"locationCountsAsInsideFolder:");
     if ([container respondsToSelector:insideSel])
         return !((BOOL (*)(id, SEL, CGPoint))objc_msgSend)(container, insideSel, point);
-    return !CGRectContainsPoint(view.bounds, point);
+    if ([folderView isKindOfClass:[UIView class]])
+        return !CGRectContainsPoint([(UIView *)folderView frame], point);
+    return NO;
 }
 // 0xe424:ended 时经 delegate/iconManager 关闭文件夹
 - (void)handleGracefulCloseFolderTap:(UIGestureRecognizer *)gesture {
@@ -1650,30 +1647,21 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 %hook PXCuratedLibraryZoomLevelControl
 // IMP 0x19820 (reconstructed, see analysis/reconstruction/)
 - (void)layoutSubviews {
-    if (sb_hideZoomLevelControl) {
-        [self setHidden:YES];
-        [self setAlpha:0];
-        return;
-    }
     %orig;
+    [self setHidden:sb_hideZoomLevelControl];
+    [self setAlpha:sb_hideZoomLevelControl ? 0 : 1];
 }
 // IMP 0x19898 (reconstructed, see analysis/reconstruction/)
 - (void)_updateSubviews {
-    if (sb_hideZoomLevelControl) {
-        [self setHidden:YES];
-        [self setAlpha:0];
-        return;
-    }
     %orig;
+    [self setHidden:sb_hideZoomLevelControl];
+    [self setAlpha:sb_hideZoomLevelControl ? 0 : 1];
 }
 // IMP 0x19910 (reconstructed, see analysis/reconstruction/)
 - (void)setSelectedZoomLevel:(NSInteger)arg1 { // zoom level 为枚举,避免 ARC retain
-    if (sb_hideZoomLevelControl) {
-        [self setHidden:YES];
-        [self setAlpha:0];
-        return;
-    }
-    %orig(arg1);
+    %orig(arg1); // 状态照常更新,只藏视图
+    [self setHidden:sb_hideZoomLevelControl];
+    [self setAlpha:sb_hideZoomLevelControl ? 0 : 1];
 }
 %end
 %end
@@ -1852,7 +1840,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 // IMP 0x1bf58 (reconstructed, see analysis/reconstruction/)
 - (void)layoutSubviews {
     %orig;
-    if (sb_disableTodayViewEditButton) [self setHidden:YES];
+    [self setHidden:sb_disableTodayViewEditButton];
 }
 %end
 %end
@@ -1954,7 +1942,8 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
         image = [(UIImageView *)imageView image];
         if (![image isKindOfClass:[UIImage class]]) {
             id contents = [[imageView layer] contents];
-            image = [contents isKindOfClass:[UIImage class]] ? (UIImage *)contents : nil;
+            if ([contents isKindOfClass:[UIImage class]]) image = (UIImage *)contents;
+            else if (contents) image = [UIImage imageWithCGImage:(CGImageRef)contents];
         }
     }
     UIImage *blurred = (gaussian && image)
@@ -1994,6 +1983,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     }
     if (SBIsOpenProtectionEnabledForKey(key)) {
         SBOpenProtectionHaptic();
+        if (arg4) arg4(); // 拦截也要回调 completion,否则调用方状态机卡住
         return;
     }
     %orig(arg1, arg2, arg3, arg4);
@@ -2101,7 +2091,8 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 // IMP 0x1f168 (reconstructed, see analysis/reconstruction/)
 - (void)layoutSubviews {
     %orig;
-    [self setClipsToBounds:NO];
+    if (!sb_dockReflectionGaussianEnabled && !sb_dockReflectionUltraClearEnabled) return;
+    if (SBIsDockIconView(self)) [self setClipsToBounds:NO];
     if (![self isHidden] && [self alpha] >= SBConst_0x5b110) { // __const 0x5b110=0.01(原包读回)
         [self _systemBoxUpdateDockReflection];
         if (SBIconViewNeedsDockReflection(self)) {
@@ -2150,6 +2141,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 // IMP 0x1f430 (reconstructed, see analysis/reconstruction/)
 - (void)layoutSubviews {
     %orig;
+    if (!sb_dockReflectionGaussianEnabled && !sb_dockReflectionUltraClearEnabled) return;
     id iconView = SBOwningIconView(self);
     if (iconView) {
         [iconView _systemBoxUpdateDockReflection];
@@ -2432,7 +2424,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     if (state == 3) {
         @try { [self setValue:@3 forKey:@"_state"]; } @catch (NSException *e) {}
         [self setPowered:NO];
-        [self postNotification:@"BluetoothStateChangedNotification"];
+        SBXMsgVoidId(self, NSSelectorFromString(@"postNotification:"), @"BluetoothStateChangedNotification");
     }
 }
 %end
@@ -2587,7 +2579,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 // IMP 0x25428 (reconstructed, see analysis/reconstruction/)
 - (NSInteger)maximumIconCount {
     if (sb_iPadFloatingDockEnabled &&
-        [[self iconLocation] isEqualToString:@"SBIconLocationDock"])
+        [SBXMsg(self, NSSelectorFromString(@"iconLocation")) isEqualToString:@"SBIconLocationDock"])
         return sb_iPadFloatingDockIconCount;
     return %orig;
 }
@@ -2770,7 +2762,6 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
 - (void)viewDidAppear:(BOOL)arg1 {
     %orig(arg1);
     sbx_coverSheetVC2_743f8 = self;
-    sbx_passcodeVisible_75778 = NO;
     if (sb_twoFingerDoubleTapClearNotifications)
         SBXInstallTwoFingerClearOnView_375a4([self view]);
     else
@@ -2869,10 +2860,14 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
 - (void)setDefaultValues {
     %orig;
     if (!sb_springBoardRestartAnimation) return;
-    id settings = [self centralAnimationSettings];
+    id settings = SBXMsg(self, NSSelectorFromString(@"centralAnimationSettings"));
     if (settings) {
-        [settings setStiffness:SBXConst_5b190];
-        [settings setDamping:SBXConst_5b198];
+        SEL stiff = NSSelectorFromString(@"setStiffness:");
+        if ([settings respondsToSelector:stiff])
+            ((void (*)(id, SEL, double))objc_msgSend)(settings, stiff, SBXConst_5b190);
+        SEL damp = NSSelectorFromString(@"setDamping:");
+        if ([settings respondsToSelector:damp])
+            ((void (*)(id, SEL, double))objc_msgSend)(settings, damp, SBXConst_5b198);
     }
 }
 %end
@@ -2905,7 +2900,7 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
         }
         [width setConstant:[attributed size].width * SBConst_0x5b1a8]; // __const 0x5b1a8=0.9(原包读回)
         [width setActive:YES];
-    } else {
+    } else if (width) {
         [width setActive:NO];
         SBXMsgVoidBool(SBXMsg(self, NSSelectorFromString(@"widthConstraint")), @selector(setActive:), YES);
     }
@@ -3221,9 +3216,9 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
     CGRect frame = %orig;
     if (!sb_enableFolder4x4) return frame;
     CGRect screen = [[UIScreen mainScreen] bounds];
-    frame.origin.x = (screen.size.width - frame.size.width) / 2; // 推断:居中(常量 -30/15 参与)
-    frame.origin.y += 15.0;
     frame.size.width += -30.0;
+    frame.origin.x = (screen.size.width - frame.size.width) / 2; // 先改宽再居中
+    frame.origin.y += 15.0;
     return frame;
 }
 - (BOOL)_shouldConvertToMultipleIconListsInLandscapeOrientation { // IMP 0x2c674 orig 0x755a8
@@ -3234,7 +3229,7 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
 - (void)setCornerRadius:(double)arg1 { %orig(arg1); }
 %new - (CGSize)folderSize { // IMP 0x2c654 ctor 0x16480
     // 仅宽度分量:enableFolder4x4 时返回 __const 0x5b1b8=450.0(原包读回),高度恒 0
-    return CGSizeMake(sb_enableFolder4x4 ? SBConst_0x5b1b8 : 0, 0);
+    return CGSizeMake(sb_enableFolder4x4 ? SBConst_0x5b1b8 : 0, sb_enableFolder4x4 ? SBConst_0x5b1b8 : 0);
 }
 %end
 %end
@@ -3431,7 +3426,8 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
         ? ((unsigned long long (*)(id, SEL))objc_msgSend)(layoutConfiguration, rowsSel) : 0;
     unsigned long long columns = [layoutConfiguration respondsToSelector:columnsSel]
         ? ((unsigned long long (*)(id, SEL))objc_msgSend)(layoutConfiguration, columnsSel) : 0;
-    return rows * columns;
+    unsigned long long count = rows * columns;
+    return count ? count : 16; // 取不到布局时不能返回 0 让文件夹图标数变 0
 }
 %end
 %end
