@@ -11,6 +11,7 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <dlfcn.h>
 #import <notify.h>
+#import <fishhook/fishhook.h>
 #import <math.h>
 #import <limits.h>
 
@@ -206,6 +207,8 @@ static BOOL sb_magSafeChargingAnimation; // magSafeChargingAnimation default=NO
 static BOOL sb_brightnessEnhanceEnabled; // brightnessEnhanceEnabled default=NO
 static double sb_brightnessEnhanceLevel = 130; // brightnessEnhanceLevel 百分比
 static BOOL sb_pipHookEnabled; // pipHookEnabled default=NO
+static BOOL sb_internalStorageEnabled; // internalStorageEnabled default=NO
+static BOOL sb_fiveGAEnabled; // fiveGAEnabled default=NO
 static BOOL sb_noLockAfterRespring; // noLockAfterRespring default=NO
 static BOOL sb_markAlbumsAsNotUserCreated; // markAlbumsAsNotUserCreated default=NO global=0x75842
 static BOOL sb_saveIconLayout; // saveIconLayout default=NO global=0x75568
@@ -379,6 +382,8 @@ static void SBLoadPrefs(void) {
     sb_brightnessEnhanceEnabled = SBBool(d, @"brightnessEnhanceEnabled");
     sb_brightnessEnhanceLevel = MAX(100, MIN(160, SBDouble(d, @"brightnessEnhanceLevel", 130)));
     sb_pipHookEnabled = SBBool(d, @"pipHookEnabled");
+    sb_internalStorageEnabled = SBBool(d, @"internalStorageEnabled");
+    sb_fiveGAEnabled = SBBool(d, @"fiveGAEnabled");
     sb_noLockAfterRespring = SBBool(d, @"noLockAfterRespring");
     sb_markAlbumsAsNotUserCreated = SBBool(d, @"markAlbumsAsNotUserCreated");
     sb_saveIconLayout = SBBool(d, @"saveIconLayout");
@@ -2485,6 +2490,136 @@ static void SBXRefreshBrightnessEnhance(void) {
 %end
 %end
 
+// 5GA 标识(按用户 fiveglogo 机制):状态栏纯 5G 显示为 5Gᴀ,其它透传
+static NSString *SBXFiveGAText(id text) {
+    if (!sb_fiveGAEnabled || ![text isKindOfClass:[NSString class]]) return text;
+    return [(NSString *)text isEqualToString:@"5G"]
+        ? [NSString stringWithUTF8String:"5G\xE1\xB4\x80"] : text;
+}
+%group GFiveGA
+%hook _UIStatusBarStringView
+- (void)setText:(id)arg1 { %orig(SBXFiveGAText(arg1)); }
+%end
+%hook STUIStatusBarStringView
+- (void)setText:(id)arg1 { %orig(SBXFiveGAText(arg1)); }
+%end
+%end
+
+// InternalStorage(按用户 InternalStorageSettings-CN 机制):Preferences
+// 内 fishhook 把 STStorageIsInternalInstall 固定返回真,显示隐藏的内部
+// 存储/调试详情;存储调试页定向汉化(白名单三类,其余面板原样)。
+static BOOL (*sb_origSTStorageIsInternalInstall)(void);
+static BOOL SBXSTStorageIsInternalInstall(void) {
+    if (sb_internalStorageEnabled) return YES;
+    return sb_origSTStorageIsInternalInstall
+        ? sb_origSTStorageIsInternalInstall() : NO;
+}
+static BOOL SBXInternalStorageTargetLoaded(void) {
+    static BOOL loaded = NO;
+    if (loaded) return YES;
+    for (NSString *name in @[@"STStorageController",
+                             @"STStorageOtherDetailController",
+                             @"STStorageSystemDetailController"])
+        if (NSClassFromString(name)) { loaded = YES; return YES; }
+    return NO;
+}
+static BOOL SBXOnInternalStoragePage(id view) {
+    if (!sb_internalStorageEnabled || !SBXInternalStorageTargetLoaded())
+        return NO;
+    static BOOL cached = NO;
+    static NSTimeInterval cachedAt = 0;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - cachedAt < 0.15) return cached;
+    cachedAt = now;
+    cached = NO;
+    @try {
+        id responder = view;
+        while (responder) {
+            if ([responder isKindOfClass:[UIViewController class]]) {
+                UIViewController *vc = responder;
+                NSMutableSet *seen = [NSMutableSet set];
+                while (vc && ![seen containsObject:vc]) {
+                    [seen addObject:vc];
+                    NSString *cls = NSStringFromClass([vc class]);
+                    if ([cls isEqualToString:@"STStorageController"] ||
+                        [cls isEqualToString:@"STStorageOtherDetailController"] ||
+                        [cls isEqualToString:@"STStorageSystemDetailController"]) {
+                        cached = YES;
+                        return YES;
+                    }
+                    vc = [vc parentViewController];
+                }
+                break;
+            }
+            responder = [responder nextResponder];
+        }
+    } @catch (__unused NSException *e) {}
+    return cached;
+}
+static NSString *SBXInternalStorageZh(NSString *s) {
+    if (![s isKindOfClass:[NSString class]] || !s.length) return s;
+    NSString *t = [s stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    BOOL hasBody = [t hasPrefix:@"This will generate a radar"];
+    BOOL hasAsk = [t containsString:@"Would you like to proceed"];
+    if (hasBody && hasAsk)
+        return @"这将生成一份附带磁盘空间报告的雷达反馈，准备过程最多可能需要 10 分钟。\n\n是否继续？";
+    if (hasBody)
+        return @"这将生成一份附带磁盘空间报告的雷达反馈，准备过程最多可能需要 10 分钟。";
+    if (hasAsk) return @"是否继续？";
+    if ([t hasPrefix:@"The manual sizing of the apps and media"])
+        return @"手动估算应用与媒体占用空间可能需要几分钟，具体取决于待评估的数据量。";
+    if ([t hasPrefix:@"Spotlight"]) return @"聚焦搜索";
+    NSDictionary *map = @{@"RADAR": @"诊断报告", @"INTERNAL ONLY": @"仅内部使用",
+                          @"OK": @"好的", @"Cancel": @"取消",
+                          @"Reported": @"已上报", @"Calculated": @"已计算",
+                          @"Media apps": @"媒体应用"};
+    if (map[t]) return map[t];
+    if ([s containsString:@"Reported"] || [s containsString:@"Calculated"] ||
+        [s containsString:@"Size:"]) {
+        NSMutableString *m = [s mutableCopy];
+        [m replaceOccurrencesOfString:@"Reported" withString:@"已上报"
+            options:0 range:NSMakeRange(0, m.length)];
+        [m replaceOccurrencesOfString:@"Calculated" withString:@"已计算"
+            options:0 range:NSMakeRange(0, m.length)];
+        [m replaceOccurrencesOfString:@"Size:" withString:@"大小："
+            options:0 range:NSMakeRange(0, m.length)];
+        return [m copy];
+    }
+    return s;
+}
+static NSString *SBXInternalStorageZhForView(id view, NSString *s) {
+    return SBXOnInternalStoragePage(view) ? SBXInternalStorageZh(s) : s;
+}
+%group GInternalStorage
+%hook UILabel
+- (void)setText:(NSString *)arg1 {
+    %orig(SBXInternalStorageZhForView(self, arg1));
+}
+%end
+%hook UIButton
+- (void)setTitle:(NSString *)arg1 forState:(NSUInteger)arg2 {
+    %orig(SBXInternalStorageZhForView(self, arg1), arg2);
+}
+%end
+%hook UIBarButtonItem
+- (void)setTitle:(NSString *)arg1 {
+    %orig(SBXInternalStorageZhForView(self, arg1));
+}
+%end
+%end
+static void SBXInstallInternalStorage(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        struct rebinding rebindings[1] = {
+            {"STStorageIsInternalInstall",
+             (void *)SBXSTStorageIsInternalInstall,
+             (void **)&sb_origSTStorageIsInternalInstall}
+        };
+        rebind_symbols(rebindings, 1);
+    });
+}
+
 // segment=SpringBoard gate=(常驻)
 %group G148_CSCoverSheetViewController
 %hook CSCoverSheetViewController
@@ -3264,6 +3399,8 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             %init(G11_PXCuratedLibraryZoomLevelControl);
         }
         if (isPreferences) {
+            SBXInstallInternalStorage();
+            %init(GInternalStorage);
         }
         if (isSpringBoard) {
             dlopen("/System/Library/PrivateFrameworks/CoverSheet.framework/CoverSheet", RTLD_LAZY);
@@ -3294,6 +3431,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             %init(GSearchPill);
             %init(GLockScreenSeconds);
             %init(GMagSafeAnimation);
+            %init(GFiveGA);
             SBXRefreshBrightnessEnhance();
             %init(G212_SBFolderContainerView); // gate gracefulCloseFolder
             %init(G214_SBDefaultIconModelStore); // gate saveIconLayout
