@@ -342,14 +342,62 @@ static double SBDouble(NSDictionary *d, NSString *k, double def) { // 0x36870
     return isfinite(r) ? r : def; }
 // SpringBoard 无沙盒:把偏好镜像进 CFPreferences 域,相册等沙盒进程经
 // cfprefsd 读域拿到新鲜值(设置页双写在 Preferences 沙盒里可能被 cfprefsd 拒)
+// 偏好白名单:已删功能的旧键不镜像进域并从域里 prune,防残留复活
+static NSSet<NSString *> *SBXPrefWhitelist(void) {
+    static NSSet<NSString *> *keys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        keys = [NSSet setWithArray:@[
+            @"allowSelectAll", @"autoLockDayHour", @"autoLockDayMinute",
+            @"autoLockDayTimeout", @"autoLockEnabled", @"autoLockNightHour",
+            @"autoLockNightMinute", @"autoLockNightTimeout",
+            @"brightnessEnhanceEnabled", @"controlCenterPercentEnabled",
+            @"disableLockScreenChargingWake", @"disableLockScreenTodayView",
+            @"disableOpenProtection", @"disableSwipeUp",
+            @"disableTodayViewEditButton", @"dockReflectionUltraClearEnabled",
+            @"dockReflectionUltraClearSpacingOffset", @"enableFolder4x4",
+            @"fakeBatteryPercent", @"fiveGAEnabled", @"folderPreviewIconScale",
+            @"gracefulCloseFolder", @"hideBannerNotificationBadges",
+            @"hideDesktopSearchPill", @"hideForYouTab", @"hideOneUpScrubber",
+            @"hidePeopleAndPlaces", @"hideSearchTab", @"hideZoomLevelControl",
+            @"internalStorageEnabled", @"kbDefaultEnabled",
+            @"lockScreenBottomCornerRadius", @"lockScreenBottomCornersEnabled",
+            @"lockScreenTimeSeconds", @"magSafeChargingAnimation",
+            @"markAlbumsAsNotUserCreated", @"noLockAfterRespring",
+            @"oledKeyboardEnabled", @"photoHideEnabled", @"pipHookEnabled",
+            @"ringVolumeEnabled", @"safariDownloadClearEnabled",
+            @"saveIconLayout", @"screenRecordingDND", @"touch3DAcceleration",
+            @"twoFingerDoubleTapClearNotifications", @"unlockZoomScale"]];
+    });
+    return keys;
+}
 static void SBMirrorPrefsToDomain(NSDictionary *d) {
-    if (![d isKindOfClass:[NSDictionary class]] || !d.count) return;
+    if (![d isKindOfClass:[NSDictionary class]]) return;
     NSString *bundleID = [NSBundle mainBundle].bundleIdentifier;
     if (![bundleID isEqualToString:@"com.apple.springboard"]) return;
     CFStringRef domain = CFSTR("com.wkk.systembox");
-    CFPreferencesSetMultiple((__bridge CFDictionaryRef)d, NULL, domain,
-                             kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-    CFPreferencesAppSynchronize(domain);
+    NSSet<NSString *> *whitelist = SBXPrefWhitelist();
+    NSMutableDictionary *filtered = [NSMutableDictionary dictionary];
+    for (NSString *key in d)
+        if ([whitelist containsObject:key]) filtered[key] = d[key];
+    // 域有文件无(或不在白名单)的键一并删除:双写只增不删会让已关/已删
+    // 功能的旧值留在域里,沙盒进程读到残留
+    NSMutableArray<NSString *> *keysToRemove = [NSMutableArray array];
+    CFArrayRef domainKeys = CFPreferencesCopyKeyList(domain,
+        kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    if (domainKeys) {
+        for (NSString *key in (__bridge NSArray *)domainKeys)
+            if (!filtered[key]) [keysToRemove addObject:key];
+        CFRelease(domainKeys);
+    }
+    CFPreferencesSetMultiple((__bridge CFDictionaryRef)filtered,
+        keysToRemove.count ? (__bridge CFArrayRef)keysToRemove : NULL,
+        domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    if (!CFPreferencesAppSynchronize(domain)) {
+        NSLog(@"[SystemBox] CFPreferences synchronize failed, retrying");
+        if (!CFPreferencesAppSynchronize(domain))
+            NSLog(@"[SystemBox] CFPreferences synchronize failed again");
+    }
 }
 static void SBLoadPrefs(void) {
     NSDictionary *d = SBLoadPrefsDict();
@@ -585,15 +633,17 @@ static int SBDNDTakeForClient(NSString *client, NSString *detailsID) {
 static BOOL SBDNDTakeDefaultAssertion(void) {
     int own = SBDNDTakeForClient(kSBDNDOwnClient, kSBDNDDetails);
     if (own > 0) {
+        // 自有 client 已发出(哪怕回查未确认)就不再叠加 CC client:
+        // CC client 的断言与手动勿扰共用,停录时无法只撤自己那条
         sb_dndClientsTaken |= SBDNDClientOwn;
-        if (own == 2) return YES;
+        return YES;
     }
     int fallback = SBDNDTakeForClient(kSBDNDClient, kSBDNDFallbackDetails);
     if (fallback > 0) {
         sb_dndClientsTaken |= SBDNDClientFallback;
         return YES;
     }
-    return own > 0;
+    return NO;
 }
 static BOOL SBDNDInvalidateForClient(NSString *client) {
     id service = SBDNDServiceForClient(@"DNDModeAssertionService", client);
@@ -604,28 +654,34 @@ static BOOL SBDNDInvalidateForClient(NSString *client) {
     return error == nil;
 }
 static BOOL SBDNDInvalidateAssertions(void) {
+    // 只撤自有 client 的断言。回退走 CC client 时绝不 invalidateAll:
+    // 那会把用户手动开启的勿扰断言一并撤掉;回退断言靠恢复录前模式
+    // 覆盖(无录前模式时可能残留默认勿扰,已在报告中注明)。
     BOOL ok = YES;
     if (sb_dndClientsTaken & SBDNDClientOwn) {
-        if (SBDNDInvalidateForClient(kSBDNDOwnClient))
+        if (SBDNDInvalidateForClient(kSBDNDOwnClient) ||
+            SBDNDInvalidateForClient(kSBDNDOwnClient)) // 失败重试一次
             sb_dndClientsTaken &= ~SBDNDClientOwn;
         else ok = NO;
     }
-    if (sb_dndClientsTaken & SBDNDClientFallback) {
-        if (SBDNDInvalidateForClient(kSBDNDClient))
-            sb_dndClientsTaken &= ~SBDNDClientFallback;
-        else ok = NO;
-    }
+    if (sb_dndClientsTaken & SBDNDClientFallback)
+        sb_dndClientsTaken &= ~SBDNDClientFallback;
     return ok;
 }
-static BOOL SBDNDActivateMode(NSString *modeID) {
+static BOOL SBDNDActivateModeForClient(NSString *modeID, NSString *client) {
     if (!modeID.length) return NO;
-    id service = SBDNDServiceForClient(@"DNDModeSelectionService", kSBDNDClient);
+    id service = SBDNDServiceForClient(@"DNDModeSelectionService", client);
     id details = SBDNDDetails(kSBDNDDetails, modeID);
     SEL sel = NSSelectorFromString(@"activateModeWithDetails:error:");
     if (!service || !details || ![service respondsToSelector:sel]) return NO;
     NSError *error = nil;
     ((void (*)(id, SEL, id, NSError **))objc_msgSend)(service, sel, details, &error);
     return error == nil;
+}
+static BOOL SBDNDActivateMode(NSString *modeID) {
+    // 优先自有 client,被拒才回退 CC client
+    return SBDNDActivateModeForClient(modeID, kSBDNDOwnClient) ||
+           SBDNDActivateModeForClient(modeID, kSBDNDClient);
 }
 
 // SBValueForIvar 0x3ce44(144B)：精确——class_getInstanceVariable+object_getIvar。
@@ -923,7 +979,26 @@ static NSHashTable *sb_dockIconViews;
 static void SBXRegisterDockIconView(id iconView) {
     if (!iconView || SBXObjectIsDeallocating(iconView)) return;
     if (!sb_dockIconViews) sb_dockIconViews = [NSHashTable weakObjectsHashTable];
-    [sb_dockIconViews addObject:iconView];
+    if (![sb_dockIconViews containsObject:iconView])
+        [sb_dockIconViews addObject:iconView];
+}
+// Dock 超清关后恢复 clipsToBounds 原值(只恢复自己改过的)
+static char sbxKeyDockOrigClips;
+static void SBXDockSetClipsOff(id iconView) {
+    if (![iconView isKindOfClass:[UIView class]]) return;
+    if (!objc_getAssociatedObject(iconView, &sbxKeyDockOrigClips))
+        objc_setAssociatedObject(iconView, &sbxKeyDockOrigClips,
+            @([(UIView *)iconView clipsToBounds]),
+            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [(UIView *)iconView setClipsToBounds:NO];
+}
+static void SBXDockRestoreClips(id iconView) {
+    if (![iconView isKindOfClass:[UIView class]]) return;
+    NSNumber *orig = objc_getAssociatedObject(iconView, &sbxKeyDockOrigClips);
+    if (![orig isKindOfClass:[NSNumber class]]) return;
+    objc_setAssociatedObject(iconView, &sbxKeyDockOrigClips, nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [(UIView *)iconView setClipsToBounds:[orig boolValue]];
 }
 
 // SBOwningIconView 0x4097c(208B)：近似。沿 superview 找 SBIconView。
@@ -1110,9 +1185,9 @@ void SBClearDockReflection(id iconView) {
 // SBScheduleDockReflectionUpdate 0x4041c(516B)：近似。
 // 代次校验的异步更新：下一 runloop 若代次未变且仍需要倒影则布局。
 void SBScheduleDockReflectionUpdate(id iconView) {
+    if (!SBXDockReflectionEnabled()) return; // 热路径:开关关直接返回
     if (!iconView || SBXObjectIsDeallocating(iconView)) return; // 析构中建 __weak 必崩,见 SBXObjectIsDeallocating
     SBXRegisterDockIconView(iconView);
-    if (!SBXDockReflectionEnabled()) return;
     NSUInteger generation = SBXDockReflectionGeneration(iconView) + 1;
     objc_setAssociatedObject(iconView, &sbxKeyDockReflectionGen, @(generation),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1370,7 +1445,19 @@ static id SBXFindChildVCOfClass(id vc, Class cls, int depth) {
     return nil;
 }
 static id SBXNotificationStructuredList_2f4e0(void) {
-    if (sbx_notifListVC_74400) return sbx_notifListVC_74400;
+    id cached = sbx_notifListVC_74400;
+    if (cached) {
+        // 校验弱缓存仍是当前 cover sheet 层级里的列表,防旧列表残留误清
+        id cover = sbx_coverSheetVC2_743f8;
+        UIView *coverView = SBXMsg(cover, @selector(view));
+        UIView *listView = SBXMsg(cached, @selector(view));
+        BOOL inCurrentHierarchy = !coverView || !listView ||
+            [listView isDescendantOfView:coverView] ||
+            SBXFindChildVCOfClass(cover, [cached class], 0) == cached;
+        if (inCurrentHierarchy) return cached;
+        sbx_notifListVC_74400 = nil;
+        sbx_masterList_74408 = nil;
+    }
     Class cls = SBXCls(@"NCNotificationStructuredListViewController");
     id found = SBXFindChildVCOfClass(sbx_coverSheetVC2_743f8, cls, 0);
     if (found) SBXSetWeak(&sbx_notifListVC_74400, found);
@@ -1379,11 +1466,21 @@ static id SBXNotificationStructuredList_2f4e0(void) {
 // 0x2f404:清除目标是 masterList(弱缓存 0x74408),不是结构化列表 VC;
 // 旧重构把两者弄反,_clearAllNotifications 发给了不响应的对象,恒失效
 static id SBXNotificationMasterList_2f404(void) {
-    if (sbx_masterList_74408) return sbx_masterList_74408;
     id structured = SBXNotificationStructuredList_2f4e0();
     id master = SBXMsg(structured, NSSelectorFromString(@"masterList"));
-    if (master) SBXSetWeak(&sbx_masterList_74408, master);
-    return master;
+    if (master) {
+        if (sbx_masterList_74408 != master)
+            SBXSetWeak(&sbx_masterList_74408, master);
+        return master;
+    }
+    // structured 取不到 master 时才用弱缓存,且须仍响应清除相关 selector
+    id cached = sbx_masterList_74408;
+    if (cached && ([cached respondsToSelector:
+            NSSelectorFromString(@"_clearAllNotifications:")] ||
+        [cached respondsToSelector:NSSelectorFromString(@"notificationCount")]))
+        return cached;
+    sbx_masterList_74408 = nil;
+    return nil;
 }
 // 0x9c68 区域判定(0x9eb0/0xa0b0 未逐指令还原,近似):触点须在手势视图内,
 // 且不在日期/快捷操作/密码类视图链上
@@ -1467,7 +1564,11 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
         NSString *name = NSStringFromClass([v class]);
         if ([name containsString:@"SBIconView"] ||
             [name containsString:@"SBFolderIcon"] ||
-            [name isEqualToString:@"SBIconImageView"]) return NO;
+            [name containsString:@"PageControl"] ||
+            [name containsString:@"FolderTitle"] ||
+            [name containsString:@"TitleView"] ||
+            [name containsString:@"HeaderView"] ||
+            [name isEqualToString:@"SBIconImageView"]) return NO; // 页码/标题不触发关闭
     }
     return YES;
 }
@@ -1512,6 +1613,51 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 
 
 // ---------- Hooks(gate 见每组注释) ----------
+// 相册弱表:偏好变更时即时刷新已存在的缩放控件/滑动条控制器,
+// 不必等重开相册(标签栏构建时机不在我们手里,脚注提示重开)
+static NSHashTable *sbx_zoomLevelViews;
+static NSHashTable *sbx_scrubberControllers;
+static char sbxKeyZoomHiddenByUs;
+static void SBXApplyZoomLevelVisibility(UIView *view) {
+    if (![view isKindOfClass:[UIView class]] ||
+        SBXObjectIsDeallocating(view)) return;
+    if (sb_hideZoomLevelControl) {
+        objc_setAssociatedObject(view, &sbxKeyZoomHiddenByUs, @YES,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [view setHidden:YES];
+        [view setAlpha:0];
+    } else if (objc_getAssociatedObject(view, &sbxKeyZoomHiddenByUs)) {
+        // 只恢复自己藏过的;系统本来隐藏时不强制 visible
+        objc_setAssociatedObject(view, &sbxKeyZoomHiddenByUs, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [view setHidden:NO];
+        [view setAlpha:1];
+    }
+}
+static void SBXRegisterZoomLevelView(id view) {
+    if (!view || SBXObjectIsDeallocating(view)) return;
+    if (!sbx_zoomLevelViews)
+        sbx_zoomLevelViews = [NSHashTable weakObjectsHashTable];
+    if (![sbx_zoomLevelViews containsObject:view])
+        [sbx_zoomLevelViews addObject:view];
+}
+static void SBXRegisterPhotosScrubberController(id controller) {
+    if (!controller || SBXObjectIsDeallocating(controller)) return;
+    if (!sbx_scrubberControllers)
+        sbx_scrubberControllers = [NSHashTable weakObjectsHashTable];
+    if (![sbx_scrubberControllers containsObject:controller])
+        [sbx_scrubberControllers addObject:controller];
+}
+static void SBXRefreshPhotosUI(void) {
+    for (id view in [sbx_zoomLevelViews allObjects])
+        SBXApplyZoomLevelVisibility(view);
+    for (id controller in [sbx_scrubberControllers allObjects]) {
+        SEL sel = NSSelectorFromString(@"setShouldShowScrubber:");
+        if ([controller respondsToSelector:sel])
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(controller, sel,
+                !sb_hideOneUpScrubber);
+    }
+}
 // segment=Photos gate=(常驻)
 %group G1_PHAssetCollection
 %hook PHAssetCollection
@@ -1529,8 +1675,14 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 %hook PUOneUpBarsController
 - (void)setShouldShowScrubber:(BOOL)arg1 { // IMP 0x1962c orig 0x745a0
     SBRefreshPhotosPrefsIfStale();
+    SBXRegisterPhotosScrubberController(self);
     arg1 = arg1 && (!sb_hideOneUpScrubber);
     %orig(arg1);
+}
+- (BOOL)shouldShowScrubber {
+    SBRefreshPhotosPrefsIfStale();
+    if (sb_hideOneUpScrubber) return NO;
+    return %orig;
 }
 %end
 %end
@@ -1584,18 +1736,9 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     if (type == 9 && subtype == 200) return NO;
     return orig;
 }
-// IMP 0x1968c (reconstructed, see analysis/reconstruction/)
-- (BOOL)_containsAnyAssets:(id)arg1 {
-    SBRefreshPhotosPrefsIfStale();
-    if (sb_hidePeopleAndPlaces) return NO;
-    return %orig(arg1);
-}
-// IMP 0x19714 (reconstructed, see analysis/reconstruction/)
-- (BOOL)containsAnyAssets:(id)arg1 {
-    SBRefreshPhotosPrefsIfStale();
-    if (sb_hidePeopleAndPlaces) return YES;
-    return %orig(arg1);
-}
+// containsAnyAssets/_containsAnyAssets 已删除:旧实现对任意相簿无条件
+// 返回 YES/NO,会误判无关相簿;人物与地点隐藏靠 includePeopleAlbum 与
+// _shouldIncludeCollection 的 subtype 判定,不再猜 collection 相关性。
 %end
 %end
 
@@ -1651,22 +1794,22 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 - (void)layoutSubviews {
     SBRefreshPhotosPrefsIfStale();
     %orig;
-    [self setHidden:sb_hideZoomLevelControl];
-    [self setAlpha:sb_hideZoomLevelControl ? 0 : 1];
+    SBXRegisterZoomLevelView(self);
+    SBXApplyZoomLevelVisibility(self);
 }
 // IMP 0x19898 (reconstructed, see analysis/reconstruction/)
 - (void)_updateSubviews {
     SBRefreshPhotosPrefsIfStale();
     %orig;
-    [self setHidden:sb_hideZoomLevelControl];
-    [self setAlpha:sb_hideZoomLevelControl ? 0 : 1];
+    SBXRegisterZoomLevelView(self);
+    SBXApplyZoomLevelVisibility(self);
 }
 // IMP 0x19910 (reconstructed, see analysis/reconstruction/)
 - (void)setSelectedZoomLevel:(NSInteger)arg1 { // zoom level 为枚举,避免 ARC retain
     SBRefreshPhotosPrefsIfStale();
     %orig(arg1); // 状态照常更新,只藏视图
-    [self setHidden:sb_hideZoomLevelControl];
-    [self setAlpha:sb_hideZoomLevelControl ? 0 : 1];
+    SBXRegisterZoomLevelView(self);
+    SBXApplyZoomLevelVisibility(self);
 }
 %end
 %end
@@ -1723,6 +1866,12 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
                 static NSString *previousMode = nil;
                 if (recording) {
                     if (cycleActive || !sb_screenRecordingDND) return;
+                    if (tookAssertion) {
+                        // 上轮撤断言失败的残留:先清理再抓录前模式,
+                        // 否则会把自己断言造成的默认勿扰当手动勿扰
+                        if (SBDNDInvalidateAssertions()) tookAssertion = NO;
+                        else return;
+                    }
                     NSString *current = [SBActiveDNDModeIdentifier() copy];
                     if (current && [current isEqualToString:kSBDNDDefaultMode]) {
                         previousMode = current;
@@ -1730,23 +1879,29 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
                         cycleActive = YES;
                         return;
                     }
-                    BOOL took = tookAssertion || SBDNDTakeDefaultAssertion();
+                    BOOL took = SBDNDTakeDefaultAssertion();
                     previousMode = current;
                     tookAssertion = took;
                     cycleActive = YES;
                 } else {
                     if (!cycleActive) return;
+                    cycleActive = NO;
+                    NSString *previous = previousMode;
+                    BOOL restorePrevious = previous.length &&
+                        ![previous isEqualToString:kSBDNDDefaultMode];
+                    // 恢复顺序:先切回录前模式再撤自己断言,中间不出现
+                    // 无专注空窗;切回失败时撤断言后再重试一次
+                    BOOL restored = !restorePrevious || SBDNDActivateMode(previous);
                     BOOL invalidated = YES;
                     if (tookAssertion) {
                         invalidated = SBDNDInvalidateAssertions();
                         if (invalidated) tookAssertion = NO;
                     }
-                    cycleActive = NO;
-                    NSString *previous = previousMode;
-                    previousMode = nil;
-                    if (invalidated && previous.length &&
-                        ![previous isEqualToString:kSBDNDDefaultMode])
-                        SBDNDActivateMode(previous);
+                    if (!restored && restorePrevious)
+                        restored = SBDNDActivateMode(previous);
+                    if (invalidated && restored) previousMode = nil;
+                    // 撤断言/恢复失败保留状态,下轮录屏开始前先清理,
+                    // 不把残留误判为用户手动勿扰
                 }
             } @catch (__unused NSException *exception) {
             }
@@ -1841,11 +1996,12 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     if (!ultraClear || !SBIsDockIconView(self)) { // helper 0x35d30
         [objc_getAssociatedObject(self, kSBDockReflectionUltraClearKey) setHidden:YES];
         SBRemoveDockReflection(self);                      // helper 0x3f958
+        SBXDockRestoreClips(self);
         return;
     }
     id imageView = SBXDockIconImageView(self);
-    if (!imageView) { SBRemoveDockReflection(self); return; }
-    [self setClipsToBounds:NO];
+    if (!imageView) { SBRemoveDockReflection(self); SBXDockRestoreClips(self); return; }
+    SBXDockSetClipsOff(self);
     id ultraView = SBEnsureDockReflectionView(self, kSBDockReflectionUltraClearKey);
     UIImage *image = nil;
     if (![imageView isHidden] && [imageView alpha] >= SBConst_0x5b110 && // __const 0x5b110=0.01
@@ -1875,7 +2031,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     return %orig(arg1);
 }
 // IMP 0x1d924 (reconstructed, see analysis/reconstruction/)
-- (void)openFolderIcon:(id)arg1 location:(long)arg2 animated:(BOOL)arg3 withCompletion:(void (^)(void))arg4 {
+- (void)openFolderIcon:(id)arg1 location:(id)arg2 animated:(BOOL)arg3 withCompletion:(void (^)(void))arg4 { // location 为 NSString 对象,写 long 会截断指针
     NSString *key = SBOpenProtectionKeyForFolderIcon(arg1);
     if (!key) {
         id name = SBXMsg(arg1, NSSelectorFromString(@"displayName"));
@@ -1905,7 +2061,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     %orig(arg1);
 }
 // IMP 0x1dbb0 (reconstructed, see analysis/reconstruction/)
-- (void)activateApplication:(id)arg1 fromIcon:(id)arg2 location:(long)arg3 activationSettings:(id)arg4 actions:(id)arg5 {
+- (void)activateApplication:(id)arg1 fromIcon:(id)arg2 location:(id)arg3 activationSettings:(id)arg4 actions:(id)arg5 { // location 为 NSString 对象透传
     if (SBIsApplicationOpenProtected(arg1)) {
         SBOpenProtectionHaptic();
         return;
@@ -1933,11 +2089,13 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
     if (SBXObjectIsDeallocating(self)) return;
     if (SBIsDockIconView(self)) SBXRegisterDockIconView(self); // 双关时也要注册,偏好变更开阴影才能即时刷新
     if (!sb_dockReflectionUltraClearEnabled) {
-        if (objc_getAssociatedObject(self, kSBDockReflectionUltraClearKey))
+        if (objc_getAssociatedObject(self, kSBDockReflectionUltraClearKey)) {
             SBRemoveDockReflection(self); // 关开关后清掉已挂的倒影,不能一直残留
+            SBXDockRestoreClips(self);
+        }
         return;
     }
-    if (SBIsDockIconView(self)) [self setClipsToBounds:NO];
+    if (SBIsDockIconView(self)) SBXDockSetClipsOff(self);
     if (![self isHidden] && [self alpha] >= SBConst_0x5b110) { // __const 0x5b110=0.01(原包读回)
         [self _systemBoxUpdateDockReflection];
         if (SBIconViewNeedsDockReflection(self)) {
@@ -1975,6 +2133,7 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 // IMP 0x1f3e8 (reconstructed, see analysis/reconstruction/)
 - (void)prepareForReuse {
     SBClearDockReflection(self);
+    SBXDockRestoreClips(self);
     %orig;
 }
 %end
@@ -1986,9 +2145,9 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
 // IMP 0x1f430 (reconstructed, see analysis/reconstruction/)
 - (void)layoutSubviews {
     %orig;
+    if (!sb_dockReflectionUltraClearEnabled) return; // 热路径快速返回
     id iconView = SBOwningIconView(self);
     if (iconView && SBIsDockIconView(iconView)) SBXRegisterDockIconView(iconView);
-    if (!sb_dockReflectionUltraClearEnabled) return;
     if (iconView) {
         [iconView _systemBoxUpdateDockReflection];
         if (SBIconViewNeedsDockReflection(iconView)) {
@@ -2233,6 +2392,7 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
 }
 @interface SBCoverSheetPrimarySlidingViewController : UIViewController
 @end
+static __weak id sbx_slidingVC;
 
 
 // 锁屏时间显示秒(机制参考 LSTimeSeconds,干净自写):iOS16 锁屏大时间在
@@ -2267,9 +2427,12 @@ static void SBXApplyLockScreenSeconds(id vc, BOOL enabled) {
         formatter = SBXMsg(timeView, NSSelectorFromString(@"timeFormatter"));
     if ([formatter isKindOfClass:[NSDateFormatter class]]) {
         if (enabled) {
+            NSString *current = [(NSDateFormatter *)formatter dateFormat] ?: @"";
             NSString *original = objc_getAssociatedObject(formatter, &sbxKeyOriginalTimeFormat);
-            if (![original isKindOfClass:[NSString class]]) {
-                original = [(NSDateFormatter *)formatter dateFormat] ?: @"";
+            if (![original isKindOfClass:[NSString class]] ||
+                ![current containsString:@"ss"]) {
+                // 当前格式不带秒说明系统刚按 12/24 小时制重置过,以它为新原格式
+                original = current;
                 objc_setAssociatedObject(formatter, &sbxKeyOriginalTimeFormat, original,
                                          OBJC_ASSOCIATION_COPY_NONATOMIC);
             }
@@ -2284,7 +2447,7 @@ static void SBXApplyLockScreenSeconds(id vc, BOOL enabled) {
     }
     SEL updateSel = NSSelectorFromString(@"_updateTimeString");
     if ([timeView respondsToSelector:updateSel])
-        (void)((id (*)(id, SEL))objc_msgSend)(timeView, updateSel);
+        SBXMsgVoid(timeView, updateSel); // void 方法不能按 id 接收返回值
     else if ([timeView respondsToSelector:@selector(updateTimeLabel)])
         SBXMsgVoid(timeView, @selector(updateTimeLabel));
     // 私有刷新方法名/行为不可靠(实机秒不跳):开启时直接把带秒文本
@@ -2328,6 +2491,8 @@ static void SBXStartLockSecondsTimer(id vc) {
                        }
                        if ([[strongVC view] window])
                            SBXApplyLockScreenSeconds(strongVC, YES);
+                       else
+                           SBXStopLockSecondsTimer(); // 息屏/消失后停表,出现时再启
                    }];
     [[NSRunLoop mainRunLoop] addTimer:sbx_lockSecondsTimer
                               forMode:NSRunLoopCommonModes];
@@ -2361,8 +2526,11 @@ static void SBXRefreshLockScreenSeconds(void) {
         SBXStartLockSecondsTimer(self);
 }
 - (void)viewWillDisappear:(BOOL)arg1 {
-    // 不停定时器:息屏/亮屏不一定再走 viewWillAppear,停了秒就不跳;
-    // 定时器每秒只在标签可见时写文本,开销可忽略
+    SBXStopLockSecondsTimer(); // 消失/息屏停表;viewWillAppear/cover sheet 出现/didMoveToWindow 再启
+    %orig(arg1);
+}
+- (void)viewDidDisappear:(BOOL)arg1 {
+    SBXStopLockSecondsTimer();
     %orig(arg1);
 }
 - (void)dealloc {
@@ -2373,7 +2541,8 @@ static void SBXRefreshLockScreenSeconds(void) {
 %hook CSProminentTimeView
 - (void)didMoveToWindow {
     %orig;
-    if (sb_lockScreenTimeSeconds && [self window] &&
+    if (![self window]) { SBXStopLockSecondsTimer(); return; }
+    if (sb_lockScreenTimeSeconds &&
         sbx_prominentDisplayVC && !sbx_lockSecondsTimer)
         SBXStartLockSecondsTimer(sbx_prominentDisplayVC);
 }
@@ -2384,9 +2553,11 @@ static void SBXRefreshLockScreenSeconds(void) {
     if (![formatter isKindOfClass:[NSDateFormatter class]])
         formatter = SBValueForIvar(self, "_formatter");
     if (![formatter isKindOfClass:[NSDateFormatter class]]) return;
+    NSString *current = [(NSDateFormatter *)formatter dateFormat] ?: @"";
     NSString *original = objc_getAssociatedObject(formatter, &sbxKeyOriginalTimeFormat);
-    if (![original isKindOfClass:[NSString class]]) {
-        original = [(NSDateFormatter *)formatter dateFormat] ?: @"";
+    if (![original isKindOfClass:[NSString class]] ||
+        ![current containsString:@"ss"]) {
+        original = current; // 系统按 12/24 小时制重置后更新原格式
         objc_setAssociatedObject(formatter, &sbxKeyOriginalTimeFormat, original,
                                  OBJC_ASSOCIATION_COPY_NONATOMIC);
     }
@@ -2395,6 +2566,8 @@ static void SBXRefreshLockScreenSeconds(void) {
 - (void)layoutSubviews {
     %orig;
     if (!sb_lockScreenTimeSeconds) return;
+    if ([self window] && sbx_prominentDisplayVC && !sbx_lockSecondsTimer)
+        SBXStartLockSecondsTimer(sbx_prominentDisplayVC);
     // 带秒后文本变宽:把时间标签扩到实测宽度并居中,防截断/偏左
     id label = SBValueForIvar(self, "_textLabel");
     if (![label isKindOfClass:[UILabel class]])
@@ -2428,9 +2601,14 @@ static void SBXRefreshLockScreenSeconds(void) {
 %hook CSPowerChangeObserver
 - (void)update {
     %orig;
-    if (sb_magSafeChargingAnimation &&
-        [self respondsToSelector:@selector(setIsConnectedToWirelessInternalCharger:)])
-        [self setIsConnectedToWirelessInternalCharger:YES];
+    if (!sb_magSafeChargingAnimation ||
+        ![self respondsToSelector:@selector(setIsConnectedToWirelessInternalCharger:)])
+        return;
+    // 先判充电状态再置无线标记:未充电不置。私有充电 selector 未验证,
+    // 用公开 UIDevice batteryState;Unknown 时保留原行为(fail-closed 不猜)。
+    UIDeviceBatteryState state = [[UIDevice currentDevice] batteryState];
+    if (state == UIDeviceBatteryStateUnplugged) return;
+    [self setIsConnectedToWirelessInternalCharger:YES];
 }
 %end
 %hook CSLockScreenChargingSettings
@@ -2454,6 +2632,7 @@ static void SBXRefreshLockScreenSeconds(void) {
 static __weak id sbx_displayVC = nil;
 static BOOL sbx_brightnessHookInstalled = NO;
 static BOOL sbx_brightnessLayoutBusy = NO;
+static NSInteger sbx_brightnessAttempts = 0;
 static const void *kSBXWhiteSlider = &kSBXWhiteSlider;
 static const void *kSBXNightSlider = &kSBXNightSlider;
 static const void *kSBXWhiteButtonBox = &kSBXWhiteButtonBox;
@@ -2475,18 +2654,39 @@ static BOOL sbxBrightnessAPIsResolved = NO;
 
 static void SBXResolveBrightnessAPIs(void) {
     if (sbxBrightnessAPIsResolved) return;
-    sbxBrightnessAPIsResolved = YES;
-    dlopen("/System/Library/Frameworks/MediaAccessibility.framework/MediaAccessibility", RTLD_LAZY);
-    dlopen("/usr/lib/libAccessibility.dylib", RTLD_LAZY);
-    dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness", RTLD_LAZY);
-    sbxAXSGetWhitePoint = (SBXAXSGetEnabledFn)dlsym(RTLD_DEFAULT, "AXSReduceWhitePointEnabled");
-    sbxAXSSetWhitePoint = (SBXAXSSetEnabledFn)dlsym(RTLD_DEFAULT, "AXSSetReduceWhitePointEnabled");
-    sbxMAGetWhiteIntensity = (SBXMAGetIntensityFn)dlsym(RTLD_DEFAULT, "MADisplayFilterPrefGetReduceWhitePointIntensity");
-    sbxMASetWhiteIntensity = (SBXMASetIntensityFn)dlsym(RTLD_DEFAULT, "MADisplayFilterPrefSetReduceWhitePointIntensity");
-    @try {
-        Class cls = NSClassFromString(@"CBClient") ?: NSClassFromString(@"CBBlueLightClient");
-        if (cls) sbxCBClient = [[cls alloc] init];
-    } @catch (__unused NSException *e) { sbxCBClient = nil; }
+    // 不把失败钉死:缺哪块补哪块,框架晚加载后下次布局再解析;
+    // dlsym 用 dlopen 句柄,不依赖符号已进入全局作用域
+    static NSTimeInterval lastTry = 0;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - lastTry < 0.5) return;
+    lastTry = now;
+    if (!sbxAXSGetWhitePoint || !sbxAXSSetWhitePoint) {
+        void *h = dlopen("/usr/lib/libAccessibility.dylib", RTLD_LAZY);
+        if (h) {
+            if (!sbxAXSGetWhitePoint)
+                sbxAXSGetWhitePoint = (SBXAXSGetEnabledFn)dlsym(h, "AXSReduceWhitePointEnabled");
+            if (!sbxAXSSetWhitePoint)
+                sbxAXSSetWhitePoint = (SBXAXSSetEnabledFn)dlsym(h, "AXSSetReduceWhitePointEnabled");
+        }
+    }
+    if (!sbxMAGetWhiteIntensity || !sbxMASetWhiteIntensity) {
+        void *h = dlopen("/System/Library/Frameworks/MediaAccessibility.framework/MediaAccessibility", RTLD_LAZY);
+        if (h) {
+            if (!sbxMAGetWhiteIntensity)
+                sbxMAGetWhiteIntensity = (SBXMAGetIntensityFn)dlsym(h, "MADisplayFilterPrefGetReduceWhitePointIntensity");
+            if (!sbxMASetWhiteIntensity)
+                sbxMASetWhiteIntensity = (SBXMASetIntensityFn)dlsym(h, "MADisplayFilterPrefSetReduceWhitePointIntensity");
+        }
+    }
+    if (!sbxCBClient) {
+        dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness", RTLD_LAZY);
+        @try {
+            Class cls = NSClassFromString(@"CBClient") ?: NSClassFromString(@"CBBlueLightClient");
+            if (cls) sbxCBClient = [[cls alloc] init];
+        } @catch (__unused NSException *e) { sbxCBClient = nil; }
+    }
+    sbxBrightnessAPIsResolved = sbxAXSGetWhitePoint && sbxAXSSetWhitePoint &&
+        sbxMAGetWhiteIntensity && sbxMASetWhiteIntensity && sbxCBClient;
 }
 static BOOL SBXWhitePointAvailable(void) {
     SBXResolveBrightnessAPIs();
@@ -2897,10 +3097,10 @@ static void SBXRefreshBrightnessEnhance(void) {
     }
     if (!sbx_springBoardLaunched) return; // ctor/启动中调用直接放弃,启动后由 G117 触发
     if (!SBXInstallBrightnessHooks() && sb_brightnessEnhanceEnabled) {
-        // 显示模块类晚加载:有限次重试(0.5 秒一次,最多约 20 秒)
-        static NSInteger attempts = 0;
-        if (attempts < 40) {
-            attempts++;
+        // 显示模块类晚加载:有限次重试(0.5 秒一次,最多约 20 秒);
+        // prefschanged 时重置计数,开关后开能重新补装
+        if (sbx_brightnessAttempts < 40) {
+            sbx_brightnessAttempts++;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
                 if (!sbx_brightnessHookInstalled) SBXRefreshBrightnessEnhance();
@@ -2908,6 +3108,7 @@ static void SBXRefreshBrightnessEnhance(void) {
         }
         return;
     }
+    sbx_brightnessAttempts = 0;
     if (sbx_displayVC) SBXLayoutBrightnessSliders(sbx_displayVC);
 }
 
@@ -2938,8 +3139,13 @@ static void SBXRefreshBrightnessEnhance(void) {
 // 5GA 标识(按用户 fiveglogo 机制):状态栏纯 5G 显示为 5Gᴀ,其它透传
 static NSString *SBXFiveGAText(id text) {
     if (!sb_fiveGAEnabled || ![text isKindOfClass:[NSString class]]) return text;
-    return [(NSString *)text isEqualToString:@"5G"]
-        ? [NSString stringWithUTF8String:"5G\xE1\xB4\x80"] : text;
+    static NSString *fiveGA = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        fiveGA = [NSString stringWithUTF8String:"5G\xE1\xB4\x80"];
+    });
+    NSString *s = text;
+    return (s.length == 2 && [s isEqualToString:@"5G"]) ? fiveGA : text;
 }
 %group GFiveGA
 %hook _UIStatusBarStringView
@@ -2954,7 +3160,24 @@ static NSString *SBXFiveGAText(id text) {
 // 内 fishhook 把 STStorageIsInternalInstall 固定返回真,显示隐藏的内部
 // 存储/调试详情;存储调试页定向汉化(白名单三类,其余面板原样)。
 static BOOL (*sb_origSTStorageIsInternalInstall)(void);
+// 偏好竞态自愈:ctor/通知时读到旧值,存储页调用此函数时限频重读,
+// 开关后重开设置必生效,不必等下一次 prefschanged
+static void SBXReloadInternalStoragePrefIfStale(void) {
+    static NSTimeInterval last = 0;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - last < 0.5) return;
+    last = now;
+    CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
+    CFPropertyListRef v = CFPreferencesCopyAppValue(
+        CFSTR("internalStorageEnabled"), CFSTR("com.wkk.systembox"));
+    id value = (__bridge id)v;
+    if ([value isKindOfClass:[NSNumber class]] ||
+        [value isKindOfClass:[NSString class]])
+        sb_internalStorageEnabled = [value boolValue];
+    if (v) CFRelease(v);
+}
 static BOOL SBXSTStorageIsInternalInstall(void) {
+    SBXReloadInternalStoragePrefIfStale();
     if (sb_internalStorageEnabled) return YES;
     return sb_origSTStorageIsInternalInstall
         ? sb_origSTStorageIsInternalInstall() : NO;
@@ -2967,6 +3190,69 @@ static BOOL SBXInternalStorageTargetLoaded(void) {
                              @"STStorageSystemDetailController"])
         if (NSClassFromString(name)) { loaded = YES; return YES; }
     return NO;
+}
+static BOOL SBXIsInternalStorageVC(id vc) {
+    NSString *cls = NSStringFromClass([vc class]);
+    return [cls isEqualToString:@"STStorageController"] ||
+           [cls isEqualToString:@"STStorageOtherDetailController"] ||
+           [cls isEqualToString:@"STStorageSystemDetailController"];
+}
+static BOOL SBXInternalStorageVCChain(id vc) {
+    @try {
+        NSMutableSet *seen = [NSMutableSet set];
+        while ([vc isKindOfClass:[UIViewController class]] &&
+               ![seen containsObject:vc]) {
+            [seen addObject:vc];
+            if (SBXIsInternalStorageVC(vc)) return YES;
+            vc = [(UIViewController *)vc parentViewController];
+        }
+    } @catch (__unused NSException *e) {}
+    return NO;
+}
+// 原仓 CollectVCs:presented/子控制器/导航栈/栈顶/可见控制器全收集,
+// 存储页在导航栈里,只查 child/presented 会漏判(汉化失效根因之一)
+static void SBXCollectVCs(id vc, NSMutableSet *out, int depth) {
+    if (![vc isKindOfClass:[UIViewController class]] || depth > 12) return;
+    if ([out containsObject:vc]) return;
+    [out addObject:vc];
+    @try {
+        id presented = [(UIViewController *)vc presentedViewController];
+        if (presented) SBXCollectVCs(presented, out, depth + 1);
+        for (id child in [(UIViewController *)vc childViewControllers])
+            SBXCollectVCs(child, out, depth + 1);
+        for (NSString *name in @[@"viewControllers", @"topViewController",
+                                 @"visibleViewController"]) {
+            SEL sel = NSSelectorFromString(name);
+            if (![vc respondsToSelector:sel]) continue;
+            id value = SBXMsg(vc, sel);
+            if ([value isKindOfClass:[NSArray class]])
+                for (id child in value) SBXCollectVCs(child, out, depth + 1);
+            else if (value)
+                SBXCollectVCs(value, out, depth + 1);
+        }
+    } @catch (__unused NSException *e) {}
+}
+static BOOL SBXInternalStorageTargetVisibleNow(void) {
+    if (!sb_internalStorageEnabled || !SBXInternalStorageTargetLoaded())
+        return NO;
+    static BOOL cached = NO;
+    static NSTimeInterval cachedAt = 0;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - cachedAt < 0.15) return cached; // 热路径缓存,防卡设置
+    cachedAt = now;
+    cached = NO;
+    @try {
+        UIWindow *window = nil;
+        for (UIWindow *w in [[UIApplication sharedApplication] windows])
+            if (w.isKeyWindow) { window = w; break; }
+        if (!window) window = [[UIApplication sharedApplication] keyWindow];
+        if (!window) return NO;
+        NSMutableSet *set = [NSMutableSet set];
+        SBXCollectVCs([window rootViewController], set, 0);
+        for (id vc in set)
+            if (SBXIsInternalStorageVC(vc)) { cached = YES; break; }
+    } @catch (__unused NSException *e) {}
+    return cached;
 }
 static BOOL SBXOnInternalStoragePage(id view) {
     if (!sb_internalStorageEnabled || !SBXInternalStorageTargetLoaded())
@@ -2981,24 +3267,13 @@ static BOOL SBXOnInternalStoragePage(id view) {
         id responder = view;
         while (responder) {
             if ([responder isKindOfClass:[UIViewController class]]) {
-                UIViewController *vc = responder;
-                NSMutableSet *seen = [NSMutableSet set];
-                while (vc && ![seen containsObject:vc]) {
-                    [seen addObject:vc];
-                    NSString *cls = NSStringFromClass([vc class]);
-                    if ([cls isEqualToString:@"STStorageController"] ||
-                        [cls isEqualToString:@"STStorageOtherDetailController"] ||
-                        [cls isEqualToString:@"STStorageSystemDetailController"]) {
-                        cached = YES;
-                        return YES;
-                    }
-                    vc = [vc parentViewController];
-                }
+                cached = SBXInternalStorageVCChain(responder);
                 break;
             }
             responder = [responder nextResponder];
         }
     } @catch (__unused NSException *e) {}
+    if (!cached) cached = SBXInternalStorageTargetVisibleNow();
     return cached;
 }
 static NSString *SBXInternalStorageZh(NSString *s) {
@@ -3036,20 +3311,144 @@ static NSString *SBXInternalStorageZh(NSString *s) {
 static NSString *SBXInternalStorageZhForView(id view, NSString *s) {
     return SBXOnInternalStoragePage(view) ? SBXInternalStorageZh(s) : s;
 }
+static BOOL SBXInternalStoragePageVisible(void) {
+    return SBXInternalStorageTargetVisibleNow();
+}
+static NSAttributedString *SBXInternalStorageZhAttributed(id view,
+                                                         NSAttributedString *s) {
+    if (![s isKindOfClass:[NSAttributedString class]] || !s.length) return s;
+    // 带附件(图标/徽标)的属性串整串不碰,替换正文会抹掉附件致该行空白
+    __block BOOL hasAttachment = NO;
+    [s enumerateAttribute:NSAttachmentAttributeName
+                  inRange:NSMakeRange(0, s.length) options:0
+               usingBlock:^(id value, NSRange range, BOOL *stop) {
+        if (value) { hasAttachment = YES; *stop = YES; }
+    }];
+    if (hasAttachment) return s;
+    if (!SBXOnInternalStoragePage(view)) return s;
+    NSString *translated = SBXInternalStorageZh([s string]);
+    if (!translated || [translated isEqualToString:[s string]]) return s;
+    NSMutableAttributedString *result = [s mutableCopy];
+    [result replaceCharactersInRange:NSMakeRange(0, result.length)
+                          withString:translated];
+    return [result copy];
+}
+// viewDidAppear 重扫:异步填充的明细行靠多次扫描覆盖(原仓同延迟)
+static void SBXInternalStorageWalkZh(UIView *view, NSMutableSet *visited) {
+    if (![view isKindOfClass:[UIView class]] ||
+        [visited containsObject:view]) return;
+    [visited addObject:view];
+    @try {
+        for (UIView *sub in [view subviews]) {
+            @try {
+                if ([sub isKindOfClass:[UILabel class]]) {
+                    UILabel *label = (UILabel *)sub;
+                    NSString *old = label.text;
+                    NSString *newText = SBXInternalStorageZh(old);
+                    if (old.length && ![newText isEqualToString:old])
+                        label.text = newText;
+                } else if ([sub isKindOfClass:[UIButton class]]) {
+                    UIButton *button = (UIButton *)sub;
+                    NSString *old = [button titleForState:UIControlStateNormal];
+                    NSString *newText = SBXInternalStorageZh(old);
+                    if (old.length && ![newText isEqualToString:old])
+                        [button setTitle:newText forState:UIControlStateNormal];
+                }
+            } @catch (__unused NSException *e) {}
+            SBXInternalStorageWalkZh(sub, visited);
+        }
+    } @catch (__unused NSException *e) {}
+}
+static void SBXInternalStorageRescanVC(id vc) {
+    if (!sb_internalStorageEnabled || !SBXIsInternalStorageVC(vc)) return;
+    __weak id weakVC = vc;
+    static const double delays[4] = {0.15, 0.6, 1.5, 3.0};
+    for (int i = 0; i < 4; i++) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+            (int64_t)(delays[i] * NSEC_PER_SEC)),
+            dispatch_get_main_queue(), ^{
+                id strongVC = weakVC;
+                UIView *view = SBXMsg(strongVC, @selector(view));
+                if ([view isKindOfClass:[UIView class]])
+                    SBXInternalStorageWalkZh(view, [NSMutableSet set]);
+            });
+    }
+}
+static void SBXInternalStorageTranslateAlert(id presentingVC, id alert) {
+    @try {
+        Class alertCls = NSClassFromString(@"UIAlertController");
+        if (!alertCls || ![alert isKindOfClass:alertCls]) return;
+        if (!SBXInternalStorageVCChain(presentingVC) &&
+            !SBXInternalStorageTargetVisibleNow()) return;
+        NSString *title = SBXMsg(alert, @selector(title));
+        NSString *message = SBXMsg(alert, @selector(message));
+        NSString *newTitle = SBXInternalStorageZh(title);
+        NSString *newMessage = SBXInternalStorageZh(message);
+        if (title.length && ![newTitle isEqualToString:title])
+            [alert setValue:newTitle forKey:@"title"];
+        if (message.length && ![newMessage isEqualToString:message])
+            [alert setValue:newMessage forKey:@"message"];
+        for (id action in SBXMsg(alert, @selector(actions)) ?: @[]) {
+            NSString *actionTitle = SBXMsg(action, @selector(title));
+            if (![actionTitle isKindOfClass:[NSString class]]) continue;
+            NSString *trimmed = [actionTitle stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if ([trimmed isEqualToString:@"OK"])
+                [action setValue:@"好的" forKey:@"title"];
+            else if ([trimmed isEqualToString:@"Cancel"])
+                [action setValue:@"取消" forKey:@"title"];
+        }
+    } @catch (__unused NSException *e) {}
+}
 %group GInternalStorage
 %hook UILabel
 - (void)setText:(NSString *)arg1 {
     %orig(SBXInternalStorageZhForView(self, arg1));
+}
+- (void)setAttributedText:(NSAttributedString *)arg1 {
+    %orig(SBXInternalStorageZhAttributed(self, arg1));
 }
 %end
 %hook UIButton
 - (void)setTitle:(NSString *)arg1 forState:(NSUInteger)arg2 {
     %orig(SBXInternalStorageZhForView(self, arg1), arg2);
 }
+- (void)setAttributedTitle:(NSAttributedString *)arg1 forState:(NSUInteger)arg2 {
+    %orig(SBXInternalStorageZhAttributed(self, arg1), arg2);
+}
 %end
 %hook UIBarButtonItem
 - (void)setTitle:(NSString *)arg1 {
-    %orig(SBXInternalStorageZhForView(self, arg1));
+    // bar item 无 responder 链:customView/target 判定,兜底查当前页面
+    id probe = [self customView] ?: [self target];
+    BOOL onPage = (probe && SBXOnInternalStoragePage(probe)) ||
+                  SBXInternalStoragePageVisible();
+    %orig(onPage ? SBXInternalStorageZh(arg1) : arg1);
+}
+%end
+%hook UIViewController
+- (void)presentViewController:(id)arg1 animated:(BOOL)arg2
+                   completion:(void (^)(void))arg3 {
+    if (sb_internalStorageEnabled)
+        SBXInternalStorageTranslateAlert(self, arg1);
+    %orig(arg1, arg2, arg3);
+}
+- (void)viewDidAppear:(BOOL)arg1 {
+    %orig(arg1);
+    SBXInternalStorageRescanVC(self);
+}
+%end
+%hook UIAlertController
++ (id)alertControllerWithTitle:(NSString *)arg1 message:(NSString *)arg2
+                preferredStyle:(NSInteger)arg3 {
+    // 只翻译已知诊断弹窗文案(原仓同表),其它弹窗原样
+    if (sb_internalStorageEnabled) {
+        NSString *title = SBXInternalStorageZh(arg1);
+        NSString *message = SBXInternalStorageZh(arg2);
+        if (![title isEqualToString:arg1] || ![message isEqualToString:arg2])
+            return %orig(title, message, arg3);
+    }
+    return %orig(arg1, arg2, arg3);
 }
 %end
 %end
@@ -3069,6 +3468,25 @@ static void SBXInstallInternalStorage(void) {
 // 下一次输入法预置为第三方输入法,下次唤起直接构建无切换白帧;
 // 地球键切换照旧,密码/安全输入框不干预。
 static BOOL sb_kbSecureShowing = NO;
+static BOOL sb_kbPresetDoneForCycle = NO;
+// 偏好竞态/沙盒读不到 jbroot 文件:直读 CFPreferences 域,限频重读,
+// 开关即时生效,不依赖 ctor 时 SBLoadPrefs 的合并结果
+static BOOL SBXKBEnabled(void) {
+    static NSTimeInterval last = 0;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - last >= 0.5) {
+        last = now;
+        CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
+        CFPropertyListRef v = CFPreferencesCopyAppValue(
+            CFSTR("kbDefaultEnabled"), CFSTR("com.wkk.systembox"));
+        id value = (__bridge id)v;
+        if ([value isKindOfClass:[NSNumber class]] ||
+            [value isKindOfClass:[NSString class]])
+            sb_kbDefaultEnabled = [value boolValue];
+        if (v) CFRelease(v);
+    }
+    return sb_kbDefaultEnabled;
+}
 static BOOL SBXKBIsThirdParty(id mode) {
     return mode && [NSStringFromClass(object_getClass(mode))
         containsString:@"Extension"];
@@ -3111,7 +3529,9 @@ static BOOL SBXKBSecureActive(void) {
 static void SBXKBPreset(void) {
     BOOL secure = sb_kbSecureShowing;
     sb_kbSecureShowing = NO;
-    if (!sb_kbDefaultEnabled || secure) return;
+    sb_kbPresetDoneForCycle = YES;
+    if (!SBXKBEnabled() || secure) return;
+    if (SBXKBSecureActive()) return; // 现场仍是安全框也不干预
     id controller = SBXKBController();
     SEL setSel = NSSelectorFromString(@"setCurrentInputModeInPreference:");
     if (!controller || ![controller respondsToSelector:setSel]) return;
@@ -3134,12 +3554,16 @@ static void SBXInstallKBDefault(void) {
         [center addObserverForName:UIKeyboardWillShowNotification object:nil
             queue:[NSOperationQueue mainQueue]
             usingBlock:^(__unused NSNotification *note) {
+                sb_kbPresetDoneForCycle = NO;
                 sb_kbSecureShowing = SBXKBSecureActive();
+                (void)SBXKBEnabled(); // 弹出时刷新开关,收起时判定最新
             }];
         [center addObserverForName:UIKeyboardDidHideNotification object:nil
             queue:[NSOperationQueue mainQueue]
             usingBlock:^(__unused NSNotification *note) {
-                sb_kbSecureShowing = NO;
+                // willHide 漏发时 didHide 兜底预置;正常路径已预置则只清标志
+                if (!sb_kbPresetDoneForCycle) SBXKBPreset();
+                else sb_kbSecureShowing = NO;
             }];
         [center addObserverForName:UIKeyboardWillHideNotification object:nil
             queue:[NSOperationQueue mainQueue]
@@ -3162,6 +3586,9 @@ static void SBXInstallKBDefault(void) {
     %orig(arg1);
     SBXSetWeak(&sbx_coverSheetVC2_743f8, self);
     SBXApplyLockScreenBottomCorners(self);
+    if (sb_lockScreenTimeSeconds && sbx_prominentDisplayVC &&
+        !sbx_lockSecondsTimer)
+        SBXStartLockSecondsTimer(sbx_prominentDisplayVC);
     if (sb_twoFingerDoubleTapClearNotifications)
         SBXInstallTwoFingerClearOnView_375a4([self view]);
     else
@@ -3198,14 +3625,17 @@ static void SBXInstallKBDefault(void) {
 %hook SBCoverSheetPrimarySlidingViewController
 - (void)viewWillAppear:(BOOL)arg1 {
     %orig(arg1);
+    SBXSetWeak(&sbx_slidingVC, self);
     SBXApplyLockScreenBottomCorners(self);
 }
 - (void)viewDidAppear:(BOOL)arg1 {
     %orig(arg1);
+    SBXSetWeak(&sbx_slidingVC, self);
     SBXApplyLockScreenBottomCorners(self);
 }
 - (void)viewDidLayoutSubviews {
     %orig;
+    SBXSetWeak(&sbx_slidingVC, self);
     SBXApplyLockScreenBottomCorners(self);
 }
 %end
@@ -3310,7 +3740,22 @@ static void SBXInstallKBDefault(void) {
 %group G190_CCUIContinuousSliderView
 %hook CCUIContinuousSliderView
 // IMP 0x29e74 (reconstructed, see analysis/reconstruction/)
-- (void)layoutSubviews { %orig; SBHelper_0x390d8(self); }
+- (void)layoutSubviews {
+    %orig;
+    SBHelper_0x390d8(self);
+    // DisplayModule 晚加载兜底:打开控制中心见到滑条时补装亮度三滑条,
+    // 已装/开关关时只做两次布尔检查,不卡注销不拖布局
+    if (sb_brightnessEnhanceEnabled && !sbx_brightnessHookInstalled &&
+        sbx_springBoardLaunched) {
+        static NSTimeInterval lastTry = 0;
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (now - lastTry >= 0.5) {
+            lastTry = now;
+            sbx_brightnessAttempts = 0;
+            SBXRefreshBrightnessEnhance();
+        }
+    }
+}
 // IMP 0x29eb4 (reconstructed, see analysis/reconstruction/)
 - (void)_handleValueChangeGestureRecognizer:(id)arg1 { %orig(arg1); SBHelper_0x390d8(self); }
 // IMP 0x29f34 (reconstructed, see analysis/reconstruction/)
@@ -3345,6 +3790,35 @@ static void SBXInstallKBDefault(void) {
 // 本体会剩一个椭圆底且仍可点。连同内容/参考视图与同框兄弟背景一起藏,
 // hitTest/pointInside 直接拒绝,手势禁用;不动下拉搜索/负一屏。
 static NSHashTable *sb_searchPillViews;
+static char sbxKeyPillHiddenViews, sbxKeyPillOrigState, sbxKeyPillSystemState,
+            sbxKeyPillGestureOrig;
+// pill 本体 setter 被 hook 强制,记录系统想要的状态供恢复
+static BOOL sbx_pillApplying = NO;
+static void SBXSearchPillRecordSystemState(UIView *pill, NSString *key, id value) {
+    if (sbx_pillApplying) return; // 我们自己的隐藏/恢复不算系统状态
+    NSMutableDictionary *state = objc_getAssociatedObject(pill,
+                                                          &sbxKeyPillSystemState);
+    if (![state isKindOfClass:[NSMutableDictionary class]]) {
+        state = [NSMutableDictionary dictionary];
+        objc_setAssociatedObject(pill, &sbxKeyPillSystemState, state,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    state[key] = value;
+}
+static BOOL SBXSearchPillInSpotlight(UIView *pill) {
+    // 下拉搜索(Spotlight)复用搜索视图时绝不藏,防背景/材质透明误伤
+    @try {
+        id responder = pill;
+        while (responder) {
+            if ([responder isKindOfClass:[UIViewController class]]) {
+                NSString *cls = NSStringFromClass([responder class]);
+                if ([cls containsString:@"Spotlight"]) return YES;
+            }
+            responder = [responder nextResponder];
+        }
+    } @catch (__unused NSException *e) {}
+    return NO;
+}
 static void SBXApplySearchPillVisibility(UIView *pill) {
     if (![pill isKindOfClass:[UIView class]] ||
         SBXObjectIsDeallocating(pill)) return;
@@ -3352,8 +3826,45 @@ static void SBXApplySearchPillVisibility(UIView *pill) {
         sb_searchPillViews = [NSHashTable weakObjectsHashTable];
     if (![sb_searchPillViews containsObject:pill])
         [sb_searchPillViews addObject:pill];
-    BOOL hide = sb_hideDesktopSearchPill;
-    NSMutableArray<UIView *> *views = [NSMutableArray arrayWithObject:pill];
+    if (!sb_hideDesktopSearchPill || SBXSearchPillInSpotlight(pill)) {
+        // 只恢复自己藏过并记录原状态的视图,不每轮强制祖先/兄弟可见
+        NSArray<UIView *> *hiddenViews = objc_getAssociatedObject(pill,
+            &sbxKeyPillHiddenViews);
+        for (UIView *v in hiddenViews) {
+            NSDictionary *orig = objc_getAssociatedObject(v,
+                                                          &sbxKeyPillOrigState);
+            if (![orig isKindOfClass:[NSDictionary class]]) continue;
+            objc_setAssociatedObject(v, &sbxKeyPillOrigState, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [v setHidden:[orig[@"hidden"] boolValue]];
+            [v setAlpha:[orig[@"alpha"] doubleValue]];
+            [v setUserInteractionEnabled:[orig[@"interaction"] boolValue]];
+            for (UIGestureRecognizer *gesture in [v gestureRecognizers]) {
+                NSNumber *enabled = objc_getAssociatedObject(gesture,
+                    &sbxKeyPillGestureOrig);
+                if ([enabled isKindOfClass:[NSNumber class]]) {
+                    objc_setAssociatedObject(gesture, &sbxKeyPillGestureOrig,
+                        nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    [gesture setEnabled:[enabled boolValue]];
+                }
+            }
+        }
+        objc_setAssociatedObject(pill, &sbxKeyPillHiddenViews, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // pill 本体按系统 setter 记录恢复,无记录时不强制显示
+        NSDictionary *system = objc_getAssociatedObject(pill,
+                                                        &sbxKeyPillSystemState);
+        if ([system isKindOfClass:[NSDictionary class]]) {
+            sbx_pillApplying = YES;
+            if (system[@"hidden"]) [pill setHidden:[system[@"hidden"] boolValue]];
+            if (system[@"alpha"]) [pill setAlpha:[system[@"alpha"] doubleValue]];
+            if (system[@"interaction"])
+                [pill setUserInteractionEnabled:[system[@"interaction"] boolValue]];
+            sbx_pillApplying = NO;
+        }
+        return;
+    }
+    NSMutableArray<UIView *> *views = [NSMutableArray array];
     for (NSString *name in @[@"backgroundView", @"searchAffordanceBackgroundView",
                              @"searchAffordanceContentView", @"contentContainerView",
                              @"searchLabel", @"searchGlyphImageView",
@@ -3363,52 +3874,56 @@ static void SBXApplySearchPillVisibility(UIView *pill) {
             ![views containsObject:v])
             [views addObject:v];
     }
-    // 椭圆背景实机仍残留可点:它不在 pill 同层同框(容差 2 匹配不到),
-    // 点击手势挂在容器上。向上走 3 层祖先,按窗口坐标找与 pill 同心
-    // 近等大的兄弟/祖先(背景/容器本体),类名含 Background/Backdrop/
-    // Blur/Material/VisualEffect 的同心视图也算,一并隐藏并禁手势。
-    // 祖先只处理与 pill 近等大的(容器本体),大祖先(页面)不动,
-    // 桌面翻页/下拉搜索不受影响。
-    CGRect pillWin = [pill convertRect:[pill bounds] toView:nil];
-    UIView *ancestor = [pill superview];
-    for (int level = 0; ancestor && level < 3; level++) {
-        for (UIView *sub in [ancestor subviews]) {
-            if (sub == pill || [views containsObject:sub]) continue;
-            CGRect a = [sub convertRect:[sub bounds] toView:nil];
-            BOOL concentric =
-                fabs(CGRectGetMidX(a) - CGRectGetMidX(pillWin)) <= 24 &&
-                fabs(CGRectGetMidY(a) - CGRectGetMidY(pillWin)) <= 24;
-            BOOL similarSize =
-                fabs(a.size.width - pillWin.size.width) <= 48 &&
-                fabs(a.size.height - pillWin.size.height) <= 48;
-            NSString *cls = NSStringFromClass([sub class]);
-            BOOL backgroundLike =
-                [cls containsString:@"Background"] ||
-                [cls containsString:@"Backdrop"] ||
-                [cls containsString:@"Blur"] ||
-                [cls containsString:@"Material"] ||
-                [cls containsString:@"VisualEffect"] ||
-                [cls containsString:@"SearchPill"] ||
-                [cls containsString:@"SearchAffordance"];
-            if (concentric && (similarSize || backgroundLike))
-                [views addObject:sub];
+    // 只藏桌面 pill 本体及其命名子视图:不再扫祖先/兄弟背景材质,
+    // 下拉搜索背景与桌面共用材质层,误藏会让下拉搜索透明不可点。
+    // 此前版本藏过的祖先/兄弟在下方恢复逻辑里一并还原。
+    // 恢复此前宽匹配藏过、现已不在窄集合内的视图(下拉搜索背景等)
+    for (UIView *old in objc_getAssociatedObject(pill,
+                                                 &sbxKeyPillHiddenViews) ?: @[]) {
+        if ([views containsObject:old]) continue;
+        NSDictionary *orig = objc_getAssociatedObject(old, &sbxKeyPillOrigState);
+        if (![orig isKindOfClass:[NSDictionary class]]) continue;
+        objc_setAssociatedObject(old, &sbxKeyPillOrigState, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [old setHidden:[orig[@"hidden"] boolValue]];
+        [old setAlpha:[orig[@"alpha"] doubleValue]];
+        [old setUserInteractionEnabled:[orig[@"interaction"] boolValue]];
+        for (UIGestureRecognizer *gesture in [old gestureRecognizers]) {
+            NSNumber *enabled = objc_getAssociatedObject(gesture,
+                &sbxKeyPillGestureOrig);
+            if ([enabled isKindOfClass:[NSNumber class]]) {
+                objc_setAssociatedObject(gesture, &sbxKeyPillGestureOrig, nil,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [gesture setEnabled:[enabled boolValue]];
+            }
         }
-        CGRect af = [ancestor convertRect:[ancestor bounds] toView:nil];
-        if (fabs(CGRectGetMidX(af) - CGRectGetMidX(pillWin)) <= 24 &&
-            fabs(CGRectGetMidY(af) - CGRectGetMidY(pillWin)) <= 24 &&
-            fabs(af.size.width - pillWin.size.width) <= 48 &&
-            fabs(af.size.height - pillWin.size.height) <= 48 &&
-            ![views containsObject:ancestor])
-            [views addObject:ancestor];
-        ancestor = [ancestor superview];
     }
+    NSMutableArray<UIView *> *allHidden = [NSMutableArray array];
     for (UIView *v in views) {
-        [v setHidden:hide];
-        [v setAlpha:hide ? 0 : 1];
-        [v setUserInteractionEnabled:!hide];
-        for (UIGestureRecognizer *gesture in [v gestureRecognizers])
-            [gesture setEnabled:!hide];
+        if (![allHidden containsObject:v]) [allHidden addObject:v];
+        if (!objc_getAssociatedObject(v, &sbxKeyPillOrigState))
+            objc_setAssociatedObject(v, &sbxKeyPillOrigState, @{
+                @"hidden": @([v isHidden]), @"alpha": @([v alpha]),
+                @"interaction": @([v isUserInteractionEnabled])},
+                OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [v setHidden:YES];
+        [v setAlpha:0];
+        [v setUserInteractionEnabled:NO];
+        for (UIGestureRecognizer *gesture in [v gestureRecognizers]) {
+            if (!objc_getAssociatedObject(gesture, &sbxKeyPillGestureOrig))
+                objc_setAssociatedObject(gesture, &sbxKeyPillGestureOrig,
+                    @([gesture isEnabled]),
+                    OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [gesture setEnabled:NO];
+        }
     }
+    objc_setAssociatedObject(pill, &sbxKeyPillHiddenViews, [allHidden copy],
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    sbx_pillApplying = YES;
+    [pill setHidden:YES];
+    [pill setAlpha:0];
+    [pill setUserInteractionEnabled:NO];
+    sbx_pillApplying = NO;
 }
 static void SBXRefreshSearchPills(void) {
     for (id pill in [sb_searchPillViews allObjects])
@@ -3421,40 +3936,40 @@ static void SBXRefreshSearchPills(void) {
 %hook SBHSearchPillView
 - (void)layoutSubviews { %orig; SBXApplySearchPillVisibility(self); }
 - (void)didMoveToWindow { %orig; SBXApplySearchPillVisibility(self); }
-- (void)setHidden:(BOOL)arg1 { %orig(sb_hideDesktopSearchPill ? YES : arg1); }
-- (void)setAlpha:(CGFloat)arg1 { %orig(sb_hideDesktopSearchPill ? 0 : arg1); }
-- (void)setUserInteractionEnabled:(BOOL)arg1 { %orig(sb_hideDesktopSearchPill ? NO : arg1); }
+- (void)setHidden:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"hidden", @(arg1)); %orig((sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? YES : arg1); }
+- (void)setAlpha:(CGFloat)arg1 { SBXSearchPillRecordSystemState(self, @"alpha", @(arg1)); %orig((sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? 0 : arg1); }
+- (void)setUserInteractionEnabled:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"interaction", @(arg1)); %orig((sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? NO : arg1); }
 - (UIView *)hitTest:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
-    return sb_hideDesktopSearchPill ? nil : %orig(arg1, arg2);
+    return (sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? nil : %orig(arg1, arg2);
 }
 - (BOOL)pointInside:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
-    return sb_hideDesktopSearchPill ? NO : %orig(arg1, arg2);
+    return (sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? NO : %orig(arg1, arg2);
 }
 %end
 %hook SBSearchPillView
 - (void)layoutSubviews { %orig; SBXApplySearchPillVisibility(self); }
 - (void)didMoveToWindow { %orig; SBXApplySearchPillVisibility(self); }
-- (void)setHidden:(BOOL)arg1 { %orig(sb_hideDesktopSearchPill ? YES : arg1); }
-- (void)setAlpha:(CGFloat)arg1 { %orig(sb_hideDesktopSearchPill ? 0 : arg1); }
-- (void)setUserInteractionEnabled:(BOOL)arg1 { %orig(sb_hideDesktopSearchPill ? NO : arg1); }
+- (void)setHidden:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"hidden", @(arg1)); %orig((sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? YES : arg1); }
+- (void)setAlpha:(CGFloat)arg1 { SBXSearchPillRecordSystemState(self, @"alpha", @(arg1)); %orig((sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? 0 : arg1); }
+- (void)setUserInteractionEnabled:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"interaction", @(arg1)); %orig((sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? NO : arg1); }
 - (UIView *)hitTest:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
-    return sb_hideDesktopSearchPill ? nil : %orig(arg1, arg2);
+    return (sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? nil : %orig(arg1, arg2);
 }
 - (BOOL)pointInside:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
-    return sb_hideDesktopSearchPill ? NO : %orig(arg1, arg2);
+    return (sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? NO : %orig(arg1, arg2);
 }
 %end
 %hook SBHomeScreenSearchPillView
 - (void)layoutSubviews { %orig; SBXApplySearchPillVisibility(self); }
 - (void)didMoveToWindow { %orig; SBXApplySearchPillVisibility(self); }
-- (void)setHidden:(BOOL)arg1 { %orig(sb_hideDesktopSearchPill ? YES : arg1); }
-- (void)setAlpha:(CGFloat)arg1 { %orig(sb_hideDesktopSearchPill ? 0 : arg1); }
-- (void)setUserInteractionEnabled:(BOOL)arg1 { %orig(sb_hideDesktopSearchPill ? NO : arg1); }
+- (void)setHidden:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"hidden", @(arg1)); %orig((sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? YES : arg1); }
+- (void)setAlpha:(CGFloat)arg1 { SBXSearchPillRecordSystemState(self, @"alpha", @(arg1)); %orig((sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? 0 : arg1); }
+- (void)setUserInteractionEnabled:(BOOL)arg1 { SBXSearchPillRecordSystemState(self, @"interaction", @(arg1)); %orig((sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? NO : arg1); }
 - (UIView *)hitTest:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
-    return sb_hideDesktopSearchPill ? nil : %orig(arg1, arg2);
+    return (sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? nil : %orig(arg1, arg2);
 }
 - (BOOL)pointInside:(CGPoint)arg1 withEvent:(UIEvent *)arg2 {
-    return sb_hideDesktopSearchPill ? NO : %orig(arg1, arg2);
+    return (sb_hideDesktopSearchPill && !SBXSearchPillInSpotlight(self)) ? NO : %orig(arg1, arg2);
 }
 %end
 %end
@@ -3523,8 +4038,10 @@ static void SBXRefreshSearchPills(void) {
     return cols;
 }
 - (long)maximumIconCount { // IMP 0x2c58c orig 0x75598
-    if (sb_enableFolder4x4) return 32;
-    return %orig;
+    long orig = %orig;
+    // 4x4 单页 16、最多 2 页 32;原值更大(桌面/iPad)不压低
+    if (sb_enableFolder4x4 && orig < 32) return 32;
+    return orig;
 }
 %end
 %end
@@ -3569,12 +4086,30 @@ static void SBXRefreshSearchPills(void) {
 %end
 
 // segment=SpringBoard gate=enableFolder4x4
+static char sbxKeyFolderPreviewOrig;
 %group G218__SBIconGridWrapperView
 %hook _SBIconGridWrapperView
 // IMP 0x2c6c0 (reconstructed, see analysis/reconstruction/)
 - (void)layoutSubviews {
     %orig;
-    if (!sb_enableFolder4x4) return;
+    if (!sb_enableFolder4x4) {
+        // 关后复位自己改过的 transform/约束模式,只恢复一次
+        NSDictionary *orig = objc_getAssociatedObject(self,
+                                                      &sbxKeyFolderPreviewOrig);
+        if ([orig isKindOfClass:[NSDictionary class]]) {
+            objc_setAssociatedObject(self, &sbxKeyFolderPreviewOrig, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [self setTransform:[orig[@"transform"] CGAffineTransformValue]];
+            [self setTranslatesAutoresizingMaskIntoConstraints:
+                [orig[@"translates"] boolValue]];
+        }
+        return;
+    }
+    if (!objc_getAssociatedObject(self, &sbxKeyFolderPreviewOrig))
+        objc_setAssociatedObject(self, &sbxKeyFolderPreviewOrig, @{
+            @"transform": [NSValue valueWithCGAffineTransform:[self transform]],
+            @"translates": @([self translatesAutoresizingMaskIntoConstraints])},
+            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     // folder4:先脱离约束布局并复位 identity 再缩放,否则约束会把预览网格拉回
     [self setTranslatesAutoresizingMaskIntoConstraints:YES];
     [self setTransform:CGAffineTransformIdentity];
@@ -3715,18 +4250,34 @@ static void SBXRefreshSearchPills(void) {
 %group GNew_SBIconListFlowExtendedLayout
 %hook SBIconListFlowExtendedLayout
 %new - (unsigned long long)maximumIconCount { // IMP 0x2c300 ctor 0x16304 type Q@:
+    // %new 覆盖了继承来的父类方法:关开关/取不到配置一律走父类原值,
+    // 绝不返回 16 压低桌面上限
+    Class superCls = class_getSuperclass([self class]);
+    SEL sel = @selector(maximumIconCount);
+    unsigned long long superCount = 0;
+    BOOL hasSuper = superCls &&
+        [superCls instancesRespondToSelector:sel];
+    if (hasSuper) {
+        struct objc_super superInfo = {self, superCls};
+        superCount = ((unsigned long long (*)(struct objc_super *, SEL))
+            objc_msgSendSuper)(&superInfo, sel);
+    }
+    if (!sb_enableFolder4x4) return superCount;
     SEL configSel = NSSelectorFromString(@"layoutConfiguration");
     id layoutConfiguration = [self respondsToSelector:configSel]
         ? ((id (*)(id, SEL))objc_msgSend)(self, configSel) : nil;
-    if (!layoutConfiguration) return 0;
+    if (!layoutConfiguration) return superCount;
     SEL rowsSel = NSSelectorFromString(@"numberOfPortraitRows");
     SEL columnsSel = NSSelectorFromString(@"numberOfPortraitColumns");
     unsigned long long rows = [layoutConfiguration respondsToSelector:rowsSel]
         ? ((unsigned long long (*)(id, SEL))objc_msgSend)(layoutConfiguration, rowsSel) : 0;
     unsigned long long columns = [layoutConfiguration respondsToSelector:columnsSel]
         ? ((unsigned long long (*)(id, SEL))objc_msgSend)(layoutConfiguration, columnsSel) : 0;
-    unsigned long long count = rows * columns;
-    return count ? count : 16; // 取不到布局时不能返回 0 让文件夹图标数变 0
+    if (!rows || !columns) return superCount;
+    // 文件夹 3x3 配置在 4x4 下单页 16、最多 2 页 32;桌面等大布局
+    // (行列乘积 >9)不压低,取父类与乘积较大者
+    if (rows * columns <= 9) return MAX(superCount, 32);
+    return MAX(superCount, rows * columns);
 }
 %end
 %end
@@ -3759,9 +4310,15 @@ void SBXHideBrandingBadges_4595c(id badgedIconView) {
 
 
 // SBHelper_0x390d8(968B)：近似。控制中心滑杆百分比标签（%ld%% 确证）。
+static NSHashTable *sbx_ccSliderViews;
 static void SBHelper_0x390d8(id sliderView) {
+    if (objc_getAssociatedObject(sliderView, kSBXOurSliderTag)) return;
     if (SBXObjectIsDeallocating(sliderView)) return;
     if (![sliderView isKindOfClass:[UIView class]]) return;
+    if (!sbx_ccSliderViews)
+        sbx_ccSliderViews = [NSHashTable weakObjectsHashTable];
+    if (![sbx_ccSliderViews containsObject:sliderView])
+        [sbx_ccSliderViews addObject:sliderView]; // 关时也登记,开开关即时刷新
     UIView *host = sliderView;
     UILabel *label = objc_getAssociatedObject(sliderView,
                                               &sbxKeySliderPercentLabel);
@@ -3778,9 +4335,6 @@ static void SBHelper_0x390d8(id sliderView) {
         [host addSubview:label];
         objc_setAssociatedObject(sliderView, &sbxKeySliderPercentLabel, label,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        static NSHashTable *sliderViews;
-        if (!sliderViews) sliderViews = [NSHashTable weakObjectsHashTable];
-        if (!SBXObjectIsDeallocating(sliderView)) [sliderViews addObject:sliderView];
     }
     double value = 0;
     SEL valueSel = @selector(value);
@@ -3806,18 +4360,27 @@ static void SBPreferencesPrefsChanged(CFNotificationCenterRef center, void *obse
                                       CFNotificationName name, const void *object,
                                       CFDictionaryRef userInfo) { // 0x1a1ac
     SBLoadPrefs();
+    // 域竞态:通知到达时 cfprefsd 可能未落盘,延迟重读(内部存储/KB 开关即时)
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ SBLoadPrefs(); });
 }
 static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
                            CFNotificationName name, const void *object,
                            CFDictionaryRef userInfo) { // 0x19988,1948B
     SBLoadPrefs(); // 只重读全局并刷新 UI,不补装 hook(报告 §1.4)
+    sbx_brightnessAttempts = 0; // 开关变化后亮度补装重新计数
     dispatch_async(dispatch_get_main_queue(), ^{
         SBXRefreshDockReflections(); // Dock 双阴影开/关即时增删对应层,不等重排/注销
         SBXRefreshSearchPills(); // 搜索椭圆开/关即时隐藏/恢复
         SBXRefreshLockScreenSeconds(); // 锁屏秒开/关即时启停定时器并恢复格式
         SBXRefreshBrightnessEnhance(); // 亮度三滑条开/关即时生效/恢复(未启动完成时内部放弃)
+        SBXRefreshPhotosUI(); // 相册缩放控件/滑动条即时刷新(相册进程内)
+        for (id slider in [sbx_ccSliderViews allObjects])
+            SBHelper_0x390d8(slider); // CC 百分比开关即时显隐
         if (sbx_coverSheetVC2_743f8)
             SBXApplyLockScreenBottomCorners(sbx_coverSheetVC2_743f8);
+        if (sbx_slidingVC)
+            SBXApplyLockScreenBottomCorners(sbx_slidingVC); // 滑动容器同步圆角
         for (id v in [sb_batteryPercentViews allObjects]) {
             if (sb_fakeBatteryPercent >= 1 && sb_fakeBatteryPercent <= 100) SBHelper_0x38a7c(v);
             else SBHelper_0x3855c(v); // 未伪装时只刷新真实电量,不能把百分比写成 0%
@@ -3834,11 +4397,15 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
         BOOL isPreferences = [bundleID isEqualToString:@"com.apple.Preferences"];
         BOOL isPhotos = [bundleID isEqualToString:@"com.apple.mobileslideshow"];
         if (!isSpringBoard && !isPreferences && !isPhotos) {
-            // 普通应用只装 PiP Hook,不跑防篡改/其它 hook
+            // 通用 UIKit 进程门控:只在 .app 主进程装 KB/PiP,
+            // appex/守护进程直接返回,不主动 dlopen AVKit
+            NSString *bundlePath = [NSBundle mainBundle].bundlePath;
+            if (!bundleID.length || ![bundlePath hasSuffix:@".app"]) return;
             SBLoadPrefs();
             SBXInstallKBDefault();
-            dlopen("/System/Library/Frameworks/AVKit.framework/AVKit", RTLD_LAZY);
-            %init(GPiPHook);
+            if (NSClassFromString(@"AVPictureInPictureController") ||
+                NSClassFromString(@"AVPlayerViewController"))
+                %init(GPiPHook); // 类已加载才装,晚加载需重开应用(脚注已明示)
             CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                 SBPreferencesPrefsChanged,
                 CFSTR("com.wkk.systembox.prefschanged"), NULL,
@@ -3900,7 +4467,6 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
         }
         SBLoadPrefs();
         SBXInstallKBDefault();
-        if (isSpringBoard) %init(GNew_SBIconListFlowExtendedLayout); // %new 常驻,maximumIconCount 按布局返回
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
             isPreferences ? SBPreferencesPrefsChanged : SBPrefsChanged,
             CFSTR("com.wkk.systembox.prefschanged"), NULL,
@@ -3930,8 +4496,12 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             %init(G11_PXCuratedLibraryZoomLevelControl);
         }
         if (isPreferences) {
-            SBXInstallInternalStorage();
+            SBXInstallInternalStorage(); // fishhook 对晚加载的 Storage 框架同样生效
             %init(GInternalStorage);
+            // Preferences 类/偏好晚就绪:延迟重读,开关重开设置必生效
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                (int64_t)(0.5 * NSEC_PER_SEC)),
+                dispatch_get_main_queue(), ^{ SBLoadPrefs(); });
         }
         if (isSpringBoard) {
             // 先加载各 hook 类所在框架再 %init:类未加载时 Logos 静默装不上、
@@ -3943,6 +4513,9 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             dlopen("/System/Library/PrivateFrameworks/StatusBarUI.framework/StatusBarUI", RTLD_LAZY);
             dlopen("/System/Library/PrivateFrameworks/NotificationCenterUI.framework/NotificationCenterUI", RTLD_LAZY);
             dlopen("/System/Library/PrivateFrameworks/CoverSheet.framework/CoverSheet", RTLD_LAZY);
+            dlopen("/System/Library/PrivateFrameworks/Widgets.framework/Widgets", RTLD_LAZY);
+            dlopen("/System/Library/PrivateFrameworks/BatteryCenter.framework/BatteryCenter", RTLD_LAZY);
+            %init(GNew_SBIconListFlowExtendedLayout); // SpringBoardHome dlopen 后再装 %new,类未加载时不空装
             %init(G29_SBUIController); // hook 内判 disableLockScreenChargingWake，原版无条件装
             dlopen("/System/Library/Frameworks/ReplayKit.framework/ReplayKit", RTLD_LAZY);
             %init(G33_RPScreenRecorder); // gate screenRecordingDND,类须先加载否则 Logos 静默装不上

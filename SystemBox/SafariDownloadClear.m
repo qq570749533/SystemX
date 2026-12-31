@@ -13,7 +13,19 @@ static void SBXFeatureReload(void) {
                          [value isKindOfClass:[NSString class]]) ? [value boolValue] : NO;
     if (v) CFRelease(v);
 }
-static void SBXFeaturePrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef u) { SBXFeatureReload(); }
+static void SBXFeaturePrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef u) {
+    SBXFeatureReload();
+    // 只读域竞态:通知到达时 cfprefsd 可能还没落盘,延迟重读一次
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ SBXFeatureReload(); });
+}
+static void SBXFeatureReloadIfStale(void) {
+    static NSTimeInterval last = 0;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - last < 1.0) return;
+    last = now;
+    SBXFeatureReload();
+}
 static void SBXFeatureWatch(void) {
     SBXFeatureReload();
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
@@ -137,6 +149,7 @@ static void (*orig_viewWillAppear)(id, SEL, BOOL);
 static void hook_viewWillAppear(id self, SEL _cmd, BOOL animated) {
     if (orig_viewWillAppear) orig_viewWillAppear(self, _cmd, animated);
     @try {
+        SBXFeatureReloadIfStale();
         if (!SBXFeatureEnabled) return;
         UIBarButtonItem *btn = [(UIViewController *)self navigationItem].rightBarButtonItem;
         if (btn && btn.action != @selector(sdc_clearTapped:)) {
@@ -174,6 +187,27 @@ static void hook_commit(id self, SEL _cmd, id tableView, long long style, id ind
     if (orig_commit) orig_commit(self, _cmd, tableView, style, indexPath);
 }
 
+// 安全 swizzle:继承方法只在目标类加垫层,不污染 UIViewController 等父类
+static BOOL SDCSwizzle(Class cls, SEL sel, IMP newImp, IMP *origOut) {
+    if (!cls || !sel || !newImp || !origOut) return NO;
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return NO;
+    IMP orig = method_getImplementation(m);
+    if (orig == newImp) return YES; // 已装,不覆盖 orig
+    unsigned int count = 0;
+    Method *own = class_copyMethodList(cls, &count);
+    BOOL isOwn = NO;
+    for (unsigned int i = 0; i < count; i++)
+        if (method_getName(own[i]) == sel) { isOwn = YES; break; }
+    if (own) free(own);
+    *origOut = orig;
+    if (isOwn) {
+        method_setImplementation(m, newImp);
+        return method_getImplementation(m) == newImp;
+    }
+    const char *types = method_getTypeEncoding(m);
+    return types && class_addMethod(cls, sel, newImp, types);
+}
 static BOOL SDCInstallHooks(void) {
     static BOOL installed = NO;
     if (installed) return YES;
@@ -181,22 +215,13 @@ static BOOL SDCInstallHooks(void) {
     if (!cls) return NO;
     if (![cls instancesRespondToSelector:@selector(sdc_clearTapped:)])
         class_addMethod(cls, @selector(sdc_clearTapped:), (IMP)SDCClearTapped, "v@:@");
-    Method m0 = class_getInstanceMethod(cls, @selector(viewWillAppear:));
-    if (m0 && method_getImplementation(m0) != (IMP)hook_viewWillAppear) {
-        orig_viewWillAppear = (void (*)(id, SEL, BOOL))method_getImplementation(m0);
-        method_setImplementation(m0, (IMP)hook_viewWillAppear);
-    }
-    Method m1 = class_getInstanceMethod(cls, @selector(_clearAllDownloads));
-    if (m1 && method_getImplementation(m1) != (IMP)hook_clearAll) {
-        orig_clearAll = (void (*)(id, SEL))method_getImplementation(m1);
-        method_setImplementation(m1, (IMP)hook_clearAll);
-    }
-    Method m2 = class_getInstanceMethod(cls, @selector(tableView:commitEditingStyle:forRowAtIndexPath:));
-    if (m2 && method_getImplementation(m2) != (IMP)hook_commit) {
-        orig_commit = (void (*)(id, SEL, id, long long, id))method_getImplementation(m2);
-        method_setImplementation(m2, (IMP)hook_commit);
-    }
-    installed = m0 != NULL;
+    BOOL ok0 = SDCSwizzle(cls, @selector(viewWillAppear:),
+                          (IMP)hook_viewWillAppear, (IMP *)&orig_viewWillAppear);
+    BOOL ok1 = SDCSwizzle(cls, @selector(_clearAllDownloads),
+                          (IMP)hook_clearAll, (IMP *)&orig_clearAll);
+    BOOL ok2 = SDCSwizzle(cls, @selector(tableView:commitEditingStyle:forRowAtIndexPath:),
+                          (IMP)hook_commit, (IMP *)&orig_commit);
+    installed = ok0 && ok1 && ok2; // 三方法齐全才算装好,否则继续补装
     return installed;
 }
 static void SDCRetryInstall(NSInteger attempt) {

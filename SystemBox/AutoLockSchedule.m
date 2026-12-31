@@ -61,18 +61,19 @@ static void ClearDontLockEver(void) {
 static id MCConnection(NSString **settingOut) {
     static id conn = nil;
     static NSString *setting = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
+    if (!conn) { // 失败不钉死,下次 Check 重试解析
         void *h = dlopen("/System/Library/PrivateFrameworks/ManagedConfiguration.framework/ManagedConfiguration", RTLD_NOW);
-        if (!h) return;
-        Class cls = NSClassFromString(@"MCProfileConnection");
-        if (!cls) return;
-        conn = [cls performSelector:@selector(sharedConnection)];
-        setting = @"maxInactivity";
-        NSString * __unsafe_unretained *sym =
-            (NSString * __unsafe_unretained *)dlsym(h, "MCFeatureAutoLockTime");
-        if (sym && *sym) setting = *sym;
-    });
+        if (h) {
+            Class cls = NSClassFromString(@"MCProfileConnection");
+            if (cls) {
+                conn = [cls performSelector:@selector(sharedConnection)];
+                setting = @"maxInactivity";
+                NSString * __unsafe_unretained *sym =
+                    (NSString * __unsafe_unretained *)dlsym(h, "MCFeatureAutoLockTime");
+                if (sym && *sym) setting = *sym;
+            }
+        }
+    }
     if (settingOut) *settingOut = setting;
     return conn;
 }
@@ -113,8 +114,9 @@ static void FinishApply(long long seconds, long long generation, BOOL timedOut) 
             // 5 分钟；目标变化或改设置时立即重试，不回退清残留修复。
             if (gFailCount >= 3)
                 gNextRetryAt = [NSDate timeIntervalSinceReferenceDate] + 300;
-            NSLog(@"[AutoLockSchedule] apply %lld failed (eff=%lld timeout=%d) retry %d",
-                  seconds, eff, timedOut, gFailCount);
+            NSLog(@"[AutoLockSchedule] apply %lld failed (eff=%lld timeout=%d) retry %d backoff=%@",
+                  seconds, eff, timedOut, gFailCount,
+                  gFailCount >= 3 ? @"300s" : @"10s");
             if (gFailCount <= 3) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC),
                                dispatch_get_main_queue(), ^{ Check(); });
@@ -145,7 +147,11 @@ static void Apply(long long seconds) {
     id conn = MCConnection(&setting);
     SEL sel = @selector(setValue:forSetting:passcode:completion:);
     if (!conn || !setting || ![conn respondsToSelector:sel]) {
-        NSLog(@"[AutoLockSchedule] MC API unavailable conn=%@ setting=%@", conn, setting);
+        gFailCount++;
+        if (gFailCount >= 3)
+            gNextRetryAt = [NSDate timeIntervalSinceReferenceDate] + 300;
+        NSLog(@"[AutoLockSchedule] MC API unavailable conn=%@ setting=%@ fail=%d backoff=%@",
+              conn, setting, gFailCount, gFailCount >= 3 ? @"300s" : @"none");
         gLastApplied = -2;
         return;
     }

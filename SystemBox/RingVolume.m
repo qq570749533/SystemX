@@ -23,6 +23,7 @@
 // 系统军刀开关门控:读 com.wkk.systembox 域 ringVolumeEnabled,通知更新
 static BOOL SBXFeatureEnabled = NO;
 static void RVRetryInstall(NSInteger attempt);
+static void RVCleanupDisabled(UIView *root);
 static void SBXFeatureReload(void) {
     CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
     CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("ringVolumeEnabled"), CFSTR("com.wkk.systembox"));
@@ -33,9 +34,24 @@ static void SBXFeatureReload(void) {
 }
 static void SBXFeaturePrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef u) {
     SBXFeatureReload();
-    // 开关后开时补装 hook:旧版 ctor 时关着就永不安装,开开关不注销必失效
+    // 只读域竞态延迟重读;开关后开补装、关后清理卡片/签名/媒体卡帧
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        SBXFeatureReload();
+        if (SBXFeatureEnabled) RVRetryInstall(0);
+        else RVCleanupDisabled(nil);
+    });
     if (SBXFeatureEnabled)
         dispatch_async(dispatch_get_main_queue(), ^{ RVRetryInstall(0); });
+    else
+        dispatch_async(dispatch_get_main_queue(), ^{ RVCleanupDisabled(nil); });
+}
+static void SBXFeatureReloadIfStale(void) {
+    static NSTimeInterval last = 0;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - last < 1.0) return;
+    last = now;
+    SBXFeatureReload();
 }
 static void SBXFeatureWatch(void) {
     SBXFeatureReload();
@@ -142,6 +158,10 @@ static void RVLayoutRinger(UIView *root, RingVolumeRingerSliderView *rv) {
         // 不碰门控，紧凑态不改动 pri，收起态由系统自行恢复。
         CGRect priTarget = CGRectMake(0.0, cardY, cardW, cardH);
         if (!CGRectEqualToRect(pri.frame, priTarget)) {
+            if (!objc_getAssociatedObject(pri, RVOrigPriFrameKey))
+                objc_setAssociatedObject(pri, RVOrigPriFrameKey,
+                    [NSValue valueWithCGRect:pri.frame],
+                    OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             RVSetFrameSnap(pri, priTarget);
         }
 
@@ -506,6 +526,8 @@ static UIView *RVSpeakerAsset(UIView *bg) {
 static const void *RVDetachedLayoutKey = &RVDetachedLayoutKey;
 // 喇叭挂到 overlay 前的系统原父级，收起时归还。
 static const void *RVOrigSuperKey = &RVOrigSuperKey;
+static const void *RVOrigPriFrameKey = &RVOrigPriFrameKey;
+static const void *RVOrigRootClipsKey = &RVOrigRootClipsKey;
 
 static void RVDetachFromLayout(UIView *v) {
     @try {
@@ -698,17 +720,64 @@ static void RVLayoutHeader(UIView *root, RingVolumeRingerSliderView *rv) {
     }
 }
 
+static BOOL rvAttachSigValid = NO;
+static __weak UIView *rvAttachSigRoot = nil;
+static __weak RingVolumeRingerSliderView *rvAttachSigRv = nil;
+static CGRect rvAttachSigRootBounds, rvAttachSigPriFrame, rvAttachSigSecFrame;
+static BOOL rvAttachSigExpanded = NO, rvAttachSigMuted = NO;
+static float rvAttachSigVolume = -1.0f;
+// 关开关清理:清签名、藏铃声卡与铃铛、喇叭归还原父级、恢复媒体卡帧
+// 与系统第二滑条/root clips,关->开时重新走完整布局
+static void RVCleanupDisabled(UIView *root) {
+    @try {
+        rvHeaderSig.valid = NO;
+        rvAttachSigValid = NO;
+        rvAttachSigRoot = nil;
+        rvAttachSigRv = nil;
+        UIView *r = root ?: RVLastRoot;
+        RingVolumeRingerSliderView *rv = RVLastRv;
+        if (!rv && r) rv = RVExistingRinger(r);
+        if (rv) {
+            rv.hidden = YES;
+            if (rv.glyphView) {
+                rv.glyphView.hidden = YES;
+                if (rv.glyphView.superview != rv)
+                    [rv addSubview:rv.glyphView];
+            }
+        }
+        UIView *speaker = RVLastSpeaker;
+        if (speaker) {
+            UIView *orig = objc_getAssociatedObject(speaker, RVOrigSuperKey);
+            if (orig && speaker.superview != orig) [orig addSubview:speaker];
+        }
+        if (r) {
+            MRUContinuousSliderView *pri = RVPrimarySlider(r);
+            NSValue *origFrame = pri ? objc_getAssociatedObject(pri, RVOrigPriFrameKey) : nil;
+            if (pri && [origFrame isKindOfClass:[NSValue class]]) {
+                RVSetFrameSnap(pri, [origFrame CGRectValue]);
+                objc_setAssociatedObject(pri, RVOrigPriFrameKey, nil,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            MRUContinuousSliderView *sec = RVSecondarySlider(r);
+            if (sec && sec.hidden) sec.hidden = NO;
+            NSNumber *origClips = objc_getAssociatedObject(r, RVOrigRootClipsKey);
+            if ([origClips isKindOfClass:[NSNumber class]]) {
+                r.clipsToBounds = [origClips boolValue];
+                objc_setAssociatedObject(r, RVOrigRootClipsKey, nil,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+    } @catch (...) {
+    }
+}
 static void RVAttachRingerView(id vc) {
     @try {
         // 门禁：只处理音量模块自身的控制器与内容视图。
         if ([vc class] != MRUVolumeVCClass()) return;
+        SBXFeatureReloadIfStale();
         if (!SBXFeatureEnabled) {
-            // hook 常驻安装、开关在 hook 内判定;关闭时藏铃声卡并恢复系统第二滑条
             UIView *root0 = [(UIViewController *)vc view];
-            RingVolumeRingerSliderView *existing = root0 ? RVExistingRinger(root0) : nil;
-            if (existing) existing.hidden = YES;
-            MRUContinuousSliderView *sec0 = root0 ? RVSecondarySlider(root0) : nil;
-            if (sec0 && sec0.hidden) sec0.hidden = NO;
+            RVCleanupDisabled(root0);
             return;
         }
         // 模块出现时再补装静音控制钩子（构造函数阶段类可能尚未 realized）。
@@ -739,12 +808,16 @@ static void RVAttachRingerView(id vc) {
                 RVRefreshRinger(weakView);
             };
 
+            if (!objc_getAssociatedObject(root, RVOrigRootClipsKey))
+                objc_setAssociatedObject(root, RVOrigRootClipsKey,
+                    @(root.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             root.clipsToBounds = NO;
             [root addSubview:rv];
         }
 
         RVLastRv = rv;
         RVLastRoot = root;
+        if (rv.glyphView) rv.glyphView.hidden = NO; // 关时藏过,开时恢复
 
         // 本次布局内复用同一组音量/静音读取结果（音量走 0.5s TTL 缓存，不再每帧 XPC）。
         BOOL muted = RVRingerMuted();
@@ -753,12 +826,8 @@ static void RVAttachRingerView(id vc) {
         // 挂载签名合并：几何/展开态/音量/静音全未变时整趟跳过（布局回调同帧
         // 重复、或 setNeedsLayout 自激时不再重跑全量布局）。签名按布局落定值
         // 存档，系统把 pri 重新居中后 pri.frame 与存档必不同，下一趟照常纠正。
-        static BOOL rvAttachSigValid = NO;
-        static __weak UIView *rvAttachSigRoot = nil;
-        static __weak RingVolumeRingerSliderView *rvAttachSigRv = nil;
-        static CGRect rvAttachSigRootBounds, rvAttachSigPriFrame, rvAttachSigSecFrame;
-        static BOOL rvAttachSigExpanded = NO, rvAttachSigMuted = NO;
-        static float rvAttachSigVolume = -1.0f;
+        // 签名变量在文件作用域,关开关清理时可清,防关->开签名命中卡不回
+
         BOOL attachExpanded = (RVIsExpanded(root) && pri) ? YES : NO;
         if (!created && rvAttachSigValid && rvAttachSigRoot == root && rvAttachSigRv == rv &&
             CGRectEqualToRect(rvAttachSigRootBounds, root.bounds) &&
@@ -805,6 +874,7 @@ static void RVAttachRingerView(id vc) {
             rvDeferPending = YES;
             dispatch_async(dispatch_get_main_queue(), ^{
                 rvDeferPending = NO;
+                if (!SBXFeatureEnabled) return;
                 @try {
                     RingVolumeRingerSliderView *r2 = RVLastRv;
                     UIView *rt2 = RVLastRoot;
@@ -839,6 +909,7 @@ static void rv_viewDidLayoutSubviews(id self, SEL _cmd) {
 
 // 背景视图/控制器自身布局完成后，再次把喇叭压回左卡上方（系统在此之后才定位完）。
 static void rv_bg_reapplyHeader(void) {
+    if (!SBXFeatureEnabled) return; // 背景回调门控,关时不重排头部
     @try {
         RingVolumeRingerSliderView *rv = RVLastRv;
         UIView *root = RVLastRoot;

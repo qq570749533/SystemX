@@ -4,15 +4,36 @@ ROOT="$1"; CONTROL="$2"; OUT="$3"
 python3 - "$ROOT" "$CONTROL" "$OUT" <<'PY'
 import io, os, sys, tarfile
 root, control, out = sys.argv[1:4]
-lines = [l for l in open(control).read().splitlines() if l.strip()]
+raw = open(control).read()
+lines = raw.splitlines()
+# control 空行会让 dpkg 解析失败:直接报错,不静默过滤
+if any(not l.strip() for l in lines):
+    raise SystemExit("control contains blank line")
+if not lines:
+    raise SystemExit("control is empty")
 size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(root) for f in fs) // 1024 + 1
 ctrl = ("\n".join(lines) + f"\nInstalled-Size: {size}\n").encode()
 
 def tar_xz(build):
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:xz", format=tarfile.PAX_FORMAT) as tf:
+    # USTAR:手机 dpkg 不认 PAX 扩展头(x/g typeflag),禁止使用
+    with tarfile.open(fileobj=buf, mode="w:xz", format=tarfile.USTAR_FORMAT) as tf:
         build(tf)
-    return buf.getvalue()
+    data = buf.getvalue()
+    # 断言无 PAX 扩展头:解压后逐个 tar header 查 typeflag
+    import lzma
+    raw_tar = lzma.decompress(data)
+    offset = 0
+    while offset + 512 <= len(raw_tar):
+        header = raw_tar[offset:offset + 512]
+        if header == b"\0" * 512:
+            break
+        typeflag = header[156:157]
+        assert typeflag not in (b"x", b"g"), f"PAX header in tar: {typeflag}"
+        size_field = header[124:136].split(b"\0")[0].strip()
+        member_size = int(size_field, 8) if size_field else 0
+        offset += 512 + ((member_size + 511) // 512) * 512
+    return data
 
 def add_control(tf):
     info = tarfile.TarInfo("./control")

@@ -117,7 +117,41 @@ static NSDictionary *SBLoadPrefs(void) {
     return [NSDictionary dictionaryWithContentsOfFile:jbroot(kSBPrefsPath)] ?: @{};
 }
 // sub_da88 and inlined elsewhere: write atomically + Darwin notification.
+static NSSet<NSString *> *SBXPrefWhitelist(void) {
+    static NSSet<NSString *> *keys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        keys = [NSSet setWithArray:@[
+            @"allowSelectAll", @"autoLockDayHour", @"autoLockDayMinute",
+            @"autoLockDayTimeout", @"autoLockEnabled", @"autoLockNightHour",
+            @"autoLockNightMinute", @"autoLockNightTimeout",
+            @"brightnessEnhanceEnabled", @"controlCenterPercentEnabled",
+            @"disableLockScreenChargingWake", @"disableLockScreenTodayView",
+            @"disableOpenProtection", @"disableSwipeUp",
+            @"disableTodayViewEditButton", @"dockReflectionUltraClearEnabled",
+            @"dockReflectionUltraClearSpacingOffset", @"enableFolder4x4",
+            @"fakeBatteryPercent", @"fiveGAEnabled", @"folderPreviewIconScale",
+            @"gracefulCloseFolder", @"hideBannerNotificationBadges",
+            @"hideDesktopSearchPill", @"hideForYouTab", @"hideOneUpScrubber",
+            @"hidePeopleAndPlaces", @"hideSearchTab", @"hideZoomLevelControl",
+            @"internalStorageEnabled", @"kbDefaultEnabled",
+            @"lockScreenBottomCornerRadius", @"lockScreenBottomCornersEnabled",
+            @"lockScreenTimeSeconds", @"magSafeChargingAnimation",
+            @"markAlbumsAsNotUserCreated", @"noLockAfterRespring",
+            @"oledKeyboardEnabled", @"photoHideEnabled", @"pipHookEnabled",
+            @"ringVolumeEnabled", @"safariDownloadClearEnabled",
+            @"saveIconLayout", @"screenRecordingDND", @"touch3DAcceleration",
+            @"twoFingerDoubleTapClearNotifications", @"unlockZoomScale"]];
+    });
+    return keys;
+}
 static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
+    // 白名单 prune:已删功能的旧键不写回文件/域
+    NSSet<NSString *> *whitelist = SBXPrefWhitelist();
+    NSMutableDictionary *filtered = [NSMutableDictionary dictionary];
+    for (NSString *key in prefs)
+        if ([whitelist containsObject:key]) filtered[key] = prefs[key];
+    prefs = filtered;
     NSString *path = jbroot(kSBPrefsPath);
     [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
                               withIntermediateDirectories:YES attributes:nil error:nil];
@@ -127,10 +161,22 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
     // 表现为相册功能全失效(SpringBoard 直读文件不受影响)
     {
         CFStringRef domain = CFSTR("com.wkk.systembox");
-        CFPreferencesSetMultiple((__bridge CFDictionaryRef)prefs, NULL,
-                                 domain, kCFPreferencesCurrentUser,
-                                 kCFPreferencesAnyHost);
-        CFPreferencesAppSynchronize(domain);
+        NSMutableArray<NSString *> *keysToRemove = [NSMutableArray array];
+        CFArrayRef domainKeys = CFPreferencesCopyKeyList(domain,
+            kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        if (domainKeys) {
+            for (NSString *key in (__bridge NSArray *)domainKeys)
+                if (!prefs[key]) [keysToRemove addObject:key];
+            CFRelease(domainKeys);
+        }
+        CFPreferencesSetMultiple((__bridge CFDictionaryRef)prefs,
+            keysToRemove.count ? (__bridge CFArrayRef)keysToRemove : NULL,
+            domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        if (!CFPreferencesAppSynchronize(domain)) {
+            NSLog(@"[SystemBoxPrefs] CFPreferences synchronize failed, retrying");
+            if (!CFPreferencesAppSynchronize(domain))
+                NSLog(@"[SystemBoxPrefs] CFPreferences synchronize failed again");
+        }
     }
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          (__bridge CFStringRef)kSBPrefsChanged, NULL, NULL, YES);
@@ -195,6 +241,8 @@ static const NSInteger kSBXLoopRepeat = 8;
 - (void)sbx_updateStylesForColumn:(UIScrollView *)col;
 - (void)sbx_updateStylesForColumn:(UIScrollView *)col forceRedraw:(BOOL)forceRedraw;
 - (void)dismissSelf;
+- (void)commitColumn:(UIScrollView *)col displayRow:(NSInteger)row;
+- (NSInteger)totalRowsInComponent:(NSInteger)component;
 @end
 
 @implementation SBXValuePicker
@@ -388,7 +436,16 @@ static const NSInteger kSBXLoopRepeat = 8;
     free(_lastTickRows);
 }
 
+- (void)commitAllColumns {
+    for (UIScrollView *col in self.columns) {
+        NSInteger row = (NSInteger)llround(col.contentOffset.y / kSBXRowHeight);
+        NSInteger total = [self totalRowsInComponent:col.tag];
+        row = MAX(0, MIN(total - 1, row));
+        [self commitColumn:col displayRow:row];
+    }
+}
 - (void)dismissSelf {
+    [self commitAllColumns]; // 点选/未 settle 就关闭时先提交当前行
     UIView *hostView = self.host;
     UIView *cardView = self.card;
     [UIView animateWithDuration:0.18 delay:0
@@ -538,6 +595,14 @@ static const NSInteger kSBXLoopRepeat = 8;
 }
 - (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
     [self settleColumn:scrollView];
+}
+- (void)scrollViewDidEndScrollingAnimation:(UIScrollView *)scrollView {
+    // 点选触发的动画滚动结束在此提交,旧版只靠 0.3 秒延迟 settle,
+    // 快速关闭弹窗会丢选择
+    NSInteger row = (NSInteger)llround(scrollView.contentOffset.y / kSBXRowHeight);
+    NSInteger total = [self totalRowsInComponent:scrollView.tag];
+    row = MAX(0, MIN(total - 1, row));
+    [self commitColumn:scrollView displayRow:row];
 }
 
 @end
@@ -790,9 +855,12 @@ static const NSInteger kSBXLoopRepeat = 8;
     if (value && ![value isKindOfClass:[NSNumber class]] && ![value isKindOfClass:[NSString class]])
         value = nil; // 损坏偏好的数组/字典值会让开关 cell 崩
     value = value ?: [specifier propertyForKey:@"default"];
-    // Dock 阴影开关统一回 NSNumber bool,字符串 "0"/"1" 混排会让开关 cell 状态错位
-    if ([key isEqualToString:@"dockReflectionUltraClearEnabled"])
-        return @([value boolValue]);
+    // 开关 cell 统一回 NSNumber bool,字符串 "0"/"1" 混排会让状态错位
+    if ([[specifier propertyForKey:@"cell"] isEqualToString:@"PSSwitchCell"] ||
+        [key isEqualToString:@"dockReflectionUltraClearEnabled"])
+        return @(([value isKindOfClass:[NSNumber class]] ||
+                  [value isKindOfClass:[NSString class]])
+                 ? [value boolValue] : NO);
     // 旧版超清间距 -13 = 新版默认 0(基准已对齐原版),显示归一为 0.00
     if ([key isEqualToString:@"dockReflectionUltraClearSpacingOffset"] &&
         [value doubleValue] == -13)
@@ -946,10 +1014,14 @@ static const NSInteger kSBXLoopRepeat = 8;
     return ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]])
         ? [v longLongValue] : def;
 }
-- (void)sbx_setInt:(long long)value forKey:(NSString *)key {
+- (BOOL)sbx_setInt:(long long)value forKey:(NSString *)key {
     NSMutableDictionary *prefs = SBLoadMutablePrefs();
     prefs[key] = @(value);
-    SBWritePrefsAndNotify(prefs);
+    if (!SBWritePrefsAndNotify(prefs)) return NO;
+    id readBack = SBLoadPrefs()[key]; // 回读校验,不假装已保存
+    return ([readBack isKindOfClass:[NSNumber class]] ||
+            [readBack isKindOfClass:[NSString class]]) &&
+           [readBack longLongValue] == value;
 }
 - (NSArray<NSString *> *)sbx_timeoutTitles {
     static NSArray *titles = nil;
@@ -977,9 +1049,10 @@ static const NSInteger kSBXLoopRepeat = 8;
 }
 - (void)sbx_updateSpecifier:(PSSpecifier *)spec prefix:(NSString *)prefix {
     BOOL night = [self sbx_isNightPrefix:prefix];
-    long long hour = [self sbx_intForKey:[prefix stringByAppendingString:@"Hour"]
-                                 default:(night ? 23 : 7)];
-    long long minute = [self sbx_intForKey:[prefix stringByAppendingString:@"Minute"] default:0];
+    long long hour = MAX(0, MIN(23, [self sbx_intForKey:
+        [prefix stringByAppendingString:@"Hour"] default:(night ? 23 : 7)]));
+    long long minute = MAX(0, MIN(59, [self sbx_intForKey:
+        [prefix stringByAppendingString:@"Minute"] default:0]));
     long long timeout = [self sbx_intForKey:[prefix stringByAppendingString:@"Timeout"]
                                     default:(night ? 300 : 2147483647)];
     NSString *time = [NSString stringWithFormat:@"%02lld:%02lld", hour, minute];
@@ -1025,9 +1098,10 @@ static const NSInteger kSBXLoopRepeat = 8;
     }
     NSArray<NSString *> *timeoutTitles = [self sbx_timeoutTitles];
     NSArray<NSNumber *> *timeoutValues = [self sbx_timeoutValues];
-    long long hour = [self sbx_intForKey:[prefix stringByAppendingString:@"Hour"]
-                                 default:(night ? 23 : 7)];
-    long long minute = [self sbx_intForKey:[prefix stringByAppendingString:@"Minute"] default:0];
+    long long hour = MAX(0, MIN(23, [self sbx_intForKey:
+        [prefix stringByAppendingString:@"Hour"] default:(night ? 23 : 7)]));
+    long long minute = MAX(0, MIN(59, [self sbx_intForKey:
+        [prefix stringByAppendingString:@"Minute"] default:0]));
     long long timeout = [self sbx_intForKey:[prefix stringByAppendingString:@"Timeout"]
                                     default:(night ? 300 : 2147483647)];
     NSUInteger timeoutRow = [self sbx_timeoutRowForValue:timeout];
@@ -1039,15 +1113,27 @@ static const NSInteger kSBXLoopRepeat = 8;
                               onPick:^(NSInteger component, NSInteger row) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) return;
+        BOOL saved = NO;
         if (component == 0) {
-            [strongSelf sbx_setInt:row forKey:[prefix stringByAppendingString:@"Hour"]];
+            saved = [strongSelf sbx_setInt:MAX(0, MIN(23, row))
+                                    forKey:[prefix stringByAppendingString:@"Hour"]];
         } else if (component == 1) {
-            [strongSelf sbx_setInt:row forKey:[prefix stringByAppendingString:@"Minute"]];
+            saved = [strongSelf sbx_setInt:MAX(0, MIN(59, row))
+                                    forKey:[prefix stringByAppendingString:@"Minute"]];
         } else if (component == 2 && row >= 0 && row < (NSInteger)timeoutValues.count) {
-            [strongSelf sbx_setInt:timeoutValues[row].longLongValue
-                            forKey:[prefix stringByAppendingString:@"Timeout"]];
+            saved = [strongSelf sbx_setInt:timeoutValues[row].longLongValue
+                                    forKey:[prefix stringByAppendingString:@"Timeout"]];
         } else {
             return;
+        }
+        if (!saved) {
+            UIAlertController *alert = [UIAlertController
+                alertControllerWithTitle:@"保存失败"
+                message:@"定时自动锁定设置未能写入，请重试。"
+                preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"好"
+                style:UIAlertActionStyleDefault handler:nil]];
+            [strongSelf presentViewController:alert animated:YES completion:nil];
         }
         [strongSelf sbx_updateSpecifier:spec prefix:prefix];
         if ([strongSelf respondsToSelector:@selector(reloadSpecifier:animated:)])

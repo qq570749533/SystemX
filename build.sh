@@ -43,26 +43,82 @@ find build/root -type f -exec chmod 644 {} +
 chmod 755 build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib \
   build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs
 
-! grep -q '^$' control
-python3 - <<'PY'
+# control 断言:无空行、四字段与版本确切
+if grep -q '^$' control; then echo "control has blank line"; exit 1; fi
+grep -qx 'Package: com.wkk.systembox' control
+grep -qx 'Name: 系统军刀' control
+grep -qx 'Author: wkk' control
+grep -qx 'Maintainer: wkk' control
+VER=$(awk '/^Version:/{print $2; exit}' control)
+test -n "$VER" || { echo "empty Version in control"; exit 1; }
+if find build/root \( -name '*.dSYM' -o -name '*.dwarf' \) | grep -q .; then
+  echo "dSYM found in package root"; exit 1
+fi
+python3 - <<'PYEOF'
 import glob, struct
-for path in sorted(glob.glob('build/root/**/*.dylib', recursive=True)) + \
-        ['build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs']:
+expect = {
+    'build/root/Library/MobileSubstrate/DynamicLibraries/SystemBox.dylib': 6,
+    'build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs': 8,
+}
+paths = sorted(glob.glob('build/root/**/*.dylib', recursive=True)) + \
+        ['build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs']
+for path in paths:
     d = open(path, 'rb').read()
     magic, cputype, subtype, filetype = struct.unpack_from('<IiiI', d, 0)
     print(path, len(d), hex(magic), hex(cputype & 0xffffffff), hex(subtype & 0xffffffff), filetype)
     assert magic == 0xfeedfacf and (cputype & 0xffffffff) == 0x100000c
     assert (subtype & 0xffffffff) == 0x80000002, 'not single arm64e'
-    assert filetype in (6, 8) and b'__DWARF' not in d
-PY
+    assert b'__DWARF' not in d, f'DWARF in {path}'
+    if path in expect:
+        assert filetype == expect[path], f'{path} filetype {filetype} != {expect[path]}'
+    else:
+        assert filetype in (6, 8), f'{path} bad filetype {filetype}'
+PYEOF
 
-# 内部未定义符号自检：骨架函数只有声明时在此拦下，不再出加载即崩的包
 for bin in build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib \
            build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs; do
   undef=$(nm -u "$bin" 2>/dev/null | grep -E '(__Z[0-9]+(SB|LG)|_OBJC_CLASS_\$_(LG|SBX|SB[A-Z]))' || true)
   if [ -n "$undef" ]; then echo "undefined internal symbols in $bin:"; echo "$undef"; exit 1; fi
 done
 
-VER=$(awk '/^Version:/{print $2; exit}' control)
-bash scripts/pack-deb.sh build/root control "com.wkk.systembox_${VER}_iphoneos-arm64e.deb"
+DEB="com.wkk.systembox_${VER}_iphoneos-arm64e.deb"
+bash scripts/pack-deb.sh build/root control "$DEB"
+python3 - "$DEB" "$VER" <<'PYEOF'
+import io, lzma, sys, tarfile
+deb, ver = sys.argv[1:3]
+data = open(deb, 'rb').read()
+assert data[:8] == b'!<arch>\n', 'not ar archive'
+members = {}
+offset = 8
+while offset + 60 <= len(data):
+    header = data[offset:offset + 60]
+    name = header[:16].decode().strip().rstrip('/')
+    size = int(header[48:58].decode().strip())
+    members[name] = data[offset + 60:offset + 60 + size]
+    offset += 60 + size + (size % 2)
+assert members.get('debian-binary') == b'2.0\n', members.keys()
+for tar_name in ('control.tar.xz', 'data.tar.xz'):
+    assert tar_name in members, f'missing {tar_name}'
+    raw = lzma.decompress(members[tar_name])
+    off = 0
+    while off + 512 <= len(raw):
+        header = raw[off:off + 512]
+        if header == b'\0' * 512:
+            break
+        assert header[156:157] not in (b'x', b'g'), f'PAX header in {tar_name}'
+        assert header[257:262] == b'ustar', f'not USTAR in {tar_name}'
+        size_field = header[124:136].split(b'\0')[0].strip()
+        member_size = int(size_field, 8) if size_field else 0
+        off += 512 + ((member_size + 511) // 512) * 512
+with tarfile.open(fileobj=io.BytesIO(members['control.tar.xz']), mode='r:xz') as tf:
+    ctrl = tf.extractfile('./control').read().decode()
+assert '\n\n' not in ctrl, 'blank line in packaged control'
+fields = dict(line.split(': ', 1) for line in ctrl.strip().splitlines() if ': ' in line)
+assert fields.get('Package') == 'com.wkk.systembox', fields
+assert fields.get('Name') == '系统军刀', fields
+assert fields.get('Author') == 'wkk', fields
+assert fields.get('Maintainer') == 'wkk', fields
+assert fields.get('Version') == ver and ver, fields
+print('deb verify ok', deb, len(data))
+PYEOF
 ls -lh *.deb

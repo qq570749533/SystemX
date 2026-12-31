@@ -16,7 +16,7 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<string>0</string>
+			<false/>
 			<key>defaults</key>
 			<string>com.wkk.systembox</string>
 			<key>key</key>
@@ -54,7 +54,7 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<string>0</string>
+			<false/>
 			<key>defaults</key>
 			<string>com.wkk.systembox</string>
 			<key>key</key>
@@ -74,7 +74,7 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<string>0</string>
+			<false/>
 			<key>defaults</key>
 			<string>com.wkk.systembox</string>
 			<key>key</key>
@@ -112,7 +112,7 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<string>0</string>
+			<false/>
 			<key>defaults</key>
 			<string>com.wkk.systembox</string>
 			<key>key</key>

@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>title</key>
+	<string>扩展功能</string>
 	<key>items</key>
 	<array>
 		<dict>
@@ -14,7 +16,7 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<string>0</string>
+			<false/>
 			<key>defaults</key>
 			<string>com.wkk.systembox</string>
 			<key>key</key>
@@ -34,7 +36,7 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<string>0</string>
+			<false/>
 			<key>defaults</key>
 			<string>com.wkk.systembox</string>
 			<key>key</key>
@@ -54,7 +56,7 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<string>0</string>
+			<false/>
 			<key>defaults</key>
 			<string>com.wkk.systembox</string>
 			<key>key</key>
@@ -74,7 +76,7 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<string>0</string>
+			<false/>
 			<key>defaults</key>
 			<string>com.wkk.systembox</string>
 			<key>key</key>
@@ -88,13 +90,13 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>状态栏蜂窝网络标识 5G 显示为 5Gᴀ，其它标识保持原样。</string>
+			<string>状态栏蜂窝网络标识 5G 显示为 5Gᴀ，其它标识保持原样。开关后状态栏下次刷新时生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<string>0</string>
+			<false/>
 			<key>defaults</key>
 			<string>com.wkk.systembox</string>
 			<key>key</key>
@@ -114,7 +116,7 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<string>0</string>
+			<false/>
 			<key>defaults</key>
 			<string>com.wkk.systembox</string>
 			<key>key</key>
@@ -128,13 +130,13 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>深色模式下系统键盘背景显示为纯黑。</string>
+			<string>深色模式下系统键盘背景显示为纯黑。开关后需重开键盘生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<string>0</string>
+			<false/>
 			<key>defaults</key>
 			<string>com.wkk.systembox</string>
 			<key>key</key>
@@ -148,13 +150,13 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>控制中心音量长按增加铃声滑条、百分比与静音切换；开关后需注销生效。</string>
+			<string>控制中心音量长按增加铃声滑条、百分比与静音切换；开关后需重开控制中心生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<string>0</string>
+			<false/>
 			<key>defaults</key>
 			<string>com.wkk.systembox</string>
 			<key>key</key>
@@ -174,7 +176,7 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<string>0</string>
+			<false/>
 			<key>defaults</key>
 			<string>com.wkk.systembox</string>
 			<key>key</key>
@@ -188,13 +190,13 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>每天循环，到达开始时间后切换为该时段的自动锁定；点开始时间可改小时、分钟与自动锁定。手动锁屏不受影响。</string>
+			<string>每天循环，到达开始时间后切换为该时段的自动锁定；点白天开始/夜晚开始可改小时、分钟与自动锁定。手动锁屏不受影响。关闭开关不会自动改回系统自动锁定时间，请在系统设置中确认。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<string>0</string>
+			<false/>
 			<key>defaults</key>
 			<string>com.wkk.systembox</string>
 			<key>key</key>
@@ -210,7 +212,7 @@
 			<key>cellClass</key>
 			<string>SBXAutoLockTimeCell</string>
 			<key>label</key>
-			<string>开始时间</string>
+			<string>白天开始</string>
 			<key>sbxPicker</key>
 			<string>timeTimeout</string>
 			<key>sbxPrefix</key>
@@ -226,7 +228,7 @@
 			<key>cellClass</key>
 			<string>SBXAutoLockTimeCell</string>
 			<key>label</key>
-			<string>开始时间</string>
+			<string>夜晚开始</string>
 			<key>sbxPicker</key>
 			<string>timeTimeout</string>
 			<key>sbxPrefix</key>

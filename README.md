@@ -1,26 +1,30 @@
-# 系统军刀（SystemX）逆向源码（com.wkk.systembox）
+# 系统军刀（SystemX）com.wkk.systembox 1.5.9
 
-由 `com.wkk.systembox_1.5-8-23end_iphoneos-arm64e.deb` 逆向整理。
-注意：文件名写 1.5-8-23end，但包内 control 实际 Version 为 **1.5-8end**，本工程按包内为准。
+iOS 16 越狱插件（RootHide arm64e），逆向重构并持续精简/合并扩展功能。
+标识 `com.wkk.systembox`、Name「系统军刀」、Author/Maintainer `wkk` 不可改
+（主 dylib 与设置页有防篡改校验）。
 
 ## 结构
-- `SystemBox/` 主插件（注入 SpringBoard/Preferences/相册/电话/信息），522 个 MSHookMessageEx + 13 个 class_addMethod，183 个被 hook 类
-- `SystemBoxPrefs/` 设置页，14 类 95 方法，Resources 为原版 plist/图标
-- `analysis/` 三份逆向报告、classdump、hook 注册表、偏好键表（179 键）、strings、arm64e 反汇编
-
-## 还原程度（重要）
-- 全部源文件 TODO 已清零（grep TODO = 0）：主 Tweak.x 9950 行（522 hook 全合入、
-  helper 172/172 展开、19 处 TODO 按 batch5 合入、__const double 常量已从原包
-  dylib 读回真值）、ClockGlass.x 755 行、backboardd 705 行、
-  设置页 SystemBoxPrefs.m 1372 行（batch4 的 112 条已全部合入）。
-- 仍为近似/结构级重构并在代码注释标注置信度：个别 selref/classref 名、
-  applyReason:/uniforms 组装等。未 Theos/真机编译验证，建议先在 CI 编译一次。
-- 防篡改校验：主 dylib 与设置页都校验 dpkg status 中 Package/Author/Maintainer/Status，改名/改作者会失效，源码中保留并标注。
-- 原版 bug：其它专注模式下录屏不切勿扰——按原版保留（只判任意专注 isActive），修复需按 mode identifier 判断，见 batch1 第35条，未改。
+- `SystemBox/Tweak.x` 主插件：SpringBoard/Preferences/相册核心功能、
+  亮度三滑条、PiP、5Gᴀ、内部存储、第三方输入法优先等
+- `SystemBox/RingVolume.m` + `RingVolumeRingerSliderView.m` 铃声音量
+- `SystemBox/OledKeyboard.m` OLED 纯黑键盘
+- `SystemBox/SafariDownloadClear.m` Safari 下载清除
+- `SystemBox/AutoLockSchedule.m` 定时自动锁定（只走 ManagedConfiguration，
+  绝不写 `SBDontLockEver=YES`）
+- `SystemBoxPrefs/` 设置页（常规/扩展/文件夹/相册/桌面/禁用隐藏）
+- `vendor/fishhook/` fishhook 源码，`vendor/include/` 兼容头
+- `build.sh` + `scripts/pack-deb.sh` CI 打包（USTAR tar、xz、单 arm64e）
 
 ## 编译
-Theos aggregate 工程，默认 RootHide arm64e：
-  export THEOS=~/theos
-  make package
-原包为 arm64+arm64e fat，如需 fat 把根 Makefile 的 ARCHS 改为 `arm64 arm64e`。
-未在真机验证编译产物；私有类方法签名按 selector 推断，编译报错处对照报告修正。
+以 CI 为准：`.github/workflows/build.yml` 在 `macos-15-intel` 上免 brew
+运行 `bash build.sh <iPhoneOS16.5.sdk> <logos.pl>`，产物
+`com.wkk.systembox_1.5.9_iphoneos-arm64e.deb`。
+根目录与子目录 Makefile 仅作 Theos 参考，不是 CI 入口。
+
+## 说明
+- 已删除功能不加回；高斯模糊不加回。
+- 与原单功能插件冲突：control 已声明 Conflicts/Replaces
+  （铃声音量、第三方输入法优先、OLED 键盘、Safari 下载清除、
+  定时自动锁定、隐藏系统相簿、5Gᴀ、内部存储设置）。
+- 未真机验证项以每次交付报告的测试清单为准。

@@ -28,7 +28,11 @@ static void SBXFeatureReload(void) {
                          [value isKindOfClass:[NSString class]]) ? [value boolValue] : NO;
     if (v) CFRelease(v);
 }
-static void SBXFeaturePrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef u) { SBXFeatureReload(); }
+static void SBXFeaturePrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef u) {
+    SBXFeatureReload();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ SBXFeatureReload(); }); // 域竞态延迟重读
+}
 static void SBXFeatureWatch(void) {
     SBXFeatureReload();
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
@@ -361,7 +365,19 @@ static void OKInstallHooks(void) {
 }
 
 __attribute__((constructor)) static void OKEntry(void) {
+    // 只在 .app 主进程装,appex/守护进程不装键盘 hook
+    NSString *bundlePath = [NSBundle mainBundle].bundlePath;
+    if (![NSBundle mainBundle].bundleIdentifier.length ||
+        ![bundlePath hasSuffix:@".app"]) return;
     SBXFeatureWatch();
+    // 键盘类晚加载:每次键盘将出现时补装(幂等,已装跳过)
+    [[NSNotificationCenter defaultCenter] addObserverForName:
+        UIKeyboardWillShowNotification object:nil
+        queue:[NSOperationQueue mainQueue]
+        usingBlock:^(__unused NSNotification *note) {
+            SBXFeatureReload();
+            OKInstallHooks();
+        }];
     dispatch_async(dispatch_get_main_queue(), ^{
         OKInstallHooks();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(OKRescanShort * NSEC_PER_SEC)),
