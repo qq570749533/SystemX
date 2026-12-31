@@ -246,6 +246,46 @@
 			<key>systemImage</key>
 			<string>pip.fill</string>
 		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>启用隐藏的内部存储设置（设置 → 通用 → iPhone 储存空间 显示内部调试详情并汉化）；开关后需重开设置生效。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<string>0</string>
+			<key>defaults</key>
+			<string>com.wkk.systembox</string>
+			<key>key</key>
+			<string>internalStorageEnabled</string>
+			<key>label</key>
+			<string>内部存储设置</string>
+			<key>systemImage</key>
+			<string>internaldrive.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>状态栏蜂窝网络标识 5G 显示为 5Gᴀ，其它标识保持原样。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<string>0</string>
+			<key>defaults</key>
+			<string>com.wkk.systembox</string>
+			<key>key</key>
+			<string>fiveGAEnabled</string>
+			<key>label</key>
+			<string>5Gᴀ 标识</string>
+			<key>systemImage</key>
+			<string>antenna.radiowaves.left.and.right</string>
+		</dict>
 	</array>
 </dict>
 </plist>
