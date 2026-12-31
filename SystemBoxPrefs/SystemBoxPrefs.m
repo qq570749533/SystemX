@@ -190,7 +190,7 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
 }
 
 // 0x40a0 — every page gets a 注销 (respring) right bar button + grouped background;
-// only the Root page clears its title and installs the big header.
+// only the Root page clears its title (no big header).
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.navigationItem.rightBarButtonItem =
@@ -200,7 +200,6 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
     if ([[self sb_specifierPlistName] isEqualToString:@"Root"]) {
         self.navigationItem.titleView = nil;
         self.navigationItem.title = @"";
-        [self sb_installRootHeader];
     }
 }
 
@@ -260,59 +259,12 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
     self.navigationItem.rightBarButtonItem.enabled = valid;
 }
 
-// 0x49e4 — Root header: icon (64x64, r=14) + "SystemX" (44pt heavy, rgb .45/.5/.74)
-// + "Version: 1.5-8end    by wkk（wkkyy0）" (17pt regular, secondary), height 170.
-- (void)sb_installRootHeader {
-    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, [UIScreen mainScreen].bounds.size.width, 170)];
-    header.backgroundColor = [UIColor clearColor];
-    UIImageView *iconView = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"icon"]];
-    iconView.translatesAutoresizingMaskIntoConstraints = NO;
-    iconView.contentMode = UIViewContentModeScaleAspectFit; // 0x4ae8 原值 1（高置信）
-    iconView.clipsToBounds = YES;
-    iconView.layer.cornerRadius = 14;
-    [header addSubview:iconView];
-    UILabel *titleLabel = [[UILabel alloc] init];
-    titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    titleLabel.text = @"SystemX";
-    titleLabel.textAlignment = NSTextAlignmentCenter;
-    titleLabel.font = [UIFont systemFontOfSize:44 weight:UIFontWeightHeavy];
-    titleLabel.textColor = [UIColor colorWithRed:0.45 green:0.5 blue:0.74 alpha:1];
-    titleLabel.adjustsFontSizeToFitWidth = YES;
-    titleLabel.minimumScaleFactor = 0.75;
-    [header addSubview:titleLabel];
-    UILabel *versionLabel = [[UILabel alloc] init];
-    versionLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    versionLabel.text = @"Version: 1.5-8end    by wkk（wkkyy0）";
-    versionLabel.textAlignment = NSTextAlignmentCenter;
-    versionLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightRegular];
-    versionLabel.textColor = [UIColor secondaryLabelColor];
-    versionLabel.adjustsFontSizeToFitWidth = YES;
-    versionLabel.minimumScaleFactor = 0.75;
-    [header addSubview:versionLabel];
-    [NSLayoutConstraint activateConstraints:@[
-        [iconView.topAnchor constraintEqualToAnchor:header.topAnchor constant:16], // 0x4d00 常量为 __const 0x11cd8 double，disasm 无数值，16 为占位（低置信，需原二进制字节定值）
-        [iconView.centerXAnchor constraintEqualToAnchor:header.centerXAnchor],
-        [iconView.widthAnchor constraintEqualToConstant:64],
-        [iconView.heightAnchor constraintEqualToConstant:64],
-        [titleLabel.topAnchor constraintEqualToAnchor:iconView.bottomAnchor constant:18],
-        [titleLabel.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:28],
-        [titleLabel.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-28],
-        [versionLabel.topAnchor constraintEqualToAnchor:titleLabel.bottomAnchor constant:4],
-        [versionLabel.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:28],
-        [versionLabel.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-28],
-    ]];
-    self.table.tableHeaderView = header;
-}
-
 // 0x5128 — super cell, then: systemImage -> SF Symbol (18pt, template, tint rgb .45/.5/.74),
 // subtitle -> detailTextLabel (0 lines, secondary), action==choose*Color -> 24x24 circular
 // color accessory (tags 0x67df VPN / 0x67e1 run / 0x67e6 desktop, inner inset 3, r=9),
-// developerProfile -> custom cell. Stale color accessories are removed on reuse (0x5904-0x5a08).
+// Stale color accessories are removed on reuse (0x5904-0x5a08).
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     PSSpecifier *specifier = [self specifierAtIndexPath:indexPath];
-    if ([[specifier propertyForKey:@"developerProfile"] boolValue]) {
-        return [self sb_developerProfileCellForTableView:tableView];
-    }
     UITableViewCell *cell = [super tableView:tableView cellForRowAtIndexPath:indexPath];
     NSString *systemImage = [specifier propertyForKey:@"systemImage"];
     if (systemImage.length) {
@@ -359,105 +311,6 @@ static const char *SBResolveExecutable(const char *jbPath, const char *plainPath
     cell.textLabel.textColor = [UIColor labelColor];
     cell.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
     return cell;
-}
-
-// 0x615c — developer profile row is 60pt, everything else defers to super.
-- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
-    PSSpecifier *specifier = [self specifierAtIndexPath:indexPath];
-    if ([[specifier propertyForKey:@"developerProfile"] boolValue]) return 60;
-    return [super tableView:tableView heightForRowAtIndexPath:indexPath];
-}
-
-// 0x624c — "wkk" + "https://Wkkyy00.github.io/" + embedded avatar image
-// (0x78d bytes at 0x11d28 in __TEXT,__const; batch4 #93 字节内容无材料无法提取，
-// 低置信，占位保留 imageNamed:@"icon"，真机替换需原二进制),
-// disclosure accessory, tags 0x167e3..0x167e5 for reuse color refresh.
-- (UITableViewCell *)sb_developerProfileCellForTableView:(UITableView *)tableView {
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"SystemBoxDeveloperProfileCell"];
-    if (!cell) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
-                                      reuseIdentifier:@"SystemBoxDeveloperProfileCell"];
-        cell.selectionStyle = UITableViewCellSelectionStyleDefault; // 0x62d4 原值 3（高置信）
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        // 0x62f8（中高置信结构）：NSData *data = [NSData dataWithBytes:(const void *)0x11d28
-        // length:0x78d]; UIImage *avatarImage = [UIImage imageWithData:data];
-        // 字节缺失（见 #93），占位图代替：
-        UIImageView *avatar = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"icon"]];
-        avatar.translatesAutoresizingMaskIntoConstraints = NO;
-        avatar.tag = 0x167e3; // 基准 w23=0x167e4，avatar.tag=w23-1（高置信）
-        avatar.contentMode = UIViewContentModeScaleAspectFill; // 0x6374 原值 2（高置信）
-        avatar.clipsToBounds = YES;
-        avatar.layer.cornerRadius = 20;
-        avatar.layer.masksToBounds = YES;
-        [cell.contentView addSubview:avatar];
-        UILabel *nameLabel = [[UILabel alloc] init];
-        nameLabel.translatesAutoresizingMaskIntoConstraints = NO;
-        nameLabel.tag = 0x167e4; // 0x640c mov w2,#0x67e4; movk w2,#1,lsl#16（高置信）
-        nameLabel.text = @"wkk";
-        nameLabel.font = [UIFont systemFontOfSize:18 weight:UIFontWeightSemibold];
-        nameLabel.textColor = [UIColor labelColor];
-        [cell.contentView addSubview:nameLabel];
-        UILabel *urlLabel = [[UILabel alloc] init];
-        urlLabel.translatesAutoresizingMaskIntoConstraints = NO;
-        urlLabel.tag = 0x167e5; // 0x64cc w23+1（高置信）
-        urlLabel.text = @"https://Wkkyy00.github.io/";
-        urlLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
-        urlLabel.textColor = [UIColor secondaryLabelColor];
-        urlLabel.adjustsFontSizeToFitWidth = YES;
-        urlLabel.minimumScaleFactor = 0.75;
-        [cell.contentView addSubview:urlLabel];
-        [NSLayoutConstraint activateConstraints:@[
-            [avatar.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
-            [avatar.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
-            [avatar.widthAnchor constraintEqualToConstant:40],
-            [avatar.heightAnchor constraintEqualToConstant:40],
-            [nameLabel.leadingAnchor constraintEqualToAnchor:avatar.trailingAnchor constant:14],
-            [nameLabel.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
-            [nameLabel.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:10],
-            [urlLabel.leadingAnchor constraintEqualToAnchor:nameLabel.leadingAnchor],
-            [urlLabel.trailingAnchor constraintEqualToAnchor:nameLabel.trailingAnchor],
-            [urlLabel.topAnchor constraintEqualToAnchor:nameLabel.bottomAnchor constant:3],
-        ]];
-    }
-    cell.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
-    return cell;
-}
-
-// 0x6b10 — developer row opens the Sileo source; other rows defer to super (PSLinkCell etc.).
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    PSSpecifier *specifier = [self specifierAtIndexPath:indexPath];
-    if ([[specifier propertyForKey:@"developerProfile"] boolValue]) {
-        [tableView deselectRowAtIndexPath:indexPath animated:YES];
-        [self sb_openDeveloperSileoSource];
-        return;
-    }
-    [super tableView:tableView didSelectRowAtIndexPath:indexPath];
-}
-
-// 0x6c10 — open sileo://source/...; on failure fall back to the https URL (block at 0x6d3c).
-- (void)sb_openDeveloperSileoSource {
-    NSURL *sileoURL = [NSURL URLWithString:@"sileo://source/https://Wkkyy00.github.io/"];
-    NSURL *webURL = [NSURL URLWithString:@"https://Wkkyy00.github.io/"];
-    [[UIApplication sharedApplication] openURL:sileoURL options:@{}
-                             completionHandler:^(BOOL success) {
-        if (!success) {
-            [[UIApplication sharedApplication] openURL:webURL options:@{} completionHandler:nil];
-        }
-    }];
-}
-
-// 0x6dc4 — footer text（batch4 #99 高置信）：先无条件 Natural/0 行/secondary，
-// 含版权串分支改 Center/1 行。
-- (void)tableView:(UITableView *)tableView willDisplayFooterView:(UIView *)view forSection:(NSInteger)section {
-    if (![view isKindOfClass:[UITableViewHeaderFooterView class]]) return;
-    UILabel *label = ((UITableViewHeaderFooterView *)view).textLabel;
-    label.textAlignment = NSTextAlignmentNatural; // 0x6e20 原值 4
-    label.numberOfLines = 0;
-    label.textColor = [UIColor secondaryLabelColor];
-    if ([label.text containsString:@"wkk (wkkyy0)"]) {
-        label.textAlignment = NSTextAlignmentCenter; // 0x6ef4 原值 1
-        label.numberOfLines = 1;
-    }
 }
 
 // 0x6f58 / 0x70e4 — linear search of specifiers by "key" / "action" property.

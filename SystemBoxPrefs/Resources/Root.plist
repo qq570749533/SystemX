@@ -96,24 +96,6 @@
 			<key>systemImage</key>
 			<string>eye.slash.fill</string>
 		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>插件开发者</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSTableCell</string>
-			<key>developerProfile</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>© 2026 wkk (wkkyy0)</string>
-		</dict>
 	</array>
 	<key>title</key>
 	<string>SystemX</string>
