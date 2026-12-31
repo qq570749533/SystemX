@@ -2236,6 +2236,9 @@ static void SBXApplyLockScreenBottomCorners(id vc) {
 
 
 // 隐藏桌面底部搜索图标(pill):只藏 pill 视图本身,不动下拉搜索/负一屏
+@interface SBHSearchPillView : UIView @end
+@interface SBSearchPillView : UIView @end
+@interface SBHomeScreenSearchPillView : UIView @end
 %group GSearchPill
 %hook SBHSearchPillView
 - (void)layoutSubviews { %orig; if (sb_hideDesktopSearchPill) { [self setHidden:YES]; [self setAlpha:0]; } }
