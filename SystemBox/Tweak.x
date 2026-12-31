@@ -3571,7 +3571,7 @@ static void SBXLayoutBrightnessSliders(id vc) {
                 for (NSString *key in @[@"_footerButtons", @"footerButtons"]) {
                     id arr = nil;
                     @try { arr = [vc valueForKey:key]; } @catch (__unused NSException *e) {}
-                    if (![arr isKindOfClass:[NSArray class]] || arr.count < 2) continue;
+                    if (![arr isKindOfClass:[NSArray class]] || [(NSArray *)arr count] < 2) continue;
                     for (id btn in arr) {
                         NSString *title = nil;
                         @try { title = [btn valueForKey:@"title"]; }
