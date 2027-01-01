@@ -1,30 +1,23 @@
-// 系统军刀并入批次5C:CraneSwitch / GitFari / AnimationSpeed /
-// CCRespring+MenuSleep。只导出 MMInstallBatch5C(幂等,无 ctor),
-// 宿主须在启动与 com.systembox.prefschanged 回调里调用它,并把本文件
-// 加入构建清单;SpringBoard 内本文件另自注册 prefschanged 观察者
-// (动画系数/手势方向/CC 类晚加载靠它刷新),Safari 内不注册。
-// 门控:MMOnDefaultOff 缺键=关,MMNumber 缺键=0,唯 craneAutoLaunch
-// 按规格默认开故用 MMOn。数值键(direction/coefficient)只读偏好
-// 快照,沙盒读不到文件/域时回落默认值(方向=下,系数=0.58)。
-// 私有类一律 objc_getClass 动态查找,不硬链私有框架;标量/BOOL/
-// CGRect/struct 签名写准,禁止误写 id。进程分流:Crane/动画/CC 只在
-// SpringBoard,GitFari 只在 Safari,其它进程 install 直接返回。
-// Filter 前提:SystemBox.plist 已含 com.apple.springboard 与
-// com.apple.mobilesafari(已核),无需改 plist。
-//
-// 开关 key(待设置页接入,全部默认关,除注明外):
-//   craneSwitchEnabled      Crane 容器滑动切换
-//   craneSwipeDirection     数值 0=下滑 1=上滑(缺键=0)
-//   craneAutoLaunchEnabled  切换后自动打开,默认开(MMOn)
-//   gitFariEnabled          Safari GitHub 兼容 JS(iOS<17.4)
-//   animationSpeedEnabled   动画速度系数
-//   animationSpeedCoefficient 数值,缺键/<=0 时 0.58,钳制 0.1~1.0
-//                           (与设置页滑杆范围统一)
-//   ccRespringEnabled       控制中心注销磁贴(点按注销/长按菜单)
-//   menuSleepEnabled        长按菜单置顶「休眠」项(依附上磁贴,
-//                           单独开不开磁贴时无入口,照规格合并)
+// 系统增强并入批次5C:CraneSwitch / GitFari / AnimationSpeed /
+// CCRespring+MenuSleep+Reverie。只导出 MMInstallBatch5C(幂等,无
+// ctor)。2027-01-02 按原包逐包逆向对齐(钩子/类/selector/签名/
+// filter/偏好/触发逻辑),合并约束:默认关、关恢复、一键全开不崩。
+// 原包钩子数:CraneSwitch 1(SBIconView didMoveToWindow)、GitFari 1
+// (WKWebView initWithFrame:configuration:,iOS>=17.4 不装)、
+// AnimationSpeed 0(仅 postinst/prerm 写 Managed plist)、CCRespring
+// bundle 0(CCSupport 磁贴,6 菜单项)、MenuSleepInject 4
+// (populateActions/viewWillAppear:/viewDidAppear:/viewDidDisappear:)、
+// Reverie 2(SBBacklightController turnOnScreenFullyWithBacklightSource:
+// + SBVolumeHardwareButton volumeIncreasePress:,另电池通知与
+// Darwin lilliana.reverie.external)。
+// 开关 key(全部默认关,除注明外):
+//   craneSwitchEnabled / craneSwipeDirection(0下1上,缺键0) /
+//   craneAutoLaunchEnabled(默认开) / gitFariEnabled /
+//   animationSpeedEnabled / animationSpeedCoefficient(缺键0.58) /
+//   ccRespringEnabled / menuSleepEnabled
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <compression.h>
@@ -34,7 +27,9 @@
 #import <spawn.h>
 #import <stdlib.h>
 #import <string.h>
+#import <sys/stat.h>
 #import <unistd.h>
+#import <wait.h>
 #import "MergedMore.h"
 
 void MMInstallBatch5C(void);
@@ -56,8 +51,7 @@ static BOOL B5CIsSB(void) {
 static BOOL B5CIsSafari(void) {
     return [MMBundleID() isEqualToString:@"com.apple.mobilesafari"];
 }
-// 返回类型校验:通用 getter 只认真实返回类型,标量/结构体返回值
-// 绝不当 id 读(ARC 会 retain/autorelease 伪对象,pool pop 时崩)。
+// 返回类型校验:标量/结构体返回值绝不当 id 读。
 static char B5CReturnType(id obj, SEL sel) {
     if (!obj || !sel) return 0;
     Method m = class_getInstanceMethod(object_getClass(obj), sel);
@@ -68,30 +62,25 @@ static char B5CReturnType(id obj, SEL sel) {
         enc++;
     return *enc;
 }
-static BOOL B5CReturnsObject(id obj, SEL sel) {
-    return B5CReturnType(obj, sel) == '@';
-}
-static BOOL B5CReturnsBool(id obj, SEL sel) {
-    char t = B5CReturnType(obj, sel);
-    return t == 'B' || t == 'c';
-}
 static id B5CMsgId(id obj, SEL sel) {
-    if (!B5CReturnsObject(obj, sel)) return nil;
+    if (!obj || B5CReturnType(obj, sel) != '@') return nil;
     @try { return ((id (*)(id, SEL))objc_msgSend)(obj, sel); }
     @catch (__unused NSException *e) { return nil; }
 }
 static id B5CMsgId1(id obj, SEL sel, id arg) {
-    if (!B5CReturnsObject(obj, sel)) return nil;
+    if (!obj || B5CReturnType(obj, sel) != '@') return nil;
     @try { return ((id (*)(id, SEL, id))objc_msgSend)(obj, sel, arg); }
     @catch (__unused NSException *e) { return nil; }
 }
 static BOOL B5CMsgBool(id obj, SEL sel) {
-    if (!B5CReturnsBool(obj, sel)) return NO;
+    char t = obj ? B5CReturnType(obj, sel) : 0;
+    if (t != 'B' && t != 'c') return NO;
     @try { return ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel); }
     @catch (__unused NSException *e) { return NO; }
 }
 static BOOL B5CMsgBool1(id obj, SEL sel, id arg) {
-    if (!B5CReturnsBool(obj, sel)) return NO;
+    char t = obj ? B5CReturnType(obj, sel) : 0;
+    if (t != 'B' && t != 'c') return NO;
     @try { return ((BOOL (*)(id, SEL, id))objc_msgSend)(obj, sel, arg); }
     @catch (__unused NSException *e) { return NO; }
 }
@@ -99,28 +88,8 @@ static NSString *B5CStr(id obj) {
     return ([obj isKindOfClass:[NSString class]] &&
             [(NSString *)obj length]) ? obj : nil;
 }
-
-// 顶层可 present 的 VC;顶层已是 UIAlertController 时返回 nil,
-// 避免叠弹失败/警告(调用方直接放弃本次弹窗)。
-static UIViewController *B5CPresenter(void) {
-    UIWindow *fallback = nil, *key = nil;
-    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
-        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
-            if (window.isKeyWindow) key = window;
-            else if (!fallback && !window.hidden) fallback = window;
-        }
-    }
-    UIViewController *vc = (key ?: fallback).rootViewController;
-    while (vc.presentedViewController) vc = vc.presentedViewController;
-    if ([vc isKindOfClass:[UIAlertController class]]) return nil;
-    return vc;
-}
-
-// jbroot 候选路径(dladdr 推导,同 MergedBatch4):jbroot 前缀、
-// /var/jb、原路径,取第一个存在的;都不存在返回 nil。
-static NSString *B5CExistingPath(NSString *posixPath) {
-    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+// jbroot 前缀(dladdr 推导),无则 nil。
+static NSString *B5CJBRoot(void) {
     Dl_info info;
     if (dladdr((void *)MMInstallBatch5C, &info) && info.dli_fname) {
         NSString *imagePath = @(info.dli_fname);
@@ -131,19 +100,26 @@ static NSString *B5CExistingPath(NSString *posixPath) {
             NSRange slash = [imagePath rangeOfString:@"/" options:0
                                                range:rest];
             if (slash.location != NSNotFound)
-                [candidates addObject:
-                    [[imagePath substringToIndex:slash.location]
-                        stringByAppendingString:posixPath]];
+                return [imagePath substringToIndex:slash.location];
         }
     }
+    return nil;
+}
+// jbroot 候选:jbroot 前缀、/var/jb、原路径,取第一个存在的。
+static NSString *B5CExistingPath(NSString *posixPath) {
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    NSString *root = B5CJBRoot();
+    if (root) [candidates addObject:[root stringByAppendingString:posixPath]];
     [candidates addObject:[@"/var/jb" stringByAppendingString:posixPath]];
     [candidates addObject:posixPath];
     for (NSString *path in candidates)
         if (access(path.UTF8String, F_OK) == 0) return path;
     return nil;
 }
-// spawn 工具(argv[0]=args[0]),不等待;工具不存在返回 NO。
-static BOOL B5CSpawn(NSString *posixPath, NSArray<NSString *> *args) {
+// spawn:argv[0] 按原包字面路径,wait=YES 时 waitpid(pid,NULL,4)
+// (原 CC bundle 即如此);工具不存在返回 NO。
+static BOOL B5CSpawnWait(NSString *posixPath,
+                         NSArray<NSString *> *args, BOOL wait) {
     NSString *path = B5CExistingPath(posixPath);
     if (!path || !args.count) return NO;
     char **argv = calloc(args.count + 1, sizeof(char *));
@@ -153,317 +129,753 @@ static BOOL B5CSpawn(NSString *posixPath, NSArray<NSString *> *args) {
     pid_t pid = 0;
     int rc = posix_spawn(&pid, path.UTF8String, NULL, NULL, argv, NULL);
     free(argv);
-    return rc == 0;
+    if (rc != 0) return NO;
+    if (wait && pid > 0) {
+        int status = 0;
+        waitpid(pid, &status, 4);
+    }
+    return YES;
+}
+static BOOL B5CSpawn(NSString *p, NSArray<NSString *> *a) {
+    return B5CSpawnWait(p, a, NO);
+}
+// 写 com.systembox 单键(域+偏好文件合并)并 post prefschanged,
+// 供 Crane 面板三开关与设置页同步。文件候选同门控扫描思路。
+static void B5CWriteSystemBoxPref(NSString *key, id value) {
+    CFPreferencesSetValue((__bridge CFStringRef)key,
+        (__bridge CFPropertyListRef)value, CFSTR("com.systembox"),
+        CFSTR("mobile"), kCFPreferencesAnyHost);
+    CFPreferencesSynchronize(CFSTR("com.systembox"), CFSTR("mobile"),
+                             kCFPreferencesAnyHost);
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    NSString *root = B5CJBRoot();
+    if (root) [paths addObject:[root stringByAppendingString:
+        @"/var/mobile/Library/Preferences/com.systembox.plist"]];
+    [paths addObject:@"/var/jb/var/mobile/Library/Preferences/"
+                     @"com.systembox.plist"];
+    [paths addObject:@"/var/mobile/Library/Preferences/com.systembox.plist"];
+    for (NSString *path in paths) {
+        NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+        id parsed = [NSDictionary dictionaryWithContentsOfFile:path];
+        if ([parsed isKindOfClass:[NSDictionary class]])
+            [dict addEntriesFromDictionary:parsed];
+        if (!parsed && ![path isEqualToString:paths.lastObject] &&
+            access(path.stringByDeletingLastPathComponent.UTF8String,
+                   F_OK) != 0)
+            continue;
+        dict[key] = value;
+        NSData *data = [NSPropertyListSerialization
+            dataWithPropertyList:dict
+            format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+        if (data && [data writeToFile:path atomically:YES]) break;
+    }
+    CFNotificationCenterPostNotification(
+        CFNotificationCenterGetDarwinNotifyCenter(),
+        CFSTR("com.systembox.prefschanged"), NULL, NULL, YES);
+    MMGateReload();
 }
 
 #pragma mark - 1. CraneSwitch(SpringBoard)
-// SBIconView didMoveToWindow 给每个图标挂一个 UISwipeGestureRecognizer
-// (方向按 craneSwipeDirection,防重靠 associated object;开关关时
-// 直接把手势从图标上摘掉并清 associated object,不留 disabled
-// 手势干扰原生滑动;重新开启时给已记录图标补挂)。
-// shouldBegin 查:开关、方向与设置一致、非编辑态、CraneManager
-// isApplicationSupportedByCrane:、bundleID 在
-// identfiersOfApplicationsThatHaveNonDefaultContainers(原拼写)内、
-// containerIdentifiersOfApplicationWithIdentifier: 非空。
-// Crane/libcrane 未装时 CraneManager 取不到,手势永不 begin。
-// 触发弹 UIAlertController 容器列表(当前容器 ✓ 前缀),点选
+// 原包:ctor 校验 processName==SpringBoard 后 MSHookMessageEx 钩
+// SBIconView didMoveToWindow(唯一钩子)。每图标同时挂上/下两个
+// CRDIconSwipeGestureRecognizer(direction 4/8,associated object
+// retain),激活方向靠 enabled 切换(偏好 SwipeDirection 缺键=下,
+// 恰 1=上),canPrevent/canBePrevented 与祖先 requireGestureRecognizer
+// ToFail 防分页/滚动吃滑动。shouldBegin:window 非空、方向一致、
+// iconView isEditing/isInEditingMode 均否、bundleID 非空、
+// CraneManager supported 且在 non-default 列表且容器数>0。
+// 触发:轻震动+图标快照+自定义 blur card 面板(容器列表/当前容器
+// checkmark+detail/设置三开关),点选 dismiss 后
 // setActiveContainerIdentifier:...usingBiometricsIfNeededWithSuccess
-// Handler: 成功回调后 reloadApplicationWithIdentifier:,自动打开
-// 开时模拟 iconTapped:(SBIconController 优先,兜底 SBSLaunch)。
+// Handler:,成功且自动打开开才 reload+380ms 后 icon delegate
+// iconTapped:/SBSLaunch/LSApplicationWorkspace 打开;自动打开开时
+// 另有 650ms 兜底(活跃容器已是目标则视为成功)。合并差异:偏好
+// 映射 SystemBox 键,面板开关写回并 post prefschanged;默认关时
+// 不挂/摘除双手势(requireFail 关系随手势摘除失效)。
 
-@interface SBXBatch5CObserver : NSObject <UIGestureRecognizerDelegate>
-+ (instancetype)shared;
-- (void)mm5c_craneSwipe:(UISwipeGestureRecognizer *)recognizer;
-@end
+static NSString *const kB5CCraneDirectionChanged =
+    @"com.systembox.crane-swipe-direction-changed";
 
-static IMP b5cOrigIconDidMoveToWindow;
-static char kB5CCraneGestureKey;
-static NSHashTable<UIView *> *b5cIconViews; // 弱引用,方向/开关刷新用
-static __weak UIAlertController *b5cCraneAlert;
-static id b5cCraneManagerCache;
-static id b5cNonDefaultCache;
-static NSTimeInterval b5cNonDefaultCacheTime;
-
-static UISwipeGestureRecognizerDirection B5CCraneDirection(void) {
-    return MMNumber(kB5CCraneDirection) >= 0.5
-        ? UISwipeGestureRecognizerDirectionUp
-        : UISwipeGestureRecognizerDirectionDown;
+static BOOL B5CCraneUp(void) { // 恰 1=上,余皆下(原版语义)
+    return MMNumber(kB5CCraneDirection) == 1.0;
 }
-static void B5CDetachCraneGesture(UIView *iconView) {
-    UISwipeGestureRecognizer *g =
-        objc_getAssociatedObject(iconView, &kB5CCraneGestureKey);
-    if (!g) return;
-    [iconView removeGestureRecognizer:g];
-    objc_setAssociatedObject(iconView, &kB5CCraneGestureKey, nil,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-static void B5CAttachCraneGesture(UIView *iconView) {
-    UISwipeGestureRecognizer *existing =
-        objc_getAssociatedObject(iconView, &kB5CCraneGestureKey);
-    if (existing) { // 防重:只同步方向
-        existing.direction = B5CCraneDirection();
-        existing.enabled = YES;
-        return;
-    }
-    UISwipeGestureRecognizer *swipe = [[UISwipeGestureRecognizer alloc]
-        initWithTarget:[SBXBatch5CObserver shared]
-                action:@selector(mm5c_craneSwipe:)];
-    swipe.direction = B5CCraneDirection();
-    swipe.delegate = [SBXBatch5CObserver shared];
-    swipe.cancelsTouchesInView = YES;
-    [iconView addGestureRecognizer:swipe];
-    objc_setAssociatedObject(iconView, &kB5CCraneGestureKey, swipe,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-static void B5CRefreshCraneGestures(void) {
-    if (!b5cIconViews) return;
-    BOOL on = MMOnDefaultOff(kB5CCrane);
-    for (UIView *iconView in b5cIconViews.allObjects) {
-        if (on) {
-            if (iconView.window) B5CAttachCraneGesture(iconView);
-        } else {
-            B5CDetachCraneGesture(iconView); // 关:摘手势,不留 disabled
-        }
-    }
-}
+static BOOL B5CCraneAutoLaunch(void) { return MMOn(kB5CCraneAutoLaunch); }
 static id B5CCraneManager(void) {
-    if (b5cCraneManagerCache) return b5cCraneManagerCache;
     Class cls = objc_getClass("CraneManager");
-    if (!cls) { // libcrane 未被其它 tweak 加载时试 dlopen 候选路径
+    if (!cls) { // 原版硬链 libcrane;合并版动态加载候选路径
         NSString *lib = B5CExistingPath(@"/usr/lib/libcrane.dylib");
         if (lib) dlopen(lib.UTF8String, RTLD_LAZY);
         cls = objc_getClass("CraneManager");
     }
-    if (!cls) return nil;
-    id mgr = B5CMsgId(cls, NSSelectorFromString(@"sharedManager"));
-    if (!mgr) mgr = B5CMsgId(cls, NSSelectorFromString(@"sharedInstance"));
-    if (mgr) b5cCraneManagerCache = mgr;
-    return mgr;
+    if (!cls || ![cls respondsToSelector:
+            NSSelectorFromString(@"sharedManager")])
+        return nil;
+    return B5CMsgId(cls, NSSelectorFromString(@"sharedManager"));
 }
 static NSString *B5CBundleIDForIconView(UIView *iconView) {
     id icon = B5CMsgId(iconView, NSSelectorFromString(@"icon"));
-    NSString *bid = B5CStr(B5CMsgId(icon,
-        NSSelectorFromString(@"applicationBundleID")));
-    if (!bid) {
-        id app = B5CMsgId(icon, NSSelectorFromString(@"application"));
-        bid = B5CStr(B5CMsgId(app, @selector(bundleIdentifier)));
+    if (!icon) return nil;
+    for (NSString *name in @[@"applicationBundleID",
+                             @"applicationBundleIdentifier",
+                             @"applicationBundleIdentifierForShortcuts",
+                             @"bundleIdentifier"]) {
+        NSString *bid = B5CStr(B5CMsgId(icon,
+            NSSelectorFromString(name)));
+        if (bid) return bid;
     }
-    if (!bid) bid = B5CStr(B5CMsgId(iconView,
-        NSSelectorFromString(@"applicationBundleID")));
-    if (!bid) bid = B5CStr(B5CMsgId(icon,
-        NSSelectorFromString(@"bundleIdentifier")));
-    return bid;
+    return nil;
 }
-static BOOL B5CIsEditing(UIView *iconView) {
-    if (B5CMsgBool(iconView, NSSelectorFromString(@"isEditing")) ||
-        B5CMsgBool(iconView, NSSelectorFromString(@"isInEditingMode")))
-        return YES;
-    Class cls = objc_getClass("SBIconController");
-    id controller = B5CMsgId(cls, NSSelectorFromString(@"sharedInstance"));
-    if (B5CMsgBool(controller, NSSelectorFromString(@"isEditing")))
-        return YES;
-    id manager = B5CMsgId(controller, NSSelectorFromString(@"iconManager"));
-    return B5CMsgBool(manager, NSSelectorFromString(@"isEditing"));
-}
-// 合格才返回容器 ID 数组(去重保序),否则 nil。managerOut 可空。
-static NSArray<NSString *> *B5CCraneContainers(NSString *bid,
-                                               id *managerOut) {
+// 合格才返回容器数组,否则 nil(原版每次现查,不缓存)。
+static NSArray *B5CCraneContainers(NSString *bid, id *managerOut) {
     if (managerOut) *managerOut = nil;
     if (!bid.length) return nil;
     id mgr = B5CCraneManager();
     if (!mgr) return nil;
-    SEL supportedSel = NSSelectorFromString(@"isApplicationSupportedByCrane:");
-    if (![mgr respondsToSelector:supportedSel] ||
-        !B5CMsgBool1(mgr, supportedSel, bid))
+    id nonDefault = B5CMsgId(mgr, NSSelectorFromString(
+        @"identfiersOfApplicationsThatHaveNonDefaultContainers"));
+    if (!B5CMsgBool1(mgr,
+            NSSelectorFromString(@"isApplicationSupportedByCrane:"), bid))
         return nil;
-    SEL nonDefaultSel = NSSelectorFromString(
-        @"identfiersOfApplicationsThatHaveNonDefaultContainers");
-    if ([mgr respondsToSelector:nonDefaultSel]) {
-        // 该列表查询可能读盘,3 秒缓存;切换成功后主动失效。
-        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-        if (!b5cNonDefaultCache || now - b5cNonDefaultCacheTime > 3.0) {
-            b5cNonDefaultCache = B5CMsgId(mgr, nonDefaultSel);
-            b5cNonDefaultCacheTime = now;
-        }
-        id list = b5cNonDefaultCache;
-        BOOL contains = NO;
-        if ([list isKindOfClass:[NSArray class]] ||
-            [list isKindOfClass:[NSSet class]] ||
-            [list isKindOfClass:[NSOrderedSet class]])
-            contains = [list containsObject:bid];
-        else if ([list isKindOfClass:[NSDictionary class]])
-            contains = [(NSDictionary *)list objectForKey:bid] != nil;
-        else if (list) contains = NO; // 类型未知:不放行
-        else contains = YES; // 返回 nil:不以此拦,靠容器列表判定
-        if (!contains) return nil;
-    }
-    id raw = B5CMsgId1(mgr,
-        NSSelectorFromString(@"containerIdentifiersOfApplicationWithIdentifier:"),
-        bid);
-    if (![raw isKindOfClass:[NSArray class]] &&
-        ![raw isKindOfClass:[NSSet class]] &&
-        ![raw isKindOfClass:[NSOrderedSet class]])
+    if (![nonDefault respondsToSelector:@selector(containsObject:)] ||
+        ![nonDefault containsObject:bid])
         return nil;
-    NSMutableArray<NSString *> *containers = [NSMutableArray array];
-    for (id item in raw) {
-        NSString *cid = B5CStr(item);
-        if (cid && ![containers containsObject:cid])
-            [containers addObject:cid];
-    }
-    if (!containers.count) return nil;
+    id containers = B5CMsgId1(mgr, NSSelectorFromString(
+        @"containerIdentifiersOfApplicationWithIdentifier:"), bid);
+    if (![containers respondsToSelector:@selector(count)] ||
+        [containers count] == 0)
+        return nil;
     if (managerOut) *managerOut = mgr;
     return containers;
 }
-static BOOL B5CCraneShouldBegin(UIGestureRecognizer *recognizer) {
+static BOOL B5CGesturePredicate(UIGestureRecognizer *other,
+                                UIGestureRecognizer *ours) {
+    if ([other isKindOfClass:[UIPanGestureRecognizer class]] ||
+        other == ours)
+        return NO;
+    if (!ours.view || !other.view) return NO;
+    if (ours.view == other.view) return YES;
+    return [ours.view isDescendantOfView:other.view];
+}
+
+@interface SBXCraneSwipeGesture : UISwipeGestureRecognizer
+- (void)updateEnabledForActiveDirection;
+@end
+@implementation SBXCraneSwipeGesture
+- (instancetype)initWithTarget:(id)target action:(SEL)action {
+    self = [super initWithTarget:target action:action];
+    if (self)
+        [[NSNotificationCenter defaultCenter] addObserver:self
+            selector:@selector(updateEnabledForActiveDirection)
+            name:kB5CCraneDirectionChanged object:nil];
+    return self;
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+- (void)setDirection:(UISwipeGestureRecognizerDirection)direction {
+    [super setDirection:direction];
+    [self updateEnabledForActiveDirection];
+}
+- (void)updateEnabledForActiveDirection {
+    UISwipeGestureRecognizerDirection want = B5CCraneUp()
+        ? UISwipeGestureRecognizerDirectionUp
+        : UISwipeGestureRecognizerDirectionDown;
+    self.enabled = MMOnDefaultOff(kB5CCrane) && self.direction == want;
+}
+- (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)other {
+    if (B5CGesturePredicate(other, self)) return YES;
+    return [super canPreventGestureRecognizer:other];
+}
+- (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)other {
+    if (B5CGesturePredicate(other, self)) return NO;
+    return [super canBePreventedByGestureRecognizer:other];
+}
+@end
+
+@class SBXCranePickerView;
+@interface SBXCraneHandler : NSObject <UIGestureRecognizerDelegate>
++ (instancetype)sharedHandler;
+- (void)handleSwipe:(UISwipeGestureRecognizer *)recognizer;
+@end
+
+@interface SBXCranePickerView : UIView
+    <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic, copy) NSString *bundleID;
+@property (nonatomic, copy) NSString *applicationName;
+@property (nonatomic, copy) NSArray *containerIdentifiers;
+@property (nonatomic, copy) NSString *activeContainerIdentifier;
+@property (nonatomic, strong) UIImage *applicationIcon;
+@property (nonatomic, weak) UIView *sourceIconView;
++ (void)presentFromIconView:(UIView *)iconView bundleID:(NSString *)bid
+                    appIcon:(UIImage *)appIcon;
+- (void)dismissAnimated:(BOOL)animated;
+@end
+
+static __weak SBXCranePickerView *b5cCranePicker;
+
+@implementation SBXCraneHandler
++ (instancetype)sharedHandler {
+    static SBXCraneHandler *shared;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ shared = [[SBXCraneHandler alloc] init]; });
+    return shared;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:
+        (UIGestureRecognizer *)other {
+    return NO;
+}
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)recognizer {
     if (!MMOnDefaultOff(kB5CCrane)) return NO;
     UIView *iconView = recognizer.view;
-    if (!iconView || !iconView.window) return NO;
-    if ([recognizer isKindOfClass:[UISwipeGestureRecognizer class]]) {
-        UISwipeGestureRecognizer *swipe =
-            (UISwipeGestureRecognizer *)recognizer;
-        UISwipeGestureRecognizerDirection want = B5CCraneDirection();
-        if (swipe.direction != want) { // 设置已改:同步,本次不触发
-            swipe.direction = want;
-            return NO;
-        }
-    }
-    if (B5CIsEditing(iconView)) return NO;
+    if (!iconView.window) return NO;
+    if (![recognizer isKindOfClass:[UISwipeGestureRecognizer class]])
+        return NO;
+    UISwipeGestureRecognizerDirection want = B5CCraneUp()
+        ? UISwipeGestureRecognizerDirectionUp
+        : UISwipeGestureRecognizerDirectionDown;
+    if (((UISwipeGestureRecognizer *)recognizer).direction != want)
+        return NO;
+    for (NSString *name in @[@"isEditing", @"isInEditingMode"])
+        if (B5CMsgBool(iconView, NSSelectorFromString(name))) return NO;
     return B5CCraneContainers(B5CBundleIDForIconView(iconView),
                               NULL) != nil;
 }
-static void B5CCraneLaunch(NSString *bid, UIView *iconView) {
-    // 模拟 iconTapped::SBIconController 的 iconTapped:(iconView)
-    // 是桌面点按入口;取不到再试 iconView 自身 iconTapped:nil,
-    // 最后兜底 SBSLaunchApplicationWithIdentifier(原包亦引用)。
-    Class cls = objc_getClass("SBIconController");
-    id controller = B5CMsgId(cls, NSSelectorFromString(@"sharedInstance"));
-    SEL tapSel = NSSelectorFromString(@"iconTapped:");
-    if (iconView && controller &&
-        [controller respondsToSelector:tapSel]) {
-        @try {
-            ((void (*)(id, SEL, id))objc_msgSend)(controller, tapSel,
-                                                  iconView);
-            return;
-        } @catch (__unused NSException *e) {}
-    }
-    if (iconView && [iconView respondsToSelector:tapSel]) {
-        @try {
-            ((void (*)(id, SEL, id))objc_msgSend)(iconView, tapSel, nil);
-            return;
-        } @catch (__unused NSException *e) {}
-    }
-    void *handle = dlopen("/System/Library/PrivateFrameworks/"
-        "SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY);
-    if (!handle) handle = RTLD_DEFAULT;
-    typedef int (*SBSLaunchFn)(CFStringRef, BOOL);
-    SBSLaunchFn launch = (SBSLaunchFn)dlsym(handle,
-        "SBSLaunchApplicationWithIdentifier");
-    if (launch && bid.length) launch((__bridge CFStringRef)bid, NO);
-}
-static void B5CCraneAfterSwitch(id mgr, NSString *bid, UIView *iconView) {
-    b5cNonDefaultCache = nil;
-    SEL reloadSel = NSSelectorFromString(@"reloadApplicationWithIdentifier:");
-    if (mgr && [mgr respondsToSelector:reloadSel]) {
-        @try {
-            ((void (*)(id, SEL, id))objc_msgSend)(mgr, reloadSel, bid);
-        } @catch (__unused NSException *e) {}
-    }
-    if (!MMOn(kB5CCraneAutoLaunch)) return; // 默认开
-    __weak UIView *weakIcon = iconView;
-    NSString *bidCopy = [bid copy];
-    // reload 后稍等容器进程退出再拉起,避免旧容器被重新打开。
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                     (int64_t)(0.38 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        B5CCraneLaunch(bidCopy, weakIcon);
-    });
-}
-static void B5CCraneSwitch(id mgr, NSString *bid, NSString *containerID,
-                           UIView *iconView) {
-    __weak UIView *weakIcon = iconView;
-    SEL bioSel = NSSelectorFromString(
-        @"setActiveContainerIdentifier:forApplicationWithIdentifier:"
-         "usingBiometricsIfNeededWithSuccessHandler:");
-    if ([mgr respondsToSelector:bioSel]) {
-        // 回调签名未知(BOOL 或无参):无参 block 两种调用都安全,
-        // 且只在成功时被调用才继续 reload/打开。
-        void (^handler)(void) = ^{
-            dispatch_async(dispatch_get_main_queue(), ^{
-                B5CCraneAfterSwitch(mgr, bid, weakIcon);
-            });
-        };
-        @try {
-            ((void (*)(id, SEL, id, id, id))objc_msgSend)(
-                mgr, bioSel, containerID, bid, handler);
-        } @catch (__unused NSException *e) {}
-        return;
-    }
-    SEL plainSel = NSSelectorFromString(
-        @"setActiveContainerIdentifier:forApplicationWithIdentifier:");
-    if ([mgr respondsToSelector:plainSel]) {
-        @try {
-            ((void (*)(id, SEL, id, id))objc_msgSend)(
-                mgr, plainSel, containerID, bid);
-            B5CCraneAfterSwitch(mgr, bid, iconView);
-        } @catch (__unused NSException *e) {}
-    }
-}
-static void B5CCranePresentPicker(UIView *iconView) {
-    if (!MMOnDefaultOff(kB5CCrane) || B5CIsEditing(iconView)) return;
-    if (b5cCraneAlert) return;
+- (void)handleSwipe:(UISwipeGestureRecognizer *)recognizer {
+    if (recognizer.state != UIGestureRecognizerStateRecognized) return;
+    UIView *iconView = recognizer.view;
     NSString *bid = B5CBundleIDForIconView(iconView);
+    if (!bid.length) return;
+    UIImpactFeedbackGenerator *feedback = [[UIImpactFeedbackGenerator alloc]
+        initWithStyle:UIImpactFeedbackStyleLight];
+    [feedback impactOccurred];
+    UIImage *appIcon = nil;
+    id snapshot = B5CMsgId(iconView,
+        NSSelectorFromString(@"iconImageSnapshot"));
+    if ([snapshot isKindOfClass:[UIImage class]]) {
+        appIcon = snapshot;
+    } else {
+        UIView *target = nil;
+        for (NSString *name in @[@"currentImageView", @"iconImageView",
+                                 @"displayedIconImageView",
+                                 @"_iconImageView"]) {
+            id view = B5CMsgId(iconView, NSSelectorFromString(name));
+            if ([view isKindOfClass:[UIView class]]) {
+                target = view; break;
+            }
+        }
+        if (!target) target = [self findIconImageViewIn:iconView];
+        if (target && !CGRectIsEmpty(target.bounds)) {
+            UIGraphicsImageRendererFormat *format =
+                [UIGraphicsImageRendererFormat preferredFormat];
+            format.opaque = NO;
+            UIGraphicsImageRenderer *renderer =
+                [[UIGraphicsImageRenderer alloc]
+                    initWithSize:target.bounds.size format:format];
+            appIcon = [renderer imageWithActions:
+                ^(UIGraphicsImageRendererContext *ctx) {
+                if (![target drawViewHierarchyInRect:target.bounds
+                                  afterScreenUpdates:NO])
+                    [target.layer renderInContext:ctx.CGContext];
+            }];
+        }
+    }
+    [SBXCranePickerView presentFromIconView:iconView bundleID:bid
+                                    appIcon:appIcon];
+}
+- (UIView *)findIconImageViewIn:(UIView *)view {
+    for (UIView *sub in view.subviews) {
+        if ([NSStringFromClass([sub class])
+                localizedCaseInsensitiveContainsString:@"IconImageView"] &&
+            sub.bounds.size.width > 20 && sub.bounds.size.height > 20)
+            return sub;
+        UIView *found = [self findIconImageViewIn:sub];
+        if (found) return found;
+    }
+    return nil;
+}
+@end
+
+static void B5CCraneLaunch(NSString *bid, UIView *iconView) {
+    if (iconView && iconView.window &&
+        [iconView respondsToSelector:NSSelectorFromString(@"delegate")]) {
+        id delegate = B5CMsgId(iconView,
+            NSSelectorFromString(@"delegate"));
+        SEL tapSel = NSSelectorFromString(@"iconTapped:");
+        if (delegate && [delegate respondsToSelector:tapSel]) {
+            @try {
+                ((void (*)(id, SEL, id))objc_msgSend)(delegate, tapSel,
+                                                      iconView);
+                return;
+            } @catch (__unused NSException *e) {}
+        }
+    }
+    typedef int (*SBSLaunchFn)(CFStringRef, BOOL);
+    SBSLaunchFn launch = (SBSLaunchFn)dlsym(RTLD_DEFAULT,
+        "SBSLaunchApplicationWithIdentifier");
+    if (launch) { launch((__bridge CFStringRef)bid, NO); return; }
+    Class cls = NSClassFromString(@"LSApplicationWorkspace");
+    SEL defaultSel = NSSelectorFromString(@"defaultWorkspace");
+    SEL openSel = NSSelectorFromString(@"openApplicationWithBundleID:");
+    if (cls && [cls respondsToSelector:defaultSel]) {
+        id workspace = ((id (*)(id, SEL))objc_msgSend)(cls, defaultSel);
+        if (workspace && [workspace respondsToSelector:openSel])
+            ((void (*)(id, SEL, id))objc_msgSend)(workspace, openSel, bid);
+    }
+}
+
+@interface SBXCranePickerView ()
+@property (nonatomic, strong) UIVisualEffectView *cardView;
+@property (nonatomic, strong) UITableView *tableView;
+@property (nonatomic, strong) UIView *settingsView;
+@property (nonatomic, strong) UIButton *settingsButton;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UISwitch *autoLaunchSwitch;
+@property (nonatomic, strong) UISwitch *swipeUpSwitch;
+@property (nonatomic, strong) UISwitch *swipeDownSwitch;
+@property (nonatomic, strong) NSLayoutConstraint *contentHeightConstraint;
+@property (nonatomic, assign) double listHeight;
+@property (nonatomic, assign) BOOL isSwitching;
+@property (nonatomic, assign) BOOL isShowingSettings;
+@end
+
+@implementation SBXCranePickerView
++ (void)presentFromIconView:(UIView *)iconView bundleID:(NSString *)bid
+                    appIcon:(UIImage *)appIcon {
+    NSAssert([NSThread isMainThread], @"main thread only");
+    if (!MMOnDefaultOff(kB5CCrane) || !iconView.window) return;
     id mgr = nil;
-    NSArray<NSString *> *containers = B5CCraneContainers(bid, &mgr);
+    NSArray *containers = B5CCraneContainers(bid, &mgr);
     if (!containers || !mgr) return;
-    UIViewController *presenter = B5CPresenter();
-    if (!presenter) return;
-    NSString *appName = B5CStr(B5CMsgId1(mgr,
+    [b5cCranePicker dismissAnimated:NO];
+    SBXCranePickerView *picker = [[SBXCranePickerView alloc]
+        initWithFrame:iconView.window.bounds];
+    picker.autoresizingMask = UIViewAutoresizingFlexibleWidth |
+                              UIViewAutoresizingFlexibleHeight;
+    picker.bundleID = bid;
+    picker.sourceIconView = iconView;
+    if (appIcon) {
+        UIGraphicsImageRendererFormat *format =
+            [UIGraphicsImageRendererFormat preferredFormat];
+        format.opaque = NO;
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc]
+            initWithSize:CGSizeMake(40, 40) format:format];
+        picker.applicationIcon = [renderer imageWithActions:
+            ^(UIGraphicsImageRendererContext *ctx) {
+            [appIcon drawInRect:CGRectMake(0, 0, 40, 40)];
+        }];
+    }
+    picker.containerIdentifiers = containers;
+    picker.activeContainerIdentifier = B5CStr(B5CMsgId1(mgr,
+        NSSelectorFromString(
+            @"activeContainerIdentifierForApplicationWithIdentifier:"),
+        bid));
+    picker.applicationName = B5CStr(B5CMsgId1(mgr,
         NSSelectorFromString(@"displayNameForApplicationWithIdentifier:"),
         bid)) ?: bid;
-    NSString *active = B5CStr(B5CMsgId1(mgr,
-        NSSelectorFromString(@"activeContainerIdentifierForApplicationWithIdentifier:"),
-        bid));
-    UIAlertController *alert = [UIAlertController
-        alertControllerWithTitle:appName message:nil
-        preferredStyle:UIAlertControllerStyleActionSheet];
+    [picker buildInterface];
+    b5cCranePicker = picker;
+    [iconView.window addSubview:picker];
+    [picker presentAnimated];
+}
+- (UISwitch *)addSettingsRowWithTitle:(NSString *)title
+                                index:(NSUInteger)index
+                               action:(SEL)action {
+    UILabel *label = [[UILabel alloc] init];
+    label.translatesAutoresizingMaskIntoConstraints = NO;
+    label.text = title;
+    label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    label.textColor = [UIColor labelColor];
+    label.numberOfLines = 1;
+    label.adjustsFontSizeToFitWidth = YES;
+    label.minimumScaleFactor = 0.8;
+    [self.settingsView addSubview:label];
+    UISwitch *sw = [[UISwitch alloc] init];
+    sw.translatesAutoresizingMaskIntoConstraints = NO;
+    [sw addTarget:self action:action
+        forControlEvents:UIControlEventValueChanged];
+    [self.settingsView addSubview:sw];
+    CGFloat centerY = (index + 0.5) * 52 + 8;
+    [NSLayoutConstraint activateConstraints:@[
+        [sw.trailingAnchor constraintEqualToAnchor:
+            self.settingsView.trailingAnchor constant:-20],
+        [sw.centerYAnchor constraintEqualToAnchor:
+            self.settingsView.topAnchor constant:centerY],
+        [label.leadingAnchor constraintEqualToAnchor:
+            self.settingsView.leadingAnchor constant:20],
+        [label.centerYAnchor constraintEqualToAnchor:sw.centerYAnchor],
+        [label.trailingAnchor constraintLessThanOrEqualToAnchor:
+            sw.leadingAnchor constant:-16],
+    ]];
+    return sw;
+}
+- (void)buildInterface {
+    self.backgroundColor = [UIColor colorWithWhite:0 alpha:0];
+    UIControl *backdrop = [[UIControl alloc] initWithFrame:self.bounds];
+    backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth |
+                                UIViewAutoresizingFlexibleHeight;
+    [backdrop addTarget:self action:@selector(backdropTapped:)
+        forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:backdrop];
+    UIVisualEffectView *card = [[UIVisualEffectView alloc]
+        initWithEffect:[UIBlurEffect
+            effectWithStyle:UIBlurEffectStyleSystemMaterial]];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    card.layer.cornerRadius = 24;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.clipsToBounds = YES;
+    self.cardView = card;
+    [self addSubview:card];
+    UIView *content = card.contentView;
+    UIView *grabber = [[UIView alloc] init];
+    grabber.translatesAutoresizingMaskIntoConstraints = NO;
+    grabber.backgroundColor = [UIColor tertiaryLabelColor];
+    grabber.layer.cornerRadius = 2.5;
+    [content addSubview:grabber];
+    UILabel *title = [[UILabel alloc] init];
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+    title.text = self.applicationName;
+    title.font = [UIFont preferredFontForTextStyle:
+        UIFontTextStyleHeadline];
+    title.textAlignment = NSTextAlignmentCenter;
+    title.textColor = [UIColor labelColor];
+    title.numberOfLines = 1;
+    title.adjustsFontSizeToFitWidth = YES;
+    title.minimumScaleFactor = 0.75;
+    self.titleLabel = title;
+    [content addSubview:title];
+    UIButton *settings = [UIButton buttonWithType:UIButtonTypeSystem];
+    settings.translatesAutoresizingMaskIntoConstraints = NO;
+    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration
+        configurationWithPointSize:18 weight:UIImageSymbolWeightSemibold];
+    [settings setImage:[UIImage systemImageNamed:@"gearshape"
+                               withConfiguration:config]
+              forState:UIControlStateNormal];
+    settings.tintColor = [UIColor secondaryLabelColor];
+    settings.accessibilityLabel = @"设置";
+    [settings addTarget:self action:@selector(settingsButtonTapped:)
+        forControlEvents:UIControlEventTouchUpInside];
+    self.settingsButton = settings;
+    [content addSubview:settings];
+    UITableView *table = [[UITableView alloc]
+        initWithFrame:CGRectZero style:UITableViewStylePlain];
+    table.translatesAutoresizingMaskIntoConstraints = NO;
+    table.backgroundColor = [UIColor clearColor];
+    table.separatorStyle = UITableViewCellSeparatorStyleNone;
+    table.rowHeight = 62;
+    table.dataSource = self;
+    table.delegate = self;
+    BOOL many = self.containerIdentifiers.count > 6;
+    table.alwaysBounceVertical = many;
+    table.showsVerticalScrollIndicator = many;
+    table.tableFooterView = [[UIView alloc] initWithFrame:CGRectZero];
+    self.tableView = table;
+    [content addSubview:table];
+    UIView *settingsView = [[UIView alloc] init];
+    settingsView.translatesAutoresizingMaskIntoConstraints = NO;
+    settingsView.hidden = YES;
+    self.settingsView = settingsView;
+    [content addSubview:settingsView];
+    self.swipeUpSwitch = [self addSettingsRowWithTitle:@"向上滑动图标"
+        index:0 action:@selector(swipeUpSwitchChanged:)];
+    self.swipeDownSwitch = [self addSettingsRowWithTitle:@"向下滑动图标"
+        index:1 action:@selector(swipeDownSwitchChanged:)];
+    self.autoLaunchSwitch = [self
+        addSettingsRowWithTitle:@"切换后自动打开应用"
+        index:2 action:@selector(autoLaunchSwitchChanged:)];
+    [self reloadSettingsSwitchesAnimated:NO];
+    self.listHeight = fmin(self.containerIdentifiers.count *
+                           table.rowHeight, 400);
+    self.contentHeightConstraint =
+        [table.heightAnchor constraintEqualToConstant:self.listHeight];
+    NSLayoutConstraint *cardWidth = [card.widthAnchor
+        constraintEqualToAnchor:self.safeAreaLayoutGuide.widthAnchor
+                       constant:-24];
+    cardWidth.priority = 999;
+    [NSLayoutConstraint activateConstraints:@[
+        cardWidth,
+        [card.centerXAnchor constraintEqualToAnchor:
+            self.safeAreaLayoutGuide.centerXAnchor],
+        [card.leadingAnchor constraintGreaterThanOrEqualToAnchor:
+            self.safeAreaLayoutGuide.leadingAnchor constant:12],
+        [card.trailingAnchor constraintLessThanOrEqualToAnchor:
+            self.safeAreaLayoutGuide.trailingAnchor constant:-12],
+        [card.bottomAnchor constraintEqualToAnchor:
+            self.safeAreaLayoutGuide.bottomAnchor constant:-12],
+        [card.widthAnchor constraintLessThanOrEqualToConstant:520],
+        [grabber.topAnchor constraintEqualToAnchor:content.topAnchor
+                                          constant:8],
+        [grabber.centerXAnchor constraintEqualToAnchor:
+            content.centerXAnchor],
+        [grabber.widthAnchor constraintEqualToConstant:36],
+        [grabber.heightAnchor constraintEqualToConstant:5],
+        [title.topAnchor constraintEqualToAnchor:grabber.bottomAnchor
+                                        constant:11],
+        [title.leadingAnchor constraintEqualToAnchor:content.leadingAnchor
+                                            constant:52],
+        [title.trailingAnchor constraintEqualToAnchor:
+            content.trailingAnchor constant:-52],
+        [title.heightAnchor constraintEqualToConstant:28],
+        [settings.centerYAnchor constraintEqualToAnchor:title.centerYAnchor],
+        [settings.leadingAnchor constraintEqualToAnchor:
+            content.leadingAnchor constant:14],
+        [settings.widthAnchor constraintEqualToConstant:36],
+        [settings.heightAnchor constraintEqualToConstant:36],
+        [table.topAnchor constraintEqualToAnchor:title.bottomAnchor
+                                        constant:10],
+        [table.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
+        [table.trailingAnchor constraintEqualToAnchor:
+            content.trailingAnchor],
+        [table.bottomAnchor constraintEqualToAnchor:content.bottomAnchor
+                                           constant:-8],
+        self.contentHeightConstraint,
+        [settingsView.topAnchor constraintEqualToAnchor:table.topAnchor],
+        [settingsView.leadingAnchor constraintEqualToAnchor:
+            table.leadingAnchor],
+        [settingsView.trailingAnchor constraintEqualToAnchor:
+            table.trailingAnchor],
+        [settingsView.bottomAnchor constraintEqualToAnchor:
+            table.bottomAnchor],
+    ]];
+}
+- (void)reloadSettingsSwitchesAnimated:(BOOL)animated {
+    BOOL up = B5CCraneUp();
+    [self.swipeUpSwitch setOn:up animated:animated];
+    [self.swipeDownSwitch setOn:!up animated:animated];
+    [self.autoLaunchSwitch setOn:B5CCraneAutoLaunch() animated:animated];
+}
+- (void)presentAnimated {
+    [self layoutIfNeeded];
+    self.cardView.transform = CGAffineTransformMakeTranslation(0,
+        CGRectGetHeight(self.cardView.bounds) + 24);
+    [UIView animateWithDuration:0.32 delay:0
+        usingSpringWithDamping:0.88 initialSpringVelocity:0.5
+        options:UIViewAnimationOptionCurveEaseOut |
+                UIViewAnimationOptionBeginFromCurrentState
+        animations:^{
+            self.backgroundColor = [UIColor colorWithWhite:0 alpha:0.34];
+            self.cardView.transform = CGAffineTransformIdentity;
+        } completion:nil];
+}
+- (void)dismissAnimated:(BOOL)animated {
+    if (!self.superview) return;
+    void (^finish)(BOOL) = ^(__unused BOOL done) {
+        [self removeFromSuperview];
+        if (b5cCranePicker == self) b5cCranePicker = nil;
+    };
+    if (!animated) { finish(YES); return; }
+    [UIView animateWithDuration:0.22 animations:^{
+        self.backgroundColor = [UIColor colorWithWhite:0 alpha:0];
+        self.cardView.transform = CGAffineTransformMakeTranslation(0,
+            CGRectGetHeight(self.cardView.bounds) + 24);
+    } completion:finish];
+}
+- (void)backdropTapped:(id)sender {
+    if (self.isSwitching) return;
+    [self dismissAnimated:YES];
+}
+- (void)settingsButtonTapped:(id)sender {
+    if (self.isSwitching) return;
+    self.isShowingSettings = !self.isShowingSettings;
+    self.titleLabel.text = self.isShowingSettings
+        ? @"设置" : self.applicationName;
+    self.tableView.hidden = self.isShowingSettings;
+    self.settingsView.hidden = !self.isShowingSettings;
+    [self reloadSettingsSwitchesAnimated:NO];
+    self.contentHeightConstraint.constant =
+        self.isShowingSettings ? 172 : self.listHeight;
+    [UIView animateWithDuration:0.25 delay:0
+        usingSpringWithDamping:0.9 initialSpringVelocity:0.3
+        options:UIViewAnimationOptionCurveEaseOut
+        animations:^{ [self layoutIfNeeded]; } completion:nil];
+}
+- (void)setDirectionUp:(BOOL)up {
+    B5CWriteSystemBoxPref(kB5CCraneDirection, @(up ? 1 : 0));
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:kB5CCraneDirectionChanged object:nil];
+    [self reloadSettingsSwitchesAnimated:YES];
+}
+- (void)swipeUpSwitchChanged:(UISwitch *)sender {
+    [self setDirectionUp:sender.isOn];
+}
+- (void)swipeDownSwitchChanged:(UISwitch *)sender {
+    [self setDirectionUp:!sender.isOn];
+}
+- (void)autoLaunchSwitchChanged:(UISwitch *)sender {
+    B5CWriteSystemBoxPref(kB5CCraneAutoLaunch, @(sender.isOn));
+}
+- (NSInteger)tableView:(UITableView *)tableView
+    numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)self.containerIdentifiers.count;
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView
+    cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tableView
+        dequeueReusableCellWithIdentifier:@"CRDContainerCell"];
+    if (!cell) {
+        cell = [[UITableViewCell alloc]
+            initWithStyle:UITableViewCellStyleSubtitle
+            reuseIdentifier:@"CRDContainerCell"];
+        cell.backgroundColor = [UIColor clearColor];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.textLabel.font = [UIFont preferredFontForTextStyle:
+            UIFontTextStyleBody];
+        cell.detailTextLabel.font = [UIFont preferredFontForTextStyle:
+            UIFontTextStyleCaption1];
+        cell.imageView.layer.cornerRadius = 10;
+        cell.imageView.layer.cornerCurve = kCACornerCurveContinuous;
+        cell.imageView.clipsToBounds = YES;
+    }
+    NSString *containerID = self.containerIdentifiers[indexPath.row];
+    id mgr = B5CCraneManager();
+    NSString *name = nil;
     SEL nameSel = NSSelectorFromString(
         @"displayNameForContainerWithIdentifier:"
          "ofApplicationWithIdentifier:shouldUseShortVersion:");
-    __weak UIView *weakIcon = iconView;
-    for (NSString *containerID in containers) {
-        NSString *name = nil;
-        if ([mgr respondsToSelector:nameSel]) {
-            @try {
-                name = B5CStr(((id (*)(id, SEL, id, id, BOOL))objc_msgSend)(
-                    mgr, nameSel, containerID, bid, YES));
-                if (!name)
-                    name = B5CStr(((id (*)(id, SEL, id, id, BOOL))objc_msgSend)(
-                        mgr, nameSel, containerID, bid, NO));
-            } @catch (__unused NSException *e) { name = nil; }
-        }
-        name = name ?: containerID;
-        BOOL isActive = [containerID isEqualToString:active];
-        NSString *title = isActive
-            ? [@"✓ " stringByAppendingString:name] : name;
-        UIAlertAction *action = [UIAlertAction
-            actionWithTitle:title style:UIAlertActionStyleDefault
-            handler:^(__unused UIAlertAction *a) {
-                B5CCraneSwitch(mgr, bid, containerID, weakIcon);
-            }];
-        if (isActive) { // 私有 checked 尽力而为,✓ 前缀兜底
-            @try { [action setValue:[NSNumber numberWithBool:YES] forKey:@"checked"]; }
-            @catch (__unused NSException *e) {}
-        }
-        [alert addAction:action];
+    if (mgr && [mgr respondsToSelector:nameSel]) {
+        @try {
+            name = B5CStr(((id (*)(id, SEL, id, id, BOOL))objc_msgSend)(
+                mgr, nameSel, containerID, self.bundleID, YES));
+        } @catch (__unused NSException *e) { name = nil; }
     }
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消"
-        style:UIAlertActionStyleCancel handler:nil]];
-    if (alert.popoverPresentationController && iconView) {
-        alert.popoverPresentationController.sourceView = iconView;
-        alert.popoverPresentationController.sourceRect = iconView.bounds;
+    cell.textLabel.text = name.length ? name : containerID;
+    cell.imageView.image = self.applicationIcon;
+    BOOL active = [containerID isEqualToString:
+        self.activeContainerIdentifier];
+    cell.accessoryType = active
+        ? UITableViewCellAccessoryCheckmark
+        : UITableViewCellAccessoryNone;
+    cell.detailTextLabel.text = active ? @"当前容器" : nil;
+    cell.userInteractionEnabled = !self.isSwitching;
+    cell.textLabel.enabled = !self.isSwitching;
+    return cell;
+}
+- (void)tableView:(UITableView *)tableView
+    didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (self.isSwitching) return;
+    NSString *containerID = self.containerIdentifiers[indexPath.row];
+    id mgr = B5CCraneManager();
+    if (!mgr) { [self dismissAnimated:YES]; return; }
+    self.isSwitching = YES;
+    self.tableView.userInteractionEnabled = NO;
+    NSString *bid = [self.bundleID copy];
+    BOOL autoLaunch = B5CCraneAutoLaunch();
+    __weak UIView *weakIcon = self.sourceIconView;
+    [self dismissAnimated:YES];
+    __block BOOL done = NO;
+    void (^successHandler)(BOOL) = ^(BOOL success) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!success || !autoLaunch || done) return;
+            done = YES;
+            id manager = B5CCraneManager();
+            SEL reloadSel = NSSelectorFromString(
+                @"reloadApplicationWithIdentifier:");
+            if (manager && [manager respondsToSelector:reloadSel])
+                ((void (*)(id, SEL, id))objc_msgSend)(manager, reloadSel,
+                                                      bid);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                (int64_t)(0.38 * NSEC_PER_SEC)),
+                dispatch_get_main_queue(), ^{
+                    B5CCraneLaunch(bid, weakIcon);
+                });
+        });
+    };
+    SEL bioSel = NSSelectorFromString(
+        @"setActiveContainerIdentifier:forApplicationWithIdentifier:"
+         "usingBiometricsIfNeededWithSuccessHandler:");
+    if ([mgr respondsToSelector:bioSel])
+        ((void (*)(id, SEL, id, id, id))objc_msgSend)(
+            mgr, bioSel, containerID, bid, successHandler);
+    if (autoLaunch) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+            (int64_t)(0.65 * NSEC_PER_SEC)),
+            dispatch_get_main_queue(), ^{
+                id manager = B5CCraneManager();
+                NSString *active = B5CStr(B5CMsgId1(manager,
+                    NSSelectorFromString(
+                        @"activeContainerIdentifierForApplicationWith"
+                         "Identifier:"), bid));
+                if ([active isEqualToString:containerID])
+                    successHandler(YES);
+            });
     }
-    b5cCraneAlert = alert;
-    [presenter presentViewController:alert animated:YES completion:nil];
+}
+@end
+
+static IMP b5cOrigIconDidMoveToWindow;
+static char kB5CCraneUpKey;
+static char kB5CCraneDownKey;
+static NSHashTable<UIView *> *b5cIconViews;
+
+static void B5CRequireFailAncestors(UIGestureRecognizer *ours) {
+    for (UIView *view = ours.view.superview; view;
+         view = view.superview)
+        for (UIGestureRecognizer *other in view.gestureRecognizers)
+            if (B5CGesturePredicate(other, ours))
+                [other requireGestureRecognizerToFail:ours];
+}
+static void B5CEnsureCraneGesture(UIView *iconView,
+                                  UISwipeGestureRecognizerDirection dir,
+                                  const void *key) {
+    if (objc_getAssociatedObject(iconView, key)) return;
+    SBXCraneSwipeGesture *gesture = [[SBXCraneSwipeGesture alloc]
+        initWithTarget:[SBXCraneHandler sharedHandler]
+                action:@selector(handleSwipe:)];
+    gesture.direction = dir;
+    gesture.numberOfTouchesRequired = 1;
+    gesture.cancelsTouchesInView = YES;
+    gesture.delegate = [SBXCraneHandler sharedHandler];
+    [iconView addGestureRecognizer:gesture];
+    objc_setAssociatedObject(iconView, key, gesture,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void B5CDetachCraneGestures(UIView *iconView) {
+    for (NSValue *keyValue in @[[NSValue valueWithPointer:&kB5CCraneUpKey],
+                                [NSValue valueWithPointer:&kB5CCraneDownKey]]) {
+        const void *key = keyValue.pointerValue;
+        UIGestureRecognizer *gesture =
+            objc_getAssociatedObject(iconView, key);
+        if (gesture) [iconView removeGestureRecognizer:gesture];
+        objc_setAssociatedObject(iconView, key, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+static void B5CAttachCraneGestures(UIView *iconView) {
+    B5CEnsureCraneGesture(iconView,
+        UISwipeGestureRecognizerDirectionDown, &kB5CCraneDownKey);
+    B5CEnsureCraneGesture(iconView,
+        UISwipeGestureRecognizerDirectionUp, &kB5CCraneUpKey);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!MMOnDefaultOff(kB5CCrane)) return;
+        for (NSValue *keyValue in
+             @[[NSValue valueWithPointer:&kB5CCraneUpKey],
+               [NSValue valueWithPointer:&kB5CCraneDownKey]]) {
+            UIGestureRecognizer *gesture = objc_getAssociatedObject(
+                iconView, keyValue.pointerValue);
+            if (gesture.view.window) B5CRequireFailAncestors(gesture);
+        }
+    });
+}
+static void B5CRefreshCraneGestures(void) {
+    BOOL on = MMOnDefaultOff(kB5CCrane);
+    for (UIView *iconView in b5cIconViews.allObjects) {
+        if (on) {
+            if (iconView.window) B5CAttachCraneGestures(iconView);
+            for (NSValue *keyValue in
+                 @[[NSValue valueWithPointer:&kB5CCraneUpKey],
+                   [NSValue valueWithPointer:&kB5CCraneDownKey]]) {
+                SBXCraneSwipeGesture *gesture = objc_getAssociatedObject(
+                    iconView, keyValue.pointerValue);
+                [gesture updateEnabledForActiveDirection];
+            }
+        } else {
+            B5CDetachCraneGestures(iconView);
+        }
+    }
+    if (!on) [b5cCranePicker dismissAnimated:NO];
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:kB5CCraneDirectionChanged object:nil];
 }
 static void B5CIconDidMoveToWindow(UIView *self, SEL _cmd) {
     if (b5cOrigIconDidMoveToWindow)
@@ -472,50 +884,27 @@ static void B5CIconDidMoveToWindow(UIView *self, SEL _cmd) {
     if (!b5cIconViews)
         b5cIconViews = [NSHashTable weakObjectsHashTable];
     [b5cIconViews addObject:self];
-    if (MMOnDefaultOff(kB5CCrane))
-        B5CAttachCraneGesture(self);
-    else
-        B5CDetachCraneGesture(self); // 关:不挂/摘掉已有手势
+    if (MMOnDefaultOff(kB5CCrane)) B5CAttachCraneGestures(self);
+    else B5CDetachCraneGestures(self);
 }
 static void B5CInstallCrane(void) {
     Class cls = objc_getClass("SBIconView");
-    if (!cls) return; // 晚加载靠 install 重试/prefschanged 补装
-    MMSwizzle(cls, @selector(didMoveToWindow),
-              (IMP)B5CIconDidMoveToWindow, &b5cOrigIconDidMoveToWindow);
+    if (cls)
+        MMSwizzle(cls, @selector(didMoveToWindow),
+                  (IMP)B5CIconDidMoveToWindow,
+                  &b5cOrigIconDidMoveToWindow);
     B5CRefreshCraneGestures();
 }
 
-@implementation SBXBatch5CObserver
-+ (instancetype)shared {
-    static SBXBatch5CObserver *shared;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ shared = [[SBXBatch5CObserver alloc] init]; });
-    return shared;
-}
-- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)recognizer {
-    return B5CCraneShouldBegin(recognizer);
-}
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer
-    shouldRecognizeSimultaneouslyWithGestureRecognizer:
-        (UIGestureRecognizer *)other {
-    return NO;
-}
-- (void)mm5c_craneSwipe:(UISwipeGestureRecognizer *)recognizer {
-    if (recognizer.state != UIGestureRecognizerStateRecognized) return;
-    B5CCranePresentPicker(recognizer.view);
-}
-@end
-
 #pragma mark - 2. GitFari(仅 Safari,iOS<17.4)
-// WKWebView initWithFrame:configuration: 在 orig 前把内嵌 JS 以
-// WKUserScript(documentStart,mainFrameOnly)加到 configuration 的
-// userContentController;开关关时把此前已注入同一 configuration 的
-// 本脚本摘掉(复用 configuration 新建 webview 不再带脚本;已加载
-// 页面内的 JS 须刷新才消失)。JS 为原包 HelloGitFari 1.1.6
-// dylib 内嵌脚本原文(110699 字节,sha256 8ca9541f…a046bc1),
-// zlib 压缩后 base64 内嵌,首次注入时解压缓存。WebKit 类动态查找,
-// 不硬链。已注入的 configuration 靠查 userScripts 源串防重
-// (Safari 复用 configuration / removeAllUserScripts 后都能自洽)。
+// 原包 ctor:iOS>=17.4 直接返回;否则 MSHookMessageEx 钩 WKWebView
+// initWithFrame:configuration:(唯一钩子,filter 仅 Safari)。hook
+// 在 orig 前取 configuration.userContentController,dispatch_once
+// 单例 WKUserScript(JS 原文 110725 字节含首行注释
+// /* HelloGitFari.GitHub */,sha256 78fc841d…e966,injectionTime
+// documentStart,forMainFrameOnly YES),userScripts 不含该单例才
+// addUserScript:。合并差异:开关关时摘除本单例脚本(私有单删优先,
+// 否则 removeAll 后加回他人脚本),已加载页面须刷新才消失。
 
 static const char *kB5CGitFariJSB64 =
 "eNq0vXtf4syyMPr//hSY18NOti2Dc39getheUHFUHMHL6LhcAQJEQwJJuCm8n/1UVXcnAYIze5/fWesZSTqd7urqund1RxsGViYI"
@@ -1038,7 +1427,7 @@ static const char *kB5CGitFariJSB64 =
 "lsp7JQcJBMKM5j74cxqSrbyrmWVCGocV0B8zOlBwg5fis4NXkhajgSru8Z3IcPYb3CE+u+Zd8fm63cdUimfoE7a2SqiVgh17FNWT"
 "AJIFRKH9G+b4bcWlNKeEAZF3rfsbbpQn9iP685r+mOYmyugIXZ871XwuOQ524wQsCKBRXVGla46Th0K8CmqHIVIAQ46Ts/NCPpve"
 "3wBCxM0DpoiNOLiiqhEZMPkaj10fVceuvq+V2RnrPCgSKhLYvpM8B+Ehc4JkoK51E8Bw8D06ocIMh3/5f/kPR7s=";
-static const NSUInteger kB5CGitFariJSLength = 110699;
+static const NSUInteger kB5CGitFariJSLength = 110699; // 不含首行注释
 
 static NSString *B5CGitFariJS(void) {
     static NSString *js;
@@ -1049,7 +1438,6 @@ static NSString *B5CGitFariJS(void) {
             initWithBase64EncodedString:b64
             options:NSDataBase64DecodingIgnoreUnknownCharacters];
         NSData *raw = nil;
-        // 首选 NSData zlib 解压(算法枚举 Zlib=3,iOS 13+)。
         SEL decompressSel =
             NSSelectorFromString(@"decompressedDataUsingAlgorithm:error:");
         if (zipped && [zipped respondsToSelector:decompressSel]) {
@@ -1058,293 +1446,214 @@ static NSString *B5CGitFariJS(void) {
                     zipped, decompressSel, 3, NULL);
             } @catch (__unused NSException *e) { raw = nil; }
         }
-        if (raw.length != kB5CGitFariJSLength) {
-            // 兜底:Compression 框架 raw deflate(剥 zlib 头 2 字节
-            // 与 Adler32 尾 4 字节),再试整包直解。
-            raw = nil;
-            if (zipped.length > 6) {
-                NSMutableData *buf =
-                    [NSMutableData dataWithLength:kB5CGitFariJSLength];
-                const uint8_t *src = zipped.bytes;
-                size_t out = compression_decode_buffer(
-                    buf.mutableBytes, buf.length, src + 2,
-                    zipped.length - 6, NULL, COMPRESSION_ZLIB);
-                if (out != kB5CGitFariJSLength)
-                    out = compression_decode_buffer(
-                        buf.mutableBytes, buf.length, src,
-                        zipped.length, NULL, COMPRESSION_ZLIB);
-                if (out == kB5CGitFariJSLength) raw = buf;
-            }
+        if (raw.length != kB5CGitFariJSLength && zipped.length > 6) {
+            NSMutableData *buf =
+                [NSMutableData dataWithLength:kB5CGitFariJSLength];
+            const uint8_t *src = zipped.bytes;
+            size_t out = compression_decode_buffer(
+                buf.mutableBytes, buf.length, src + 2,
+                zipped.length - 6, NULL, COMPRESSION_ZLIB);
+            if (out != kB5CGitFariJSLength)
+                out = compression_decode_buffer(
+                    buf.mutableBytes, buf.length, src,
+                    zipped.length, NULL, COMPRESSION_ZLIB);
+            raw = out == kB5CGitFariJSLength ? buf : nil;
         }
         if (raw.length == kB5CGitFariJSLength) {
             NSString *decoded = [[NSString alloc] initWithData:raw
                 encoding:NSUTF8StringEncoding];
-            if ([decoded containsString:@"github.com"]) js = decoded;
+            if ([decoded containsString:@"github.com"])
+                js = [@"/* HelloGitFari.GitHub */\n"
+                    stringByAppendingString:decoded];
         }
     });
     return js;
 }
-static IMP b5cOrigWKInit;
-static void B5CGitFariInject(id configuration) {
-    id controller = B5CMsgId(configuration,
-        NSSelectorFromString(@"userContentController"));
-    if (!controller) return;
-    NSString *js = B5CGitFariJS();
-    if (!js.length) return;
-    id scripts = B5CMsgId(controller,
-        NSSelectorFromString(@"userScripts"));
-    if ([scripts isKindOfClass:[NSArray class]]) {
-        for (id script in scripts) {
-            NSString *source = B5CStr(B5CMsgId(script,
-                NSSelectorFromString(@"source")));
-            if ([source isEqualToString:js]) return; // 已注入防重
-        }
-    }
-    Class scriptCls = objc_getClass("WKUserScript");
-    SEL addSel = NSSelectorFromString(@"addUserScript:");
-    if (!scriptCls || ![controller respondsToSelector:addSel]) return;
-    id script = nil;
-    @try {
-        script = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(
-            [scriptCls alloc],
-            NSSelectorFromString(@"initWithSource:injectionTime:forMainFrameOnly:"),
-            js, 0 /* WKUserScriptInjectionTimeAtDocumentStart */, YES);
-    } @catch (__unused NSException *e) { script = nil; }
-    if (!script) return;
-    @try {
-        ((void (*)(id, SEL, id))objc_msgSend)(controller, addSel, script);
-    } @catch (__unused NSException *e) {}
-}
-// 关时摘除已注入脚本:先试私有单删(removeUserScript:/
-// _removeUserScript:),没有则 removeAllUserScripts 后把非本脚本
-// 按原序加回,不误删 Safari/其它注入的脚本。
-static void B5CGitFariRemoveInjected(id configuration) {
-    id controller = B5CMsgId(configuration,
-        NSSelectorFromString(@"userContentController"));
-    if (!controller) return;
-    NSString *js = B5CGitFariJS();
-    if (!js.length) return;
-    id scripts = B5CMsgId(controller,
-        NSSelectorFromString(@"userScripts"));
-    if (![scripts isKindOfClass:[NSArray class]]) return;
-    NSMutableArray *mine = [NSMutableArray array];
-    NSMutableArray *others = [NSMutableArray array];
-    for (id script in scripts) {
-        NSString *source = B5CStr(B5CMsgId(script,
-            NSSelectorFromString(@"source")));
-        if ([source isEqualToString:js]) [mine addObject:script];
-        else [others addObject:script];
-    }
-    if (!mine.count) return;
-    for (NSString *name in @[@"removeUserScript:",
-                             @"_removeUserScript:"]) {
-        SEL sel = NSSelectorFromString(name);
-        if (![controller respondsToSelector:sel]) continue;
+static id B5CGitFariScript(void) {
+    static id script;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *js = B5CGitFariJS();
+        Class cls = objc_getClass("WKUserScript");
+        if (!js.length || !cls) return;
         @try {
-            for (id script in mine)
-                ((void (*)(id, SEL, id))objc_msgSend)(controller, sel,
-                                                      script);
-            return;
-        } @catch (__unused NSException *e) {}
-    }
-    SEL removeAllSel = NSSelectorFromString(@"removeAllUserScripts");
-    SEL addSel = NSSelectorFromString(@"addUserScript:");
-    if (![controller respondsToSelector:removeAllSel] ||
-        ![controller respondsToSelector:addSel])
-        return;
-    @try {
-        ((void (*)(id, SEL))objc_msgSend)(controller, removeAllSel);
-        for (id script in others)
-            ((void (*)(id, SEL, id))objc_msgSend)(controller, addSel,
-                                                  script);
-    } @catch (__unused NSException *e) {}
+            script = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(
+                [cls alloc],
+                NSSelectorFromString(
+                    @"initWithSource:injectionTime:forMainFrameOnly:"),
+                js, 0, YES);
+        } @catch (__unused NSException *e) { script = nil; }
+    });
+    return script;
 }
+static IMP b5cOrigWKInit;
 static id B5CWKInit(id self, SEL _cmd, CGRect frame, id configuration) {
-    if (configuration) {
-        if (MMOnDefaultOff(kB5CGitFari))
-            B5CGitFariInject(configuration); // orig 前注入
-        else
-            B5CGitFariRemoveInjected(configuration); // 关:摘已注入
+    id controller = B5CMsgId(configuration,
+        NSSelectorFromString(@"userContentController"));
+    id script = B5CGitFariScript();
+    if (controller && script) {
+        id scripts = B5CMsgId(controller,
+            NSSelectorFromString(@"userScripts"));
+        BOOL contained = [scripts respondsToSelector:
+            @selector(containsObject:)] && [scripts containsObject:script];
+        if (MMOnDefaultOff(kB5CGitFari)) {
+            if (!contained) {
+                SEL addSel = NSSelectorFromString(@"addUserScript:");
+                if ([controller respondsToSelector:addSel])
+                    @try {
+                        ((void (*)(id, SEL, id))objc_msgSend)(
+                            controller, addSel, script);
+                    } @catch (__unused NSException *e) {}
+            }
+        } else if (contained) {
+            BOOL removed = NO;
+            for (NSString *name in @[@"removeUserScript:",
+                                     @"_removeUserScript:"]) {
+                SEL sel = NSSelectorFromString(name);
+                if (![controller respondsToSelector:sel]) continue;
+                @try {
+                    ((void (*)(id, SEL, id))objc_msgSend)(
+                        controller, sel, script);
+                    removed = YES;
+                } @catch (__unused NSException *e) {}
+                if (removed) break;
+            }
+            if (!removed && [scripts isKindOfClass:[NSArray class]]) {
+                SEL removeAllSel =
+                    NSSelectorFromString(@"removeAllUserScripts");
+                SEL addSel = NSSelectorFromString(@"addUserScript:");
+                if ([controller respondsToSelector:removeAllSel] &&
+                    [controller respondsToSelector:addSel]) {
+                    @try {
+                        ((void (*)(id, SEL))objc_msgSend)(
+                            controller, removeAllSel);
+                        for (id other in scripts)
+                            if (other != script)
+                                ((void (*)(id, SEL, id))objc_msgSend)(
+                                    controller, addSel, other);
+                    } @catch (__unused NSException *e) {}
+                }
+            }
+        }
     }
     if (b5cOrigWKInit)
         return ((id (*)(id, SEL, CGRect, id))b5cOrigWKInit)(
             self, _cmd, frame, configuration);
     return self;
 }
-static BOOL B5CIOSBelow174(void) {
+static void B5CInstallGitFari(void) {
     NSOperatingSystemVersion v =
         [NSProcessInfo processInfo].operatingSystemVersion;
-    return v.majorVersion < 17 ||
-           (v.majorVersion == 17 && v.minorVersion < 4);
-}
-static void B5CInstallGitFari(void) {
-    if (!B5CIOSBelow174()) return;
+    if (v.majorVersion > 17 ||
+        (v.majorVersion == 17 && v.minorVersion >= 4))
+        return; // 原版 iOS>=17.4 不装钩子
     Class cls = objc_getClass("WKWebView");
-    if (!cls) return; // WebKit 晚加载靠 install 重试补装
-    MMSwizzle(cls, NSSelectorFromString(@"initWithFrame:configuration:"),
-              (IMP)B5CWKInit, &b5cOrigWKInit);
+    if (cls)
+        MMSwizzle(cls, NSSelectorFromString(@"initWithFrame:configuration:"),
+                  (IMP)B5CWKInit, &b5cOrigWKInit);
 }
 
 #pragma mark - 3. AnimationSpeed(SpringBoard)
-// 开=animationSpeedCoefficient(缺键 0.58,钳制 0.1~1.0 与设置页
-// 滑杆统一),写 com.apple.UIKit 的 UIAnimationDragCoefficient。
-// 从未开启不写:本进程没观察到开、且 com.systembox 里没有
-// animationSpeedEnabled 显式键(设置页拨动过才会落键)时,关状态
-// 直接返回,不读不写不 kill,不动别人设的系数。关(曾开启)删键
-// 不写 1.0:CFPreferences 两层 SetValue NULL + Managed plist 摘键,
-// 不留残留键。写入分层尝试:CFPreferencesSetValue(domain
-// com.apple.UIKit,user mobile,anyHost)+CFPreferencesSetAppValue,
-// 同步后直写 Managed Preferences plist
-// (/var/Managed Preferences/mobile/com.apple.UIKit.plist,合并原键),
-// 最后 killall -9 cfprefsd(候选路径)迫使其重读。只在目标值与
-// 当前读回值不同、且与本进程上次已写值不同时才写,避免
-// prefschanged 反复 kill cfprefsd。系数对已运行进程多半不即时
-// 生效,新启动 App/注销后生效。CFPreferences 读回可能被 managed
-// 域遮蔽,故另记上次写值。
+// 原包无 dylib/钩子/filter/偏好键:postinst 把仅含
+// UIAnimationDragCoefficient=0.58 的 plist 整文件 cp 覆盖真实
+// rootfs 的 /var/Managed Preferences/mobile/com.apple.UIKit.plist,
+// chown mobile:mobile、chmod 644、killall -9 cfprefsd;prerm 同法
+// 写回 1.0(不删键)。合并版:开关开写系数(缺键 0.58,钳制
+// 0.1~1.0),关且曾开启写回 1.0 对齐 prerm,从未开启不干预。
+// 路径候选:plain /var/...(宿主 ccMute 同写法)、jbroot/rootfs/var/...
+// 与 /.jbroot-*/rootfs/var/...(原脚本 rootfs 定位),存在的目录都写;
+// 另写 CFPreferences com.apple.UIKit 两层兜底。只在值变化时写+kill。
 
 static double b5cAnimLastWritten = 0;
 static BOOL b5cAnimHasWritten = NO;
-static BOOL b5cAnimEverEnabled = NO; // 本进程观察到开过
+static BOOL b5cAnimEverEnabled = NO;
 
-static BOOL B5CAnimReadCurrent(double *out) {
-    CFStringRef key = CFSTR("UIAnimationDragCoefficient");
-    CFStringRef domain = CFSTR("com.apple.UIKit");
-    CFPropertyListRef value = CFPreferencesCopyValue(
-        key, domain, CFSTR("mobile"), kCFPreferencesAnyHost);
-    if (!value)
-        value = CFPreferencesCopyAppValue(key, domain);
-    if (!value) return NO;
-    BOOL ok = NO;
-    if (CFGetTypeID(value) == CFNumberGetTypeID()) {
-        double v = 0;
-        if (CFNumberGetValue((CFNumberRef)value, kCFNumberDoubleType, &v)) {
-            if (out) *out = v;
-            ok = YES;
-        }
-    } else if (CFGetTypeID(value) == CFStringGetTypeID()) {
-        if (out) *out = [(__bridge NSString *)value doubleValue];
-        ok = YES;
+static NSArray<NSString *> *B5CAnimManagedPaths(void) {
+    NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithObject:
+        @"/var/Managed Preferences/mobile/com.apple.UIKit.plist"];
+    NSString *root = B5CJBRoot();
+    if (root)
+        [paths addObject:[root stringByAppendingString:
+            @"/rootfs/var/Managed Preferences/mobile/"
+             "com.apple.UIKit.plist"]];
+    NSString *bundleDir = @"/var/containers/Bundle/Application";
+    for (NSString *entry in [[NSFileManager defaultManager]
+            contentsOfDirectoryAtPath:bundleDir error:nil]) {
+        if (![entry hasPrefix:@".jbroot-"]) continue;
+        NSString *path = [[bundleDir stringByAppendingPathComponent:entry]
+            stringByAppendingString:
+                @"/rootfs/var/Managed Preferences/mobile/"
+                 "com.apple.UIKit.plist"];
+        if (![paths containsObject:path]) [paths addObject:path];
     }
-    CFRelease(value);
-    return ok;
+    return paths;
 }
-static void B5CAnimWriteManagedPlist(double desired) {
-    NSString *dir = @"/var/Managed Preferences/mobile";
-    NSString *path = [dir stringByAppendingPathComponent:
-                      @"com.apple.UIKit.plist"];
-    NSMutableDictionary *dict = [NSMutableDictionary dictionary];
-    NSData *existing = [NSData dataWithContentsOfFile:path];
-    if (existing) {
-        id parsed = [NSPropertyListSerialization
-            propertyListWithData:existing options:0 format:NULL error:nil];
+static BOOL B5CAnimReadManaged(double *out) {
+    for (NSString *path in B5CAnimManagedPaths()) {
+        id parsed = [NSDictionary dictionaryWithContentsOfFile:path];
+        id value = [parsed isKindOfClass:[NSDictionary class]]
+            ? parsed[@"UIAnimationDragCoefficient"] : nil;
+        if ([value respondsToSelector:@selector(doubleValue)]) {
+            if (out) *out = [value doubleValue];
+            return YES;
+        }
+    }
+    return NO;
+}
+static void B5CAnimWriteManaged(double desired) {
+    // 原版整文件覆盖(目标仅此一键);合并版保留其它键防误伤。
+    for (NSString *path in B5CAnimManagedPaths()) {
+        NSString *dir = path.stringByDeletingLastPathComponent;
+        BOOL isPlain = [path hasPrefix:@"/var/Managed"];
+        if (!isPlain && access(dir.UTF8String, F_OK) != 0) continue;
+        NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+        id parsed = [NSDictionary dictionaryWithContentsOfFile:path];
         if ([parsed isKindOfClass:[NSDictionary class]])
             [dict addEntriesFromDictionary:parsed];
+        dict[@"UIAnimationDragCoefficient"] = @(desired);
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir
+            withIntermediateDirectories:YES attributes:nil error:nil];
+        NSData *data = [NSPropertyListSerialization
+            dataWithPropertyList:dict
+            format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
+        if (data && [data writeToFile:path atomically:YES])
+            chmod(path.UTF8String, 0644);
     }
-    dict[@"UIAnimationDragCoefficient"] = @(desired);
-    [[NSFileManager defaultManager] createDirectoryAtPath:dir
-        withIntermediateDirectories:YES attributes:nil error:nil];
-    NSData *data = [NSPropertyListSerialization
-        dataWithPropertyList:dict
-        format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
-    if (data) [data writeToFile:path atomically:YES];
 }
-static NSString *B5CAnimManagedPlistPath(void) {
-    return @"/var/Managed Preferences/mobile/com.apple.UIKit.plist";
-}
-static BOOL B5CAnimManagedPlistHasKey(void) {
-    NSData *existing =
-        [NSData dataWithContentsOfFile:B5CAnimManagedPlistPath()];
-    if (!existing) return NO;
-    id parsed = [NSPropertyListSerialization
-        propertyListWithData:existing options:0 format:NULL error:nil];
-    return [parsed isKindOfClass:[NSDictionary class]] &&
-           parsed[@"UIAnimationDragCoefficient"] != nil;
-}
-// 关时删键:Managed plist 摘键(摘空删文件),无键不写文件。
-// 返回是否真的改了文件。
-static BOOL B5CAnimDeleteManagedPlistKey(void) {
-    NSString *path = B5CAnimManagedPlistPath();
-    NSData *existing = [NSData dataWithContentsOfFile:path];
-    if (!existing) return NO;
-    id parsed = [NSPropertyListSerialization
-        propertyListWithData:existing options:0 format:NULL error:nil];
-    if (![parsed isKindOfClass:[NSDictionary class]] ||
-        !parsed[@"UIAnimationDragCoefficient"])
-        return NO;
-    NSMutableDictionary *dict = [parsed mutableCopy];
-    [dict removeObjectForKey:@"UIAnimationDragCoefficient"];
-    if (!dict.count) {
-        [[NSFileManager defaultManager] removeItemAtPath:path
-                                                   error:nil];
-        return YES;
-    }
-    NSData *data = [NSPropertyListSerialization
-        dataWithPropertyList:dict
-        format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
-    return data && [data writeToFile:path atomically:YES];
-}
-// 设置页拨动过开关才会在 com.systembox 落显式键(开 true/关
-// false);缺键=从未开启。跨注销靠它判断,不靠本进程记忆。
 static BOOL B5CAnimSwitchKeyExists(void) {
-    CFStringRef key = (__bridge CFStringRef)kB5CAnim;
     CFPropertyListRef value = CFPreferencesCopyValue(
-        key, CFSTR("com.systembox"), CFSTR("mobile"),
-        kCFPreferencesAnyHost);
+        (__bridge CFStringRef)kB5CAnim, CFSTR("com.systembox"),
+        CFSTR("mobile"), kCFPreferencesAnyHost);
     if (!value)
-        value = CFPreferencesCopyAppValue(key, CFSTR("com.systembox"));
+        value = CFPreferencesCopyAppValue(
+            (__bridge CFStringRef)kB5CAnim, CFSTR("com.systembox"));
     if (value) CFRelease(value);
     return value != NULL;
 }
 static void B5CApplyAnimationSpeed(void) {
     if (!B5CIsSB()) return;
     BOOL on = MMOnDefaultOff(kB5CAnim);
+    double desired;
+    if (on) {
+        b5cAnimEverEnabled = YES;
+        desired = MMNumber(kB5CAnimCoeff);
+        if (desired <= 0) desired = 0.58;
+        desired = fmin(fmax(desired, 0.1), 1.0);
+    } else {
+        if (!b5cAnimEverEnabled && !B5CAnimSwitchKeyExists()) return;
+        desired = 1.0; // 对齐 prerm 写回 1.0
+    }
+    double current = 0;
+    BOOL exists = B5CAnimReadManaged(&current);
+    if (exists && fabs(current - desired) < 1e-6 &&
+        b5cAnimHasWritten && fabs(b5cAnimLastWritten - desired) < 1e-6)
+        return;
+    if (b5cAnimHasWritten && fabs(b5cAnimLastWritten - desired) < 1e-6)
+        return;
     CFStringRef key = CFSTR("UIAnimationDragCoefficient");
     CFStringRef domain = CFSTR("com.apple.UIKit");
-    if (!on) {
-        // 从未开启不写:不删别人设的系数,不 kill cfprefsd。
-        if (!b5cAnimEverEnabled && !B5CAnimSwitchKeyExists()) return;
-        double current = 0;
-        BOOL exists = B5CAnimReadCurrent(&current);
-        if (!exists && !b5cAnimHasWritten &&
-            !B5CAnimManagedPlistHasKey()) {
-            b5cAnimEverEnabled = NO; // 已删净,后续关状态不再干预
-            return;
-        }
-        // 关删键,不写 1.0。
-        CFPreferencesSetValue(key, NULL, domain, CFSTR("mobile"),
-                              kCFPreferencesAnyHost);
-        CFPreferencesSynchronize(domain, CFSTR("mobile"),
-                                 kCFPreferencesAnyHost);
-        CFPreferencesSetAppValue(key, NULL, domain);
-        CFPreferencesAppSynchronize(domain);
-        B5CAnimDeleteManagedPlistKey();
-        b5cAnimHasWritten = NO;
-        b5cAnimLastWritten = 0;
-        B5CSpawn(@"/usr/bin/killall",
-                 @[@"killall", @"-9", @"cfprefsd"]);
-        // 删后仍读得到键则保留 EverEnabled,下次 prefschanged 重试;
-        // 删净则清掉,之后外部再设系数不再被本功能删。
-        double verify = 0;
-        if (!B5CAnimReadCurrent(&verify) &&
-            !B5CAnimManagedPlistHasKey())
-            b5cAnimEverEnabled = NO;
-        return;
-    }
-    b5cAnimEverEnabled = YES;
-    double coeff = MMNumber(kB5CAnimCoeff);
-    if (coeff <= 0) coeff = 0.58;
-    coeff = fmin(fmax(coeff, 0.1), 1.0); // 与设置页滑杆 0.1~1.0 统一
-    double current = 0;
-    BOOL exists = B5CAnimReadCurrent(&current);
-    if (exists && fabs(current - coeff) < 1e-6) {
-        b5cAnimLastWritten = coeff;
-        b5cAnimHasWritten = YES;
-        return; // 值未变不写
-    }
-    if (b5cAnimHasWritten && fabs(b5cAnimLastWritten - coeff) < 1e-6)
-        return; // 已写过此值,读回不一致也不重复写/kill
     CFNumberRef number = CFNumberCreate(NULL, kCFNumberDoubleType,
-                                        &coeff);
+                                        &desired);
     if (number) {
         CFPreferencesSetValue(key, number, domain, CFSTR("mobile"),
                               kCFPreferencesAnyHost);
@@ -1354,275 +1663,840 @@ static void B5CApplyAnimationSpeed(void) {
         CFPreferencesAppSynchronize(domain);
         CFRelease(number);
     }
-    B5CAnimWriteManagedPlist(coeff);
-    b5cAnimLastWritten = coeff;
+    B5CAnimWriteManaged(desired);
+    b5cAnimLastWritten = desired;
     b5cAnimHasWritten = YES;
-    B5CSpawn(@"/usr/bin/killall", @[@"killall", @"-9", @"cfprefsd"]);
+    B5CSpawn(@"/usr/bin/killall", @[@"/usr/bin/killall", @"-9",
+                                    @"cfprefsd"]);
 }
 
-#pragma mark - 4. CCRespring + MenuSleep(SpringBoard)
-// 动态创建 CCUIToggleModule 子类 SBXCCRespringModule
-// (objc_allocateClassPair):iconGlyph=arrow.clockwise,isSelected
-// 恒 NO,setSelected:YES(点按)直接注销,长按 contentViewController
-// 的 view 弹菜单:休眠(menuSleepEnabled 开时置顶,不确认、只 post
-// lilliana.reverie.external)/注销/重启/关机/安全模式/软重启/
-// 用户空间,其余每项先确认弹窗(TIPS + 确定要%@吗？)再执行。
-// 注册:正规路径靠 CCSupport 加载 bundle 磁贴,本文件无 bundle,
-// 改为 SpringBoard 内注入——hook CCUIModuleCollection 的
-// moduleIdentifiers(末尾追加本 ID)/metadataForModuleIdentifier:/
-// moduleMetadataByIdentifier/disabledModuleIdentifiers/
-// containsModuleIdentifier:,与 CCUIModuleInstanceManager 的
-// moduleInstanceForIdentifier:(返回本模块单例)。尽力而为:
-// 设置里控制中心列表不会出现此磁贴、位置固定末尾、尺寸靠伪造
-// metadata 的 moduleSize 1x1;若系统版本校验 bundle/metadata
-// 更严导致不显示,仍需补 CCSupport bundle 磁贴(注释即结论)。
-// 开关关时各 hook 全走 orig,磁贴下次重建控制中心时消失;
-// 已创建实例 setSelected/长按亦判开关,不动作。
+#pragma mark - 4. CCRespring + MenuSleep + Reverie(SpringBoard)
+// CCRespring 原包:CCSupport bundle 磁贴(com.skypain.ccrespring,
+// 1x1,expandOnTap=NO)。模块 CCRespring:CCUIToggleModule,init 建
+// 菜单 VC 并 setModule:,iconGlyph/selectedIconGlyph 为 bundle 内
+// icon/icon-selected 图(包内仅 icon@3x.png,selected 取不到为 nil),
+// selectedColor=blue,isSelected 恒 NO,setSelected: 不看参数直接
+// killall SpringBoard(不 waitpid)。菜单 VC:CCUIMenuModuleView
+// Controller,init 设 glyph/selectedGlyph/blue/title=localize
+// (CCRESPRING),viewWillAppear 只 super,preferredExpandedContent
+// Width=CCUIDefaultExpandedContentModuleWidth,buttonTapped:=respring,
+// shouldBeginTransition 调 populateActions 返回 YES,
+// viewWillTransition animateAlongside 里 view setNeedsLayout+
+// layoutIfNeeded。populateActions 依次 addAction:注销
+// arrow.clockwise.circle(直执行)/重启 togglepower/关机
+// power.circle/安全模式 exclamationmark.arrow.triangle.2.
+// circlepath/软重启 power.dotted/重启用户空间
+// arrow.counterclockwise.circle,后五项先确认弹窗(TIPSTITLE/
+// TIPS%@/取消 style1/确认 style2 destructive,present 自
+// keyWindow.rootViewController)。动作:respring/safeMode killall
+// [-SEGV] SpringBoard、reboot/shutdown FBSystemService
+// sharedInstance shutdownAndReboot:YES/NO、ldRestart /usr/bin/
+// ldrestart、rebootUserspace launchctl reboot userspace;spawn
+// 路径 jbroot 化、argv[0] 字面原路径、waitpid(pid,NULL,4)。
+// MenuSleepInject:重试找菜单 VC 类(0.5s x40)钩 populateActions/
+// viewWillAppear:/viewDidAppear:/viewDidDisappear:;确保休眠项
+// (休眠/moon.zzz.fill,handler post lilliana.reverie.external,
+// deliverImmediately)置顶:_menuItems/_visibleMenuItems 同步、
+// arrangedSubviews 移顶、分隔线 unhide、preferredContentSize
+// 高=容器高+77、快照重建防重复。合并版菜单 VC 为自有动态子类,
+// populate 内建上述确保逻辑;menuSleep 关时摘除休眠项恢复 6 项。
+// Reverie:见文件头;偏好 lilliana.reverie(canFastCharge/isEnabled
+// 默认开,sleepLevel 7,wakeLevel 20),合并门控 menuSleepEnabled
+// 默认关,关时摘观察者并恢复飞行/低电量/播放状态。
+// 注册近似(无 bundle):hook CCUIModuleCollection/InstanceManager
+// 注入磁贴 ID com.systembox.ccrespring,设置列表不出现、位置末尾。
 
 static NSString *const kB5CCCModuleID = @"com.systembox.ccrespring";
+static const char *kB5CCCIconB64 =
+"iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAYAAABw4pVUAAAG10lEQVR4nO2c7VUiSRhG3zcCeyKY"
+"JoJpIxiIwDaCbSIQI1iMQIxAJgIxApsIpolAMrCJwL21LUd2pb+g1Kqx7jnPef546utKAw2qEnCK"
+"IMQxghDHCEIcIwhxjCDEMbwV8vz8HIvIGYlFJCGGgqxF5F5V1+IhSrwCEUMR+ZsMpZlcRK5UNReP"
+"8EoIMm6pTPoxR8qY9gIlXoCMB2ooh5EjZUQ7jxLnQcYtlclxzJEypp1GidMgI6XuiA1G6vhzig9C"
+"HqlY7LBGyIB2FiXOggybj44tI3X4UeK6kBl1QWxyg5AJ7SSuC8lF5CexyVJVh+Iorgt5pGKxi9PP"
+"I0reBQ7zjBrK620NQy7VbY2CboUxSuqE2GTD/BHdGdYRS/VIHYpILK8UJGe8e9oKSqzC4hPqmgyl"
+"nrmIXLKRkq6FsXKpDsImS+14yWL+WKrbNJk0Y/YxIzeMXdIHY1UIG8ikkhGRNkoy0oZHC+MtqDNi"
+"k3vmTOlGmDuT7nvZUpCxNuypDWtC2EBCPZCIdGUtIqdsoKTfwJiZiNwSm4xVdS4NMO+EMjIOoSQj"
+"PVCKTSEP1FD6c8PiJ/QbGDOi1mLveWRDYuYr6b0wZybH/xKY8QfaME8dVoSwiZS6I4fyrW7xjD2V"
+"6jpugytVnUoNzBVRj8T0sSyY65zuhS0hM+qCHMpYay4jjB1RuYj8IMewIkPmKem9MNdU7Mk3jLTn"
+"XQFbQnI57tXQlTb/5iZULodfujbEyCjoWpjniYqILX6paiY98EKIgTkSakG+kz6sSMb4BV0L4w+l"
+"elFik5J5v9Gd8UaIgXkiakb+Il34RSaMXdKNMPZU7F6utgy0x+f7So7GwmbOWfSC7gTzxcJvvYik"
+"5AfZZUUWZM6Ya+kIY07luD3UMdIezyO2hCTUb3IIGxYc0Z8Ke5jKnyLEwIYW1Bnpy5V2uFy9N6x/"
+"Ku8j5JT9FXQnbAqJqLX0eyW01I73ld4b1p9Sd8Qq7K/XGff64TbYVEItyHfSxpKkrLekPx3WHlFP"
+"xCb37C+lO6PEKi8bm0r9G8UNmbHQqTgGa59L91dwXRhrzRveOqwL2cLmjJiUxPJKwQIXtJOw5liq"
+"Wyc2WLHXhO6FksAOSJmKnSf3U4QUdC+CkD0gZS7HXbrG2vNStSUIqeFAKeb5cXKoDEMQ0gBSUmpG"
+"vpM2liRDxlqOQEmghRcxJkP5r5wVyaW6TVPQRxOEOEYQ4hhBiGMEIY4RhDhGJyG8yoionyQhJbnn"
+"VcVaArVwZrFUH0dEpCBL7XAjtVUIA2dSfWksIrssyFg7TPKV4Lwi6pakZJeSXHJec2mgUQiDTygj"
+"o46CjDRI+RfOK6IeSELqMFJm9F5qhTB4LN3ufF6pg7fSPwPOzBz0BWljoDWX/CYhXQcvGfwb/eXh"
+"zJ6oiLRxw5lN6Dc0CcmleiLvwkBrjH8VOK+E+k26sNSaj66DEEtwXu8uZEZdkDY2DB7RXx7OrKRO"
+"SBs3nNmEfkOTkFjCk3ovOLOpdPu0caA1V5RaIQYmMBavSR0rMmTwkv7ycF4Rlcvbb1Pucsl5zei9"
+"NAoxMEkm1Yc0J2SXe5IxeEkHXuC8Imou1bv0XTZkwnnNpYFWIVuYKKUSUpIFA68lUAvnFUv1bj0i"
+"Bee1oFvpLCTwMQQhjhGEOEYQ4hhBiGMEIY4RhDhGEOIYQYhjBCGOEYQ4RhDiGEGIYwQhjhGEOEYQ"
+"4hhWhbx8KGM+U87klYKYjy1z8Rj2llJmbwnZMpfqOwVrsYQ1ISzYLPSBRGQfV+rplyHY21QqGfso"
+"yUhd+pM2FhxRj8R0EyP17JHC3lLqjjRRkoFa+H6BLSET6pq0YT5bPqW9gb39phLShrksz+ijsCUk"
+"l47fcmTRVub8KNjbM9WFpdZ8G7EPVg6HNecShCzVISEL6oy0wqKtzPlRsLeuQu7ZWkofhZXDYc2Z"
+"VH811MYv7flvUz8b9jaXbv9iY6wtX4LrghUhBhZeUD9IHRuSsOi1eAT7ioUXI+SE1LFiXwl9NDaF"
+"RFQu+6UYGUMWXdDewd4SKpf9UlbE7K2kj8aakC0sPpPXr1AaFmRua8H7YM6EEuYoqHeBOSIqk2pv"
+"hpIsmHMuFrEu5KN4OaALMiERMZRkRm44qJL2Di+FvMh4IAnZR0FG6qEUX4XcUSlpwlxOzmmv8E4I"
+"MmKp7pt1YaCevarzUciEuiZduETIjPYGH4VMpf5W+P+5Us9u+fsoJKXuSBfOEbKgvcFHIRG1lv1v"
+"0nbZIMP8rFd4J8SAlEza752N1fKbto/ASyEGpEyoa7KPS2TMaO/wVogBKbFU79QTYijIDBlr8RSv"
+"hfyJBCGOEYQ4RhDiGEGIYwQhjvEPUJV+g9ad8cAAAAAASUVORK5CYII=";
+static UIImage *B5CCCIcon(void) {
+    static UIImage *icon;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSData *data = [[NSData alloc] initWithBase64EncodedString:
+            [NSString stringWithUTF8String:kB5CCCIconB64] options:0];
+        icon = [UIImage imageWithData:data scale:3.0];
+    });
+    return icon;
+}
+static NSString *B5CCCLocalize(NSString *key) {
+    static NSDictionary *zh, *en;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        zh = @{@"CCRESPRING": @"快捷电源", @"RESPRING": @"注销",
+               @"REBOOT": @"重启", @"SHUTDOWN": @"关机",
+               @"SAFEMODE": @"安全模式", @"LDRESTART": @"软重启设备",
+               @"REBOOTUSERSPACE": @"重启用户空间",
+               @"TIPSTITLE": @"CCRespring",
+               @"TIPS%@": @"正在进行 %@ 操作\n请确认是否继续操作",
+               @"CANCEL": @"取消", @"CONFIRM": @"确认"};
+        en = @{@"CCRESPRING": @"CCRespring", @"RESPRING": @"Respring",
+               @"REBOOT": @"Reboot", @"SHUTDOWN": @"Shutdown",
+               @"SAFEMODE": @"SafeMode", @"LDRESTART": @"LDRestart",
+               @"REBOOTUSERSPACE": @"RebootUserspace",
+               @"TIPSTITLE": @"CCRespring",
+               @"TIPS%@": @"Operation in progress: %@. \n"
+                           @"Please confirm whether to continue.",
+               @"CANCEL": @"Cancel", @"CONFIRM": @"Confirm"};
+    });
+    NSString *lang = [NSLocale preferredLanguages].firstObject ?: @"en";
+    NSDictionary *dict = [lang hasPrefix:@"zh"] ? zh : en;
+    return dict[key] ?: en[key] ?: key;
+}
 
-typedef NS_ENUM(NSInteger, B5CPowerAction) {
-    B5CPowerRespring, B5CPowerSleep, B5CPowerReboot, B5CPowerShutdown,
-    B5CPowerSafeMode, B5CPowerSoftRestart, B5CPowerUserspace,
-};
-static NSString *B5CPowerTitle(B5CPowerAction action) {
-    switch (action) {
-        case B5CPowerRespring: return @"注销";
-        case B5CPowerSleep: return @"休眠";
-        case B5CPowerReboot: return @"重启";
-        case B5CPowerShutdown: return @"关机";
-        case B5CPowerSafeMode: return @"安全模式";
-        case B5CPowerSoftRestart: return @"软重启";
-        case B5CPowerUserspace: return @"用户空间";
-    }
-    return @"";
-}
-static NSString *B5CPowerMessage(B5CPowerAction action) {
-    return [NSString stringWithFormat:@"确定要%@吗？",
-                     B5CPowerTitle(action)];
-}
-static void B5CPerformPowerAction(B5CPowerAction action) {
-    if (!MMOnDefaultOff(kB5CCCRespring)) return;
-    switch (action) {
-        case B5CPowerRespring:
-            B5CSpawn(@"/usr/bin/killall", @[@"killall", @"SpringBoard"]);
-            break;
-        case B5CPowerSleep:
-            // 只 post 通知,由 Reverie 侧处理休眠;不额外锁屏。
-            if (!MMOnDefaultOff(kB5CMenuSleep)) return;
-            notify_post("lilliana.reverie.external");
-            break;
-        case B5CPowerReboot:
-        case B5CPowerShutdown: {
-            BOOL reboot = action == B5CPowerReboot;
-            Class cls = objc_getClass("FBSystemService");
-            if (!cls) {
-                dlopen("/System/Library/PrivateFrameworks/"
-                       "FrontBoardServices.framework/FrontBoardServices",
-                       RTLD_LAZY);
-                cls = objc_getClass("FBSystemService");
-            }
-            id service = B5CMsgId(cls,
-                NSSelectorFromString(@"sharedInstance"));
-            if (!service) service = B5CMsgId(cls,
-                NSSelectorFromString(@"sharedService"));
-            SEL sel = NSSelectorFromString(@"shutdownAndReboot:");
-            if (service && [service respondsToSelector:sel]) {
-                @try {
-                    ((void (*)(id, SEL, BOOL))objc_msgSend)(
-                        service, sel, reboot);
-                    break;
-                } @catch (__unused NSException *e) {}
-            }
-            // 兜底:FBSSystemService reboot/shutdown(同 MergedBatch4)
-            Class fbsCls = objc_getClass("FBSSystemService");
-            id fbs = B5CMsgId(fbsCls, NSSelectorFromString(@"sharedService"));
-            SEL fbsSel = reboot ? NSSelectorFromString(@"reboot")
-                                : NSSelectorFromString(@"shutdown");
-            if (fbs && [fbs respondsToSelector:fbsSel]) {
-                @try {
-                    ((void (*)(id, SEL))objc_msgSend)(fbs, fbsSel);
-                    break;
-                } @catch (__unused NSException *e) {}
-            }
-            if (reboot) B5CSpawn(@"/sbin/reboot", @[@"reboot"]);
+// ---- Reverie ----
+typedef unsigned int B5CIOConnect;
+typedef B5CIOConnect (*B5CIORegisterFn)(void *, void *, void *,
+                                        B5CIOConnect *);
+static int b5cReverieState; // 0 idle 1 waking 2 guided 3 sleeping 4 manual
+static int b5cReverieVolumeCount;
+static BOOL b5cReverieSavedAirplane, b5cReverieSavedLowPower;
+static BOOL b5cReverieSavedPlaying;
+static B5CIOConnect b5cReverieRootPort;
+static void *b5cReverieNotifyPort;
+static id b5cReverieBatteryObserver;
+static BOOL b5cReverieActive;
+static IMP b5cOrigBacklightTurnOn;
+static IMP b5cOrigVolumeIncrease;
+
+static NSDictionary *B5CReveriePrefs(void) {
+    NSMutableDictionary *prefs = [@{
+        @"canFastCharge": @YES, @"isEnabled": @YES,
+        @"sleepLevel": @7, @"wakeLevel": @20} mutableCopy];
+    for (NSString *path in @[
+            @"/var/mobile/Library/Preferences/lilliana.reverie.plist",
+            @"/var/jb/var/mobile/Library/Preferences/"
+             "lilliana.reverie.plist"]) {
+        id parsed = [NSDictionary dictionaryWithContentsOfFile:path];
+        if ([parsed isKindOfClass:[NSDictionary class]]) {
+            [prefs addEntriesFromDictionary:parsed];
             break;
         }
-        case B5CPowerSafeMode:
-            B5CSpawn(@"/usr/bin/killall",
-                     @[@"killall", @"-SEGV", @"SpringBoard"]);
-            break;
-        case B5CPowerSoftRestart:
-            B5CSpawn(@"/usr/bin/ldrestart", @[@"ldrestart"]);
-            break;
-        case B5CPowerUserspace:
-            if (!B5CSpawn(@"/usr/bin/launchctl",
-                          @[@"launchctl", @"reboot", @"userspace"]))
-                B5CSpawn(@"/bin/launchctl",
-                         @[@"launchctl", @"reboot", @"userspace"]);
-            break;
+    }
+    return prefs;
+}
+static void *B5CIOKitFn(const char *name) {
+    static void *handle;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        handle = dlopen("/System/Library/Frameworks/IOKit.framework/"
+                        "IOKit", RTLD_LAZY);
+    });
+    return handle ? dlsym(handle, name) : NULL;
+}
+static id B5CSharedInstance(NSString *className) {
+    Class cls = objc_getClass(className.UTF8String);
+    return B5CMsgId(cls, NSSelectorFromString(@"sharedInstance"));
+}
+static void B5CGuidedAccess(BOOL enable, void (^completion)(void)) {
+    typedef void (*Fn)(BOOL, void (^)(BOOL));
+    Fn fn = (Fn)dlsym(RTLD_DEFAULT,
+                      "UIAccessibilityRequestGuidedAccessSession");
+    if (fn) fn(enable, ^(__unused BOOL ok) {
+        if (completion) completion();
+    });
+    else if (completion) completion();
+}
+static void B5CReverieWake(void);
+static void B5CReveriePowerCallback(void *refcon, B5CIOConnect service,
+                                    unsigned int messageType,
+                                    void *messageArgument) {
+    if (!b5cReverieRootPort) return;
+    if (messageType == 0x280) { // kIOMessageCanSystemSleep
+        typedef int (*Fn)(B5CIOConnect, long);
+        Fn allow = (Fn)B5CIOKitFn("IOAllowPowerChange");
+        if (allow) allow(b5cReverieRootPort, 0x280);
+    } else if (messageType == 0x320) { // kIOMessageSystemWillSleep
+        typedef int (*Fn)(B5CIOConnect, long);
+        Fn cancel = (Fn)B5CIOKitFn("IOCancelPowerChange");
+        if (cancel) cancel(b5cReverieRootPort, 0x320);
+        typedef int (*SleepFn)(B5CIOConnect);
+        SleepFn sleepFn = (SleepFn)B5CIOKitFn("IOPMSleepSystem");
+        if (sleepFn) sleepFn(b5cReverieRootPort);
     }
 }
-static void B5CPresentPowerConfirm(B5CPowerAction action,
-                                   UIViewController *presenter) {
-    if (!presenter) presenter = B5CPresenter();
-    if (!presenter) return;
+static void B5CReverieEnterSleep(void) {
+    if (!b5cReverieActive) return;
+    id airplane = B5CSharedInstance(@"SBAirplaneModeController");
+    id backlight = B5CSharedInstance(@"SBBacklightController");
+    id lock = B5CSharedInstance(@"SBLockScreenManager");
+    id media = B5CSharedInstance(@"SBMediaController");
+    if (!airplane || !backlight || !lock || !media) return;
+    b5cReverieSavedAirplane = B5CMsgBool(airplane,
+        NSSelectorFromString(@"isInAirplaneMode"));
+    b5cReverieSavedLowPower = [[NSProcessInfo processInfo]
+        isLowPowerModeEnabled];
+    b5cReverieSavedPlaying = B5CMsgBool(media,
+        NSSelectorFromString(@"isPlaying"));
+    Class lowPowerCls = objc_getClass("PSLowPowerModeSettingsDetail");
+    SEL setEnabledSel = NSSelectorFromString(@"setEnabled:");
+    if (lowPowerCls && [lowPowerCls respondsToSelector:setEnabledSel])
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(lowPowerCls,
+                                                setEnabledSel, YES);
+    typedef int (*AggrFn)(B5CIOConnect, unsigned int, unsigned long);
+    AggrFn aggressiveness = (AggrFn)B5CIOKitFn("IOPMSetAggressiveness");
+    if (aggressiveness) aggressiveness(b5cReverieRootPort, 0, 0);
+    SEL airplaneSel = NSSelectorFromString(@"setInAirplaneMode:");
+    if ([airplane respondsToSelector:airplaneSel])
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(airplane, airplaneSel,
+                                                YES);
+    if (!B5CMsgBool(lock, NSSelectorFromString(@"isUILocked"))) {
+        SEL lockSel = NSSelectorFromString(
+            @"lockUIFromSource:withOptions:");
+        if ([lock respondsToSelector:lockSel])
+            ((void (*)(id, SEL, NSInteger, id))objc_msgSend)(
+                lock, lockSel, 2, nil);
+    }
+    if (b5cReverieSavedPlaying) {
+        SEL toggleSel = NSSelectorFromString(
+            @"togglePlayPauseForEventSource:");
+        if ([media respondsToSelector:toggleSel])
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(
+                media, toggleSel, 0);
+    }
+    SEL fadeSel = NSSelectorFromString(
+        @"_startFadeOutAnimationFromLockSource:");
+    if ([backlight respondsToSelector:fadeSel])
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(
+            backlight, fadeSel, 0);
+    B5CGuidedAccess(YES, ^{ b5cReverieState = 2; });
+    [[UIDevice currentDevice] setProximityMonitoringEnabled:NO];
+    B5CIORegisterFn reg = (B5CIORegisterFn)
+        B5CIOKitFn("IORegisterForSystemPower");
+    if (reg) {
+        b5cReverieRootPort = reg(NULL, &b5cReverieNotifyPort,
+                                 (void *)B5CReveriePowerCallback,
+                                 &b5cReverieRootPort);
+        if (b5cReverieRootPort) {
+            typedef int (*SleepFn)(B5CIOConnect);
+            SleepFn sleepFn = (SleepFn)B5CIOKitFn("IOPMSleepSystem");
+            if (sleepFn) sleepFn(b5cReverieRootPort);
+        }
+    }
+}
+static void B5CReverieWake(void) {
+    id airplane = B5CSharedInstance(@"SBAirplaneModeController");
+    id backlight = B5CSharedInstance(@"SBBacklightController");
+    id lock = B5CSharedInstance(@"SBLockScreenManager");
+    id media = B5CSharedInstance(@"SBMediaController");
+    if (airplane && backlight && lock && media) {
+        SEL airplaneSel = NSSelectorFromString(@"setInAirplaneMode:");
+        if ([airplane respondsToSelector:airplaneSel])
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(
+                airplane, airplaneSel, b5cReverieSavedAirplane);
+        Class lowPowerCls = objc_getClass("PSLowPowerModeSettingsDetail");
+        SEL setEnabledSel = NSSelectorFromString(@"setEnabled:");
+        if (lowPowerCls && [lowPowerCls respondsToSelector:setEnabledSel])
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(
+                lowPowerCls, setEnabledSel, b5cReverieSavedLowPower);
+        if (b5cReverieSavedPlaying) {
+            SEL toggleSel = NSSelectorFromString(
+                @"togglePlayPauseForEventSource:");
+            if ([media respondsToSelector:toggleSel])
+                ((void (*)(id, SEL, NSInteger))objc_msgSend)(
+                    media, toggleSel, 0);
+        }
+        SEL turnOnSel = NSSelectorFromString(
+            @"turnOnScreenFullyWithBacklightSource:");
+        if ([backlight respondsToSelector:turnOnSel])
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(
+                backlight, turnOnSel, 0);
+        SEL unlockSel = NSSelectorFromString(
+            @"unlockUIFromSource:withOptions:");
+        if ([lock respondsToSelector:unlockSel])
+            ((void (*)(id, SEL, NSInteger, id))objc_msgSend)(
+                lock, unlockSel, 2, nil);
+    }
+    B5CGuidedAccess(NO, nil);
+    typedef int (*DeregFn)(void **);
+    DeregFn dereg = (DeregFn)B5CIOKitFn("IODeregisterForSystemPower");
+    if (dereg && b5cReverieNotifyPort) dereg(&b5cReverieNotifyPort);
+    b5cReverieNotifyPort = NULL;
+    typedef int (*CloseFn)(B5CIOConnect);
+    CloseFn closeFn = (CloseFn)B5CIOKitFn("IOServiceClose");
+    if (closeFn && b5cReverieRootPort) closeFn(b5cReverieRootPort);
+    b5cReverieRootPort = 0;
+    if (b5cReverieState >= 4) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+            (int64_t)(600 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                b5cReverieState = 2;
+            });
+    }
+}
+static void B5CReverieBatteryChanged(void) {
+    if (!b5cReverieActive) return;
+    NSDictionary *prefs = B5CReveriePrefs();
+    UIDevice *device = [UIDevice currentDevice];
+    if (device.batteryState == UIDeviceBatteryStateCharging &&
+        ![prefs[@"canFastCharge"] boolValue])
+        return;
+    NSInteger level = (NSInteger)(device.batteryLevel * 100);
+    if (level == [prefs[@"sleepLevel"] integerValue] &&
+        (b5cReverieState == 1 || b5cReverieState == 2)) {
+        b5cReverieState = 0;
+        B5CReverieEnterSleep();
+    } else if (level == [prefs[@"wakeLevel"] integerValue] &&
+               (b5cReverieState == 3 || b5cReverieState == 0)) {
+        b5cReverieState = 1;
+        B5CReverieWake();
+    }
+}
+static void B5CReverieExternal(CFNotificationCenterRef center,
+                               void *observer, CFStringRef name,
+                               const void *object,
+                               CFDictionaryRef userInfo) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!b5cReverieActive) return;
+        b5cReverieState = 3;
+        B5CReverieEnterSleep();
+    });
+}
+static void B5CBacklightTurnOn(id self, SEL _cmd, NSInteger source) {
+    if (b5cReverieActive &&
+        (b5cReverieState == 3 || b5cReverieState == 0))
+        return; // 休眠期抑制亮屏(原版)
+    if (b5cOrigBacklightTurnOn)
+        ((void (*)(id, SEL, NSInteger))b5cOrigBacklightTurnOn)(
+            self, _cmd, source);
+}
+static void B5CVolumeIncrease(id self, SEL _cmd, id arg) {
+    if (b5cReverieActive &&
+        (b5cReverieState == 3 || b5cReverieState == 0)) {
+        if (b5cReverieVolumeCount < 4) {
+            b5cReverieVolumeCount++;
+        } else {
+            b5cReverieVolumeCount = 0;
+            b5cReverieState = 4;
+            B5CReverieWake();
+        }
+    }
+    if (b5cOrigVolumeIncrease)
+        ((void (*)(id, SEL, id))b5cOrigVolumeIncrease)(self, _cmd, arg);
+}
+static void B5CInstallReverie(void) {
+    BOOL want = MMOnDefaultOff(kB5CMenuSleep) &&
+                [B5CReveriePrefs()[@"isEnabled"] boolValue];
+    if (want == b5cReverieActive && (want || !b5cReverieBatteryObserver))
+        return;
+    if (want) {
+        Class backlight = objc_getClass("SBBacklightController");
+        if (backlight)
+            MMSwizzle(backlight, NSSelectorFromString(
+                @"turnOnScreenFullyWithBacklightSource:"),
+                (IMP)B5CBacklightTurnOn, &b5cOrigBacklightTurnOn);
+        Class volume = objc_getClass("SBVolumeHardwareButton");
+        if (volume)
+            MMSwizzle(volume, NSSelectorFromString(
+                @"volumeIncreasePress:"),
+                (IMP)B5CVolumeIncrease, &b5cOrigVolumeIncrease);
+        b5cReverieActive = YES;
+        [[UIDevice currentDevice] setBatteryMonitoringEnabled:YES];
+        if (!b5cReverieBatteryObserver)
+            b5cReverieBatteryObserver = [[NSNotificationCenter
+                defaultCenter] addObserverForName:
+                    UIDeviceBatteryLevelDidChangeNotification
+                object:nil queue:nil
+                usingBlock:^(__unused NSNotification *note) {
+                    B5CReverieBatteryChanged();
+                }];
+        // 原版 ctor 后 1.5s 注册 external;合并版开时同延迟注册。
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+            (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!b5cReverieActive) return;
+            CFNotificationCenterAddObserver(
+                CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+                B5CReverieExternal, CFSTR("lilliana.reverie.external"),
+                NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+        });
+    } else {
+        BOOL wasSleeping = b5cReverieState == 2 ||
+                           b5cReverieState == 3;
+        b5cReverieActive = NO;
+        CFNotificationCenterRemoveObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+            CFSTR("lilliana.reverie.external"), NULL);
+        if (b5cReverieBatteryObserver) {
+            [[NSNotificationCenter defaultCenter]
+                removeObserver:b5cReverieBatteryObserver];
+            b5cReverieBatteryObserver = nil;
+        }
+        if (wasSleeping) B5CReverieWake(); // 关恢复:还原状态
+        b5cReverieState = 0;
+        b5cReverieVolumeCount = 0;
+    }
+}
+
+// ---- CC 电源动作 ----
+static void B5CCCRespring(void) {
+    B5CSpawnWait(@"/usr/bin/killall",
+                 @[@"/usr/bin/killall", @"SpringBoard"], YES);
+}
+static void B5CCCShutdownReboot(BOOL reboot) {
+    id service = B5CSharedInstance(@"FBSystemService");
+    SEL sel = NSSelectorFromString(@"shutdownAndReboot:");
+    if (service && [service respondsToSelector:sel])
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(service, sel, reboot);
+}
+static void B5CCCPerformEvent(NSInteger type) {
+    switch (type) {
+        case 0:
+            B5CSpawnWait(@"/usr/bin/killall",
+                @[@"/usr/bin/killall", @"-SEGV", @"SpringBoard"], YES);
+            break;
+        case 1: B5CCCShutdownReboot(YES); break;
+        case 2: B5CCCShutdownReboot(NO); break;
+        case 3:
+            B5CSpawnWait(@"/usr/bin/ldrestart",
+                         @[@"/usr/bin/ldrestart"], YES);
+            break;
+        case 4:
+            B5CSpawnWait(@"/usr/bin/launchctl",
+                @[@"/usr/bin/launchctl", @"reboot", @"userspace"], YES);
+            break;
+        default: break;
+    }
+}
+static void B5CCCShowAlert(id vc, NSInteger type) {
+    NSArray *keys = @[@"SAFEMODE", @"REBOOT", @"SHUTDOWN",
+                      @"LDRESTART", @"REBOOTUSERSPACE"];
+    NSString *arg = type >= 0 && type < (NSInteger)keys.count
+        ? B5CCCLocalize(keys[type]) : @"";
+    NSString *message = [NSString stringWithFormat:
+        B5CCCLocalize(@"TIPS%@"), arg];
     UIAlertController *alert = [UIAlertController
-        alertControllerWithTitle:@"TIPS"
-        message:B5CPowerMessage(action)
-        preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"确定"
+        alertControllerWithTitle:B5CCCLocalize(@"TIPSTITLE")
+        message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction
+        actionWithTitle:B5CCCLocalize(@"CANCEL")
+        style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction
+        actionWithTitle:B5CCCLocalize(@"CONFIRM")
         style:UIAlertActionStyleDestructive
-        handler:^(__unused UIAlertAction *a) {
-            B5CPerformPowerAction(action);
+        handler:^(__unused UIAlertAction *action) {
+            if (MMOnDefaultOff(kB5CCCRespring))
+                B5CCCPerformEvent(type);
         }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消"
-        style:UIAlertActionStyleCancel handler:nil]];
-    [presenter presentViewController:alert animated:YES completion:nil];
-}
-static void B5CPresentPowerMenu(UIViewController *presenter,
-                                UIView *sourceView) {
-    if (!MMOnDefaultOff(kB5CCCRespring)) return;
-    if (!presenter) presenter = B5CPresenter();
-    if (!presenter) return;
-    NSMutableArray<NSNumber *> *actions = [NSMutableArray array];
-    if (MMOnDefaultOff(kB5CMenuSleep))
-        [actions addObject:@(B5CPowerSleep)]; // 休眠置顶
-    [actions addObjectsFromArray:@[@(B5CPowerRespring), @(B5CPowerReboot),
-        @(B5CPowerShutdown), @(B5CPowerSafeMode),
-        @(B5CPowerSoftRestart), @(B5CPowerUserspace)]];
-    UIAlertController *menu = [UIAlertController
-        alertControllerWithTitle:@"注销" message:nil
-        preferredStyle:UIAlertControllerStyleActionSheet];
-    __weak UIViewController *weakPresenter = presenter;
-    for (NSNumber *number in actions) {
-        B5CPowerAction action = (B5CPowerAction)number.integerValue;
-        [menu addAction:[UIAlertAction
-            actionWithTitle:B5CPowerTitle(action)
-            style:UIAlertActionStyleDefault
-            handler:^(__unused UIAlertAction *a) {
-                if (action == B5CPowerSleep) {
-                    B5CPerformPowerAction(action); // 休眠不确认
-                    return;
-                }
-                // 菜单消失动画后再弹确认,避免叠弹失败。
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                 (int64_t)(0.3 * NSEC_PER_SEC)),
-                               dispatch_get_main_queue(), ^{
-                    B5CPresentPowerConfirm(action, weakPresenter);
-                });
-            }]];
-    }
-    [menu addAction:[UIAlertAction actionWithTitle:@"取消"
-        style:UIAlertActionStyleCancel handler:nil]];
-    if (menu.popoverPresentationController && sourceView) {
-        menu.popoverPresentationController.sourceView = sourceView;
-        menu.popoverPresentationController.sourceRect = sourceView.bounds;
-    }
-    [presenter presentViewController:menu animated:YES completion:nil];
+    UIViewController *root = [UIApplication sharedApplication]
+        .keyWindow.rootViewController;
+    [root presentViewController:alert animated:YES completion:nil];
 }
 
-#pragma mark CC 动态模块类
+// ---- MenuSleep 菜单确保逻辑(作用于自有菜单 VC) ----
+static id B5CIvarObject(id obj, const char *name) {
+    if (!obj) return nil;
+    Ivar ivar = class_getInstanceVariable(object_getClass(obj), name);
+    return ivar ? object_getIvar(obj, ivar) : nil;
+}
+static NSString *B5CMenuItemTitle(id item) {
+    if (!item) return nil;
+    id title = nil;
+    if ([item respondsToSelector:NSSelectorFromString(@"title")])
+        title = B5CMsgId(item, NSSelectorFromString(@"title"));
+    if (!title) title = B5CIvarObject(item, "_title");
+    return [title description];
+}
+static BOOL B5CIsSleepItem(id item) {
+    return [B5CMenuItemTitle(item) isEqualToString:@"休眠"];
+}
+static void B5CSyncVisibleMenuItems(id vc, NSArray *menuItems) {
+    Ivar ivar = class_getInstanceVariable(object_getClass(vc),
+                                          "_visibleMenuItems");
+    if (!ivar) return;
+    const char *type = ivar_getTypeEncoding(ivar);
+    if (!type || !type[0] || type[1]) return;
+    char *slot = (char *)(__bridge void *)vc + ivar_getOffset(ivar);
+    NSUInteger count = menuItems.count;
+    switch (type[0]) {
+        case 'q': case 'l': *(long long *)slot = (long long)count; break;
+        case 'Q': case 'L': *(unsigned long long *)slot = count; break;
+        case 'i': *(int *)slot = (int)count; break;
+        case 'I': *(unsigned int *)slot = (unsigned int)count; break;
+        case 's': *(short *)slot = (short)count; break;
+        case 'S': *(unsigned short *)slot = (unsigned short)count; break;
+        case 'c': case 'B': *(char *)slot = (char)(count != 0); break;
+        case 'f': *(float *)slot = (float)count; break;
+        case 'd': *(double *)slot = (double)count; break;
+        default: break;
+    }
+}
+static void B5CStopActivity(id view) {
+    for (UIView *sub in [view subviews]) {
+        if ([sub isKindOfClass:[UIActivityIndicatorView class]]) {
+            [(UIActivityIndicatorView *)sub stopAnimating];
+            sub.hidden = YES;
+        } else {
+            B5CStopActivity(sub);
+        }
+    }
+}
+static void B5CMenuFixup(id vc) {
+    NSMutableArray *menuItems = B5CIvarObject(vc, "_menuItems");
+    UIStackView *container = B5CIvarObject(vc, "_menuItemsContainer");
+    if (![menuItems isKindOfClass:[NSMutableArray class]]) return;
+    BOOL wantSleep = MMOnDefaultOff(kB5CMenuSleep) &&
+                     MMOnDefaultOff(kB5CCCRespring);
+    // 移顶/摘除休眠项(menuItems 与 arrangedSubviews 同步)
+    for (NSInteger i = (NSInteger)menuItems.count - 1; i >= 0; i--) {
+        if (!B5CIsSleepItem(menuItems[i])) continue;
+        id item = menuItems[i];
+        [menuItems removeObjectAtIndex:(NSUInteger)i];
+        if (wantSleep) [menuItems insertObject:item atIndex:0];
+        break;
+    }
+    if ([container isKindOfClass:[UIStackView class]]) {
+        for (UIView *sub in [container.arrangedSubviews copy]) {
+            id item = B5CIvarObject(sub, "_menuItem");
+            if (!B5CIsSleepItem(item)) continue;
+            [container removeArrangedSubview:sub];
+            if (wantSleep) [container insertArrangedSubview:sub
+                                                    atIndex:0];
+            else [sub removeFromSuperview];
+            break;
+        }
+        // 分隔线 unhide(高<=1 且非 label/image/activity)
+        for (UIView *row in container.arrangedSubviews)
+            for (UIView *sub in row.subviews)
+                if (sub.frame.size.height <= 1 &&
+                    ![sub isKindOfClass:[UILabel class]] &&
+                    ![sub isKindOfClass:[UIImageView class]] &&
+                    ![sub isKindOfClass:[UIActivityIndicatorView class]])
+                    sub.hidden = NO;
+    }
+    B5CSyncVisibleMenuItems(vc, menuItems);
+    UIView *view = B5CMsgId(vc, @selector(view));
+    B5CStopActivity(view);
+    if ([container isKindOfClass:[UIView class]] &&
+        container.frame.size.height > 1) {
+        CGFloat height = container.frame.size.height + 77;
+        SEL sizeSel = NSSelectorFromString(@"preferredContentSize");
+        SEL setSizeSel = NSSelectorFromString(@"setPreferredContentSize:");
+        if ([vc respondsToSelector:sizeSel] &&
+            [vc respondsToSelector:setSizeSel]) {
+            CGSize size = ((CGSize (*)(id, SEL))objc_msgSend)(vc, sizeSel);
+            if (fabs(height - size.height) >= 0.5) {
+                size.height = height;
+                ((void (*)(id, SEL, CGSize))objc_msgSend)(
+                    vc, setSizeSel, size);
+                SEL updateSel = NSSelectorFromString(
+                    @"setNeedsUpdateOfPreferredContentSize");
+                if ([vc respondsToSelector:updateSel])
+                    ((void (*)(id, SEL))objc_msgSend)(vc, updateSel);
+            }
+        }
+    }
+}
 
+// ---- CC 动态模块/菜单 VC 类 ----
 static Class b5cCCModuleClass;
+static Class b5cCCMenuVCClass;
 static id b5cCCModuleInstance;
 static id b5cCCMetadata;
-static char kB5CLongPressAttachedKey;
+static __weak id b5cCCMenuVC;
 
-static UIImage *B5CCCIconGlyph(id self, SEL _cmd) {
-    return [UIImage systemImageNamed:@"arrow.clockwise"];
+static id B5CCCModuleInit(id self, SEL _cmd) {
+    struct objc_super superInfo = {self,
+        class_getSuperclass(object_getClass(self))};
+    self = ((id (*)(struct objc_super *, SEL))objc_msgSendSuper)(
+        &superInfo, _cmd);
+    if (self && b5cCCMenuVCClass) {
+        id vc = [[b5cCCMenuVCClass alloc] init];
+        SEL setModuleSel = NSSelectorFromString(@"setModule:");
+        if ([vc respondsToSelector:setModuleSel])
+            ((void (*)(id, SEL, id))objc_msgSend)(vc, setModuleSel, self);
+        objc_setAssociatedObject(self, @selector(contentViewController),
+                                 vc, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return self;
+}
+static id B5CCCContentVC(id self, SEL _cmd) {
+    return objc_getAssociatedObject(self,
+                                    @selector(contentViewController));
+}
+static UIImage *B5CCCIconGlyph(id self, SEL _cmd) { return B5CCCIcon(); }
+static UIImage *B5CCCSelectedIconGlyph(id self, SEL _cmd) {
+    return nil; // 原包 icon-selected 图不存在
+}
+static UIColor *B5CCCSelectedColor(id self, SEL _cmd) {
+    return [UIColor blueColor];
 }
 static BOOL B5CCCIsSelected(id self, SEL _cmd) { return NO; }
-static BOOL B5CCCShouldExpand(id self, SEL _cmd) { return NO; }
 static void B5CCCSetSelected(id self, SEL _cmd, BOOL selected) {
-    // 点按注销:仅响应选中方向,防系统同步状态时误注销。
-    if (!selected) return;
-    B5CPerformPowerAction(B5CPowerRespring);
+    (void)selected; // 原版不看参数
+    if (MMOnDefaultOff(kB5CCCRespring)) B5CSpawn(@"/usr/bin/killall",
+        @[@"/usr/bin/killall", @"SpringBoard"]);
 }
-static void B5CCCLongPress(id self, SEL _cmd,
-                           UILongPressGestureRecognizer *recognizer) {
-    if (recognizer.state != UIGestureRecognizerStateBegan) return;
-    UIViewController *presenter = nil;
-    UIResponder *responder = recognizer.view;
-    while (responder) {
-        if ([responder isKindOfClass:[UIViewController class]]) {
-            presenter = (UIViewController *)responder;
-            break;
+static BOOL B5CCCExpandOnTap(id self, SEL _cmd) {
+    NSNumber *value = objc_getAssociatedObject(self,
+                                               @selector(expandOnTap));
+    return value.boolValue;
+}
+static void B5CCCSetExpandOnTap(id self, SEL _cmd, BOOL value) {
+    objc_setAssociatedObject(self, @selector(expandOnTap), @(value),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static id B5CCCVcInit(id self, SEL _cmd, id nibName, id bundle) {
+    struct objc_super superInfo = {self,
+        class_getSuperclass(object_getClass(self))};
+    self = ((id (*)(struct objc_super *, SEL, id, id))objc_msgSendSuper)(
+        &superInfo, _cmd, nibName, bundle);
+    if (!self) return nil;
+    struct { SEL sel; id arg; } calls[] = {
+        {NSSelectorFromString(@"setGlyphImage:"), B5CCCIcon()},
+        {NSSelectorFromString(@"setSelectedGlyphImage:"), nil},
+        {NSSelectorFromString(@"setSelectedGlyphColor:"),
+         [UIColor blueColor]},
+        {NSSelectorFromString(@"setTitle:"),
+         B5CCCLocalize(@"CCRESPRING")},
+    };
+    for (int i = 0; i < 4; i++)
+        if ([self respondsToSelector:calls[i].sel])
+            ((void (*)(id, SEL, id))objc_msgSend)(self, calls[i].sel,
+                                                  calls[i].arg);
+    b5cCCMenuVC = self;
+    return self;
+}
+static void B5CCCVcViewWillAppear(id self, SEL _cmd, BOOL animated) {
+    struct objc_super superInfo = {self,
+        class_getSuperclass(object_getClass(self))};
+    ((void (*)(struct objc_super *, SEL, BOOL))objc_msgSendSuper)(
+        &superInfo, _cmd, animated);
+    [UIView performWithoutAnimation:^{ B5CMenuFixup(self); }];
+}
+static void B5CCCVcViewDidAppear(id self, SEL _cmd, BOOL animated) {
+    struct objc_super superInfo = {self,
+        class_getSuperclass(object_getClass(self))};
+    ((void (*)(struct objc_super *, SEL, BOOL))objc_msgSendSuper)(
+        &superInfo, _cmd, animated);
+    [UIView performWithoutAnimation:^{ B5CMenuFixup(self); }];
+}
+static void B5CCCVcViewDidDisappear(id self, SEL _cmd, BOOL animated) {
+    struct objc_super superInfo = {self,
+        class_getSuperclass(object_getClass(self))};
+    ((void (*)(struct objc_super *, SEL, BOOL))objc_msgSendSuper)(
+        &superInfo, _cmd, animated);
+    B5CMenuFixup(self);
+}
+static CGFloat B5CCCPreferredWidth(id self, SEL _cmd) {
+    typedef CGFloat (*Fn)(void);
+    Fn fn = (Fn)dlsym(RTLD_DEFAULT,
+                      "CCUIDefaultExpandedContentModuleWidth");
+    return fn ? fn() : 0;
+}
+static void B5CCCButtonTapped(id self, SEL _cmd, id button, id event) {
+    if (MMOnDefaultOff(kB5CCCRespring)) B5CCCRespring();
+}
+static void B5CCCAddAction(id vc, NSString *title, NSString *glyph,
+                           void (^handler)(void)) {
+    SEL sel = NSSelectorFromString(@"addActionWithTitle:glyph:handler:");
+    if (![vc respondsToSelector:sel]) return;
+    UIImage *image = [UIImage systemImageNamed:glyph];
+    ((void (*)(id, SEL, id, id, id))objc_msgSend)(
+        vc, sel, title, image, handler);
+}
+static void B5CCCPopulateActions(id self, SEL _cmd) {
+    if (!MMOnDefaultOff(kB5CCCRespring)) return;
+    NSMutableArray *menuItems = B5CIvarObject(self, "_menuItems");
+    if ([menuItems isKindOfClass:[NSArray class]] &&
+        menuItems.count > 0) {
+        // 已填充:只确保休眠项位置/高度,防重复(MenuSleep 语义)
+        BOOL hasSleep = NO;
+        for (id item in menuItems) hasSleep |= B5CIsSleepItem(item);
+        if (MMOnDefaultOff(kB5CMenuSleep) && !hasSleep) {
+            // 菜单已建后才开休眠:追加后由 fixup 移顶
+            __weak id weakSelf = self;
+            B5CCCAddAction(self, @"休眠", @"moon.zzz.fill", ^{
+                (void)weakSelf;
+                if (MMOnDefaultOff(kB5CMenuSleep))
+                    CFNotificationCenterPostNotification(
+                        CFNotificationCenterGetDarwinNotifyCenter(),
+                        CFSTR("lilliana.reverie.external"), NULL, NULL,
+                        YES);
+            });
         }
-        responder = responder.nextResponder;
+        [UIView performWithoutAnimation:^{ B5CMenuFixup(self); }];
+        return;
     }
-    if ([presenter isKindOfClass:[UIAlertController class]])
-        presenter = nil;
-    B5CPresentPowerMenu(presenter, recognizer.view);
+    __weak id weakSelf = self;
+    if (MMOnDefaultOff(kB5CMenuSleep))
+        B5CCCAddAction(self, @"休眠", @"moon.zzz.fill", ^{
+            (void)weakSelf;
+            if (MMOnDefaultOff(kB5CMenuSleep))
+                CFNotificationCenterPostNotification(
+                    CFNotificationCenterGetDarwinNotifyCenter(),
+                    CFSTR("lilliana.reverie.external"), NULL, NULL, YES);
+        });
+    B5CCCAddAction(self, B5CCCLocalize(@"RESPRING"),
+        @"arrow.clockwise.circle", ^{
+            if (MMOnDefaultOff(kB5CCCRespring)) B5CCCRespring();
+        });
+    struct { NSString *key; NSString *glyph; NSInteger type; } items[] = {
+        {@"REBOOT", @"togglepower", 1},
+        {@"SHUTDOWN", @"power.circle", 2},
+        {@"SAFEMODE",
+         @"exclamationmark.arrow.triangle.2.circlepath", 0},
+        {@"LDRESTART", @"power.dotted", 3},
+        {@"REBOOTUSERSPACE", @"arrow.counterclockwise.circle", 4},
+    };
+    for (int i = 0; i < 5; i++) {
+        NSInteger type = items[i].type;
+        B5CCCAddAction(self, B5CCCLocalize(items[i].key),
+            items[i].glyph, ^{
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    B5CCCShowAlert(weakSelf, type);
+                });
+            });
+    }
+    [UIView performWithoutAnimation:^{ B5CMenuFixup(self); }];
 }
-static BOOL B5CCCSimultaneous(id self, SEL _cmd,
-                              UIGestureRecognizer *recognizer,
-                              UIGestureRecognizer *other) {
+static void B5CCCViewWillTransition(id self, SEL _cmd, CGSize size,
+                                    id coordinator) {
+    struct objc_super superInfo = {self,
+        class_getSuperclass(object_getClass(self))};
+    ((void (*)(struct objc_super *, SEL, CGSize, id))objc_msgSendSuper)(
+        &superInfo, _cmd, size, coordinator);
+    SEL sel = NSSelectorFromString(
+        @"animateAlongsideTransition:completion:");
+    if (coordinator && [coordinator respondsToSelector:sel]) {
+        __weak id weakSelf = self;
+        ((void (*)(id, SEL, id, id))objc_msgSend)(coordinator, sel,
+            ^(__unused id context) {
+                UIView *view = B5CMsgId(weakSelf, @selector(view));
+                [view setNeedsLayout];
+                [view layoutIfNeeded];
+            }, nil);
+    }
+}
+static BOOL B5CCCShouldBeginTransition(id self, SEL _cmd) {
+    B5CCCPopulateActions(self, NSSelectorFromString(@"populateActions"));
     return YES;
 }
-static id B5CCCContentViewController(id self, SEL _cmd) {
-    struct objc_super superInfo = {self, class_getSuperclass([self class])};
-    id vc = nil;
-    @try {
-        vc = ((id (*)(struct objc_super *, SEL))objc_msgSendSuper)(
-            &superInfo, _cmd);
-    } @catch (__unused NSException *e) { vc = nil; }
-    if ([vc isKindOfClass:[UIViewController class]] &&
-        !objc_getAssociatedObject(vc, &kB5CLongPressAttachedKey)) {
-        UIView *view = [(UIViewController *)vc view];
-        if (view) {
-            UILongPressGestureRecognizer *longPress =
-                [[UILongPressGestureRecognizer alloc]
-                    initWithTarget:self
-                            action:NSSelectorFromString(@"mm5c_longPress:")];
-            longPress.minimumPressDuration = 0.45;
-            longPress.delegate = (id<UIGestureRecognizerDelegate>)self;
-            [view addGestureRecognizer:longPress];
-            objc_setAssociatedObject(vc, &kB5CLongPressAttachedKey, [NSNumber numberWithBool:YES],
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-    }
-    return vc;
+static id B5CCCModuleGetter(id self, SEL _cmd) {
+    NSValue *value = objc_getAssociatedObject(self, @selector(module));
+    return value ? value.pointerValue : nil;
 }
-static Class B5CEnsureCCModuleClass(void) {
-    if (b5cCCModuleClass) return b5cCCModuleClass;
-    Class existing = objc_getClass("SBXCCRespringModule");
-    if (existing) { b5cCCModuleClass = existing; return existing; }
-    Class superCls = objc_getClass("CCUIToggleModule");
-    if (!superCls) {
+static void B5CCCModuleSetter(id self, SEL _cmd, id module) {
+    // weak 语义:只存指针不 retain(模块持有 VC)
+    objc_setAssociatedObject(self, @selector(module),
+        module ? [NSValue valueWithPointer:(__bridge void *)module]
+               : nil,
+        OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static BOOL B5CEnsureCCClasses(void) {
+    if (b5cCCModuleClass && b5cCCMenuVCClass) return YES;
+    Class toggleSuper = objc_getClass("CCUIToggleModule");
+    Class menuSuper = objc_getClass("CCUIMenuModuleViewController");
+    if (!toggleSuper || !menuSuper) {
         dlopen("/System/Library/PrivateFrameworks/"
                "ControlCenterUIKit.framework/ControlCenterUIKit",
                RTLD_LAZY);
-        superCls = objc_getClass("CCUIToggleModule");
+        toggleSuper = objc_getClass("CCUIToggleModule");
+        menuSuper = objc_getClass("CCUIMenuModuleViewController");
     }
-    if (!superCls) return nil; // 晚加载靠 install 重试
-    Class cls = objc_allocateClassPair(superCls, "SBXCCRespringModule", 0);
-    if (!cls) return objc_getClass("SBXCCRespringModule");
-    class_addMethod(cls, NSSelectorFromString(@"iconGlyph"),
-                    (IMP)B5CCCIconGlyph, "@@:");
-    class_addMethod(cls, NSSelectorFromString(@"isSelected"),
-                    (IMP)B5CCCIsSelected, "B@:");
-    class_addMethod(cls, NSSelectorFromString(@"setSelected:"),
-                    (IMP)B5CCCSetSelected, "v@:B");
-    class_addMethod(cls, NSSelectorFromString(@"contentViewController"),
-                    (IMP)B5CCCContentViewController, "@@:");
-    class_addMethod(cls, NSSelectorFromString(@"mm5c_longPress:"),
-                    (IMP)B5CCCLongPress, "v@:@");
-    class_addMethod(cls,
-        @selector(gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:),
-        (IMP)B5CCCSimultaneous, "B@:@@");
-    class_addMethod(cls,
-        NSSelectorFromString(@"shouldBeginTransitionToExpandedContentModule"),
-        (IMP)B5CCCShouldExpand, "B@:");
-    objc_registerClassPair(cls);
-    b5cCCModuleClass = cls;
-    return cls;
+    if (!toggleSuper || !menuSuper) return NO;
+    if (!b5cCCMenuVCClass) {
+        Class cls = objc_getClass("SBXCCRespringMenuViewController");
+        if (!cls) {
+            cls = objc_allocateClassPair(menuSuper,
+                "SBXCCRespringMenuViewController", 0);
+            if (!cls) return NO;
+            class_addMethod(cls,
+                NSSelectorFromString(@"initWithNibName:bundle:"),
+                (IMP)B5CCCVcInit, "@@:@@");
+            class_addMethod(cls, @selector(viewWillAppear:),
+                (IMP)B5CCCVcViewWillAppear, "v@:B");
+            class_addMethod(cls, @selector(viewDidAppear:),
+                (IMP)B5CCCVcViewDidAppear, "v@:B");
+            class_addMethod(cls, @selector(viewDidDisappear:),
+                (IMP)B5CCCVcViewDidDisappear, "v@:B");
+            class_addMethod(cls, NSSelectorFromString(
+                @"preferredExpandedContentWidth"),
+                (IMP)B5CCCPreferredWidth, "d@:");
+            class_addMethod(cls, NSSelectorFromString(
+                @"buttonTapped:forEvent:"),
+                (IMP)B5CCCButtonTapped, "v@:@@");
+            class_addMethod(cls, NSSelectorFromString(@"populateActions"),
+                (IMP)B5CCCPopulateActions, "v@:");
+            class_addMethod(cls, NSSelectorFromString(
+                @"viewWillTransitionToSize:withTransitionCoordinator:"),
+                (IMP)B5CCCViewWillTransition,
+                "v@:{CGSize=dd}@");
+            class_addMethod(cls, NSSelectorFromString(
+                @"shouldBeginTransitionToExpandedContentModule"),
+                (IMP)B5CCCShouldBeginTransition, "B@:");
+            class_addMethod(cls, NSSelectorFromString(@"module"),
+                (IMP)B5CCCModuleGetter, "@@:");
+            class_addMethod(cls, NSSelectorFromString(@"setModule:"),
+                (IMP)B5CCCModuleSetter, "v@:@");
+            objc_registerClassPair(cls);
+        }
+        b5cCCMenuVCClass = cls;
+    }
+    if (!b5cCCModuleClass) {
+        Class cls = objc_getClass("SBXCCRespringModule");
+        if (!cls) {
+            cls = objc_allocateClassPair(toggleSuper,
+                                         "SBXCCRespringModule", 0);
+            if (!cls) return NO;
+            class_addMethod(cls, @selector(init),
+                (IMP)B5CCCModuleInit, "@@:");
+            class_addMethod(cls, NSSelectorFromString(
+                @"contentViewController"), (IMP)B5CCCContentVC, "@@:");
+            class_addMethod(cls, NSSelectorFromString(@"iconGlyph"),
+                (IMP)B5CCCIconGlyph, "@@:");
+            class_addMethod(cls, NSSelectorFromString(
+                @"selectedIconGlyph"), (IMP)B5CCCSelectedIconGlyph,
+                "@@:");
+            class_addMethod(cls, NSSelectorFromString(@"selectedColor"),
+                (IMP)B5CCCSelectedColor, "@@:");
+            class_addMethod(cls, NSSelectorFromString(@"isSelected"),
+                (IMP)B5CCCIsSelected, "B@:");
+            class_addMethod(cls, NSSelectorFromString(@"setSelected:"),
+                (IMP)B5CCCSetSelected, "v@:B");
+            class_addMethod(cls, NSSelectorFromString(@"expandOnTap"),
+                (IMP)B5CCCExpandOnTap, "B@:");
+            class_addMethod(cls, NSSelectorFromString(@"setExpandOnTap:"),
+                (IMP)B5CCCSetExpandOnTap, "v@:B");
+            objc_registerClassPair(cls);
+        }
+        b5cCCModuleClass = cls;
+    }
+    return YES;
 }
 static id B5CCCModuleInstance(void) {
     if (b5cCCModuleInstance) return b5cCCModuleInstance;
-    Class cls = B5CEnsureCCModuleClass();
-    if (!cls) return nil;
-    @try { b5cCCModuleInstance = [[cls alloc] init]; }
+    if (!B5CEnsureCCClasses()) return nil;
+    @try { b5cCCModuleInstance = [[b5cCCModuleClass alloc] init]; }
     @catch (__unused NSException *e) { b5cCCModuleInstance = nil; }
     return b5cCCModuleInstance;
 }
@@ -1644,34 +2518,25 @@ static id B5CCCModuleMetadata(void) {
     @try { metadata = [[cls alloc] init]; }
     @catch (__unused NSException *e) { return nil; }
     if (!metadata) return nil;
-    @try {
-        SEL idSel = NSSelectorFromString(@"setModuleIdentifier:");
-        if ([metadata respondsToSelector:idSel])
-            ((void (*)(id, SEL, id))objc_msgSend)(metadata, idSel,
-                                                  kB5CCCModuleID);
-        else
-            [metadata setValue:kB5CCCModuleID forKey:@"moduleIdentifier"];
-    } @catch (__unused NSException *e) {}
-    @try {
-        SEL nameSel = NSSelectorFromString(@"setDisplayName:");
-        if ([metadata respondsToSelector:nameSel])
-            ((void (*)(id, SEL, id))objc_msgSend)(metadata, nameSel,
-                                                  @"注销");
-    } @catch (__unused NSException *e) {}
-    @try {
-        SEL sizeSel = NSSelectorFromString(@"setModuleSize:");
-        if ([metadata respondsToSelector:sizeSel]) {
-            B5CModuleSize size = {1, 1};
-            ((void (*)(id, SEL, B5CModuleSize))objc_msgSend)(
-                metadata, sizeSel, size);
-        }
-    } @catch (__unused NSException *e) {}
+    SEL idSel = NSSelectorFromString(@"setModuleIdentifier:");
+    if ([metadata respondsToSelector:idSel])
+        ((void (*)(id, SEL, id))objc_msgSend)(metadata, idSel,
+                                              kB5CCCModuleID);
+    SEL nameSel = NSSelectorFromString(@"setDisplayName:");
+    if ([metadata respondsToSelector:nameSel])
+        ((void (*)(id, SEL, id))objc_msgSend)(metadata, nameSel,
+            B5CCCLocalize(@"CCRESPRING"));
+    SEL sizeSel = NSSelectorFromString(@"setModuleSize:");
+    if ([metadata respondsToSelector:sizeSel]) {
+        B5CModuleSize size = {1, 1};
+        ((void (*)(id, SEL, B5CModuleSize))objc_msgSend)(
+            metadata, sizeSel, size);
+    }
     b5cCCMetadata = metadata;
     return metadata;
 }
 
-#pragma mark CC 注入 hook
-
+#pragma mark CC 注入 hook(无 bundle 的注册近似)
 static IMP b5cOrigModuleIdentifiers;
 static IMP b5cOrigMetadataForID;
 static IMP b5cOrigMetadataByID;
@@ -1778,7 +2643,7 @@ static id B5CCCInstanceForID(id self, SEL _cmd, id identifier) {
         : nil;
 }
 static void B5CInstallCC(void) {
-    B5CEnsureCCModuleClass(); // 类不存在时 hook 先装,实例懒创建
+    B5CEnsureCCClasses();
     Class collection = objc_getClass("CCUIModuleCollection");
     if (collection) {
         MMSwizzle(collection, NSSelectorFromString(@"moduleIdentifiers"),
@@ -1801,15 +2666,14 @@ static void B5CInstallCC(void) {
         MMSwizzle(manager,
                   NSSelectorFromString(@"moduleInstanceForIdentifier:"),
                   (IMP)B5CCCInstanceForID, &b5cOrigInstanceForID);
+    if (b5cCCMenuVC) B5CMenuFixup(b5cCCMenuVC);
+    B5CInstallReverie();
 }
 
 #pragma mark - 入口(幂等,无 ctor)
-
 static void B5CInstallSBInternal(void) {
     B5CInstallCrane();
     B5CInstallCC();
-    B5CRefreshCraneGestures();
-    // ctor 期不写偏好/kill cfprefsd:app 未就绪延迟应用
     UIApplication *app = [UIApplication sharedApplication];
     if (app && app.windows.count > 0) B5CApplyAnimationSpeed();
     else dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
@@ -1827,7 +2691,7 @@ static void B5CPrefsChanged(CFNotificationCenterRef center, void *observer,
 }
 void MMInstallBatch5C(void) {
     @autoreleasepool {
-        MMGateReload(); // 保证 MMNumber/门控读最新快照
+        MMGateReload();
         if (B5CIsSB()) {
             static dispatch_once_t observerOnce;
             dispatch_once(&observerOnce, ^{
@@ -1838,8 +2702,6 @@ void MMInstallBatch5C(void) {
                     CFNotificationSuspensionBehaviorDeliverImmediately);
             });
             B5CInstallSBInternal();
-            // 私有类晚加载补装(只排一次;各 install 幂等,
-            // 动画系数有值变化守卫,不会重复写/kill cfprefsd)。
             static dispatch_once_t retryOnce;
             dispatch_once(&retryOnce, ^{
                 for (NSNumber *delay in @[@0.5, @2.0, @5.0]) {

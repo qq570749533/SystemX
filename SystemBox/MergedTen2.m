@@ -1,6 +1,6 @@
 // 系统军刀并入十项之二:双指展开清角标(com.fizz.ripple 机制)/
 // 相机镜头锁定(wiki.qaq.lenslock 机制)/闹钟搜索(com.icraze.alarmsearch 机制)。
-// 均干净自写,开关默认开,缺键/读不到=开,显式关才关。
+// 均干净自写;双指清角标默认关(缺键=关),镜头锁定/闹钟搜索默认开。
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -35,6 +35,20 @@ static void MT2ReloadGates(void) {
     }
     for (NSString *key in MT2Keys()) {
         id v = dict ? dict[key] : nil;
+        if ([key isEqualToString:@"rippleEnabled"] && !v) {
+            // 双指清角标默认关:缺键=关,仅 notify gate 显式开(state==2)才开。
+            // 注意设置页 seed/plist default 仍写 true,须宿主同步改(见报告)。
+            static int rippleToken = -1;
+            if (rippleToken == -1 &&
+                notify_register_check("com.systembox.gate.rippleEnabled",
+                                      &rippleToken) != NOTIFY_STATUS_OK)
+                rippleToken = -1;
+            uint64_t st = 0;
+            cache[key] = @(rippleToken != -1 &&
+                notify_get_state(rippleToken, &st) == NOTIFY_STATUS_OK &&
+                st == 2);
+            continue;
+        }
         if ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]]) {
             cache[key] = @([v boolValue]); continue;
         }
@@ -273,6 +287,7 @@ static void MT2ClearBadges(void) {
     }
     [mt2PoppingBadges removeAllObjects];
 }
+static void MT2RippleResetCleanup(void);
 @interface SBXRipplePinch : UIPinchGestureRecognizer
 @property (nonatomic) CGFloat baseSpan;
 @property (nonatomic) CGFloat lastSpan;
@@ -305,6 +320,17 @@ static void MT2ClearBadges(void) {
     }
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    // 原版 touchesEnded 先用含 Ended 的触点更新 span 再 super,
+    // 防快速抬指时 lastSpan 停在上一次 Moved 导致 delta 偏小不触发。
+    NSMutableArray<UITouch *> *active = [NSMutableArray array];
+    for (UITouch *touch in event.allTouches)
+        if (touch.phase != UITouchPhaseCancelled) [active addObject:touch];
+    if (active.count >= 2 && self.tracking) {
+        CGPoint a = [active[0] locationInView:self.view];
+        CGPoint b = [active[1] locationInView:self.view];
+        CGFloat span = hypot(b.x - a.x, b.y - a.y);
+        if (span > 0) self.lastSpan = span;
+    }
     [super touchesEnded:touches withEvent:event];
 }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -313,6 +339,9 @@ static void MT2ClearBadges(void) {
 - (void)reset {
     [super reset];
     self.tracking = NO; self.baseSpan = 0; self.lastSpan = 0;
+    // 原版 reset:停跟随+还原 pan。防 recognizer 被系统 reset
+    // (未走 Ended/Cancelled)时图标位移/pan 禁用残留。
+    MT2RippleResetCleanup();
 }
 @end
 @interface SBXRippleObserver : NSObject <UIGestureRecognizerDelegate>
@@ -488,6 +517,10 @@ static void MT2RestorePans(void) {
     }
     [mt2PanOrigMaxTouches removeAllObjects];
 }
+static void MT2RippleResetCleanup(void) {
+    if (mt2FollowIcons.count) MT2StopFollow(YES);
+    MT2RestorePans();
+}
 static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
     NSMutableArray *badges = [NSMutableArray array];
     NSArray<NSDictionary *> *items = MT2IconOffsets(scrollView, YES, badges);
@@ -640,7 +673,10 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
         mt2FollowTarget = progress > 0 ? 0.9 * progress / (progress + 0.6364) : 0;
     } else if (recognizer.state == UIGestureRecognizerStateEnded) {
         CGFloat delta = recognizer.lastSpan - recognizer.baseSpan;
-        BOOL trigger = delta >= 25 || recognizer.scale > 1.05;
+        // 原版 FIZZSpreadFinish:span 有效时 delta>=40 才触发;
+        // span 无效(<=0)才退回 scale>1.02。
+        BOOL trigger = recognizer.lastSpan > 0 ? delta >= 40
+                                               : recognizer.scale > 1.02;
         CGFloat carried = mt2FollowShare;
         [mt2FollowLink invalidate]; mt2FollowLink = nil;
         if (trigger) {

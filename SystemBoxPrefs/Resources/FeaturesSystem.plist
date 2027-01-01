@@ -260,7 +260,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>左边缘右滑返回/关闭/回桌面。</string>
+			<string>右边缘左滑返回/关闭/回桌面。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -272,7 +272,7 @@
 			<key>key</key>
 			<string>leftPanEnabled</string>
 			<key>label</key>
-			<string>左边缘右滑返回</string>
+			<string>右边缘左滑返回</string>
 			<key>systemImage</key>
 			<string>arrow.uturn.backward</string>
 		</dict>

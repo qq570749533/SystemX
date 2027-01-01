@@ -245,6 +245,7 @@ static BOOL hIndActive[HIndCount];
 static BOOL hIndObserversAdded;
 static BOOL hIndDNDListenerAdded;
 static BOOL hIndWasOn;
+static NSUInteger hIndAnimGen[HIndCount]; // 防 stop 触发 completion 链重启已隐藏圆点
 static int hIndBluetoothState;           // 原版变化检测缓存,初值 0
 
 static const void *kHAnimOver = &kHAnimOver;
@@ -322,17 +323,20 @@ static UIViewPropertyAnimator *HIndAnimator(UIView *dot,
 static void HIndShowDot(NSInteger type) {
     UIView *dot = hIndDots[type];
     if (!dot) return;
+    NSUInteger gen = ++hIndAnimGen[type];
     HIndStopAnimations(dot);
     double size = HIndNativeSize();
     double extra = HIndSize();
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!hIndDots[type]) return;
+        if (!hIndDots[type] || gen != hIndAnimGen[type]) return;
         UIViewPropertyAnimator *over =
             HIndAnimator(dot, kHAnimOver, 0.7);
         [over addAnimations:^{
             HIndApplyDot(dot, 1.0, size * 1.2 + extra);
         }];
-        [over addCompletion:^(__unused UIViewAnimatingPosition pos) {
+        [over addCompletion:^(UIViewAnimatingPosition pos) {
+            if (pos != UIViewAnimatingPositionEnd ||
+                gen != hIndAnimGen[type]) return;
             UIViewPropertyAnimator *normal =
                 objc_getAssociatedObject(dot, kHAnimNormal);
             [normal startAnimation];
@@ -342,7 +346,9 @@ static void HIndShowDot(NSInteger type) {
         [normal addAnimations:^{
             HIndApplyDot(dot, 1.0, size + extra);
         }];
-        [normal addCompletion:^(__unused UIViewAnimatingPosition pos) {
+        [normal addCompletion:^(UIViewAnimatingPosition pos) {
+            if (pos != UIViewAnimatingPositionEnd ||
+                gen != hIndAnimGen[type]) return;
             UIViewPropertyAnimator *rest =
                 objc_getAssociatedObject(dot, kHAnimRest);
             [rest startAnimation];
@@ -358,9 +364,10 @@ static void HIndShowDot(NSInteger type) {
 static void HIndHideDot(NSInteger type) {
     UIView *dot = hIndDots[type];
     if (!dot) return;
+    NSUInteger gen = ++hIndAnimGen[type];
     HIndStopAnimations(dot);
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!hIndDots[type]) return;
+        if (!hIndDots[type] || gen != hIndAnimGen[type]) return;
         UIViewPropertyAnimator *zero =
             HIndAnimator(dot, kHAnimZero, 1.0);
         [zero addAnimations:^{ HIndApplyDot(dot, 0.0, 0.0); }];
@@ -379,6 +386,30 @@ static void HIndSetActive(NSInteger type, BOOL active) {
 
 #pragma mark - Indicators:状态查询(照原版各 update)
 
+static void HIndQueryFlashlight(void) {
+    // 原版只有 FlashlightLevel 通知、无初始查询;宿主开关后开时
+    // 手电已开则圆点不显,故补查控制器 level/flashlightLevel。
+    Class cls = objc_getClass("SBUIFlashlightController");
+    id controller = HMsg(cls, @selector(sharedInstance));
+    BOOL on = hIndActive[HIndFlashlight];
+    SEL levelSel = NSSelectorFromString(@"level");
+    char rt = HReturnType(controller, levelSel);
+    if (rt == 'Q' || rt == 'q' || rt == 'I' || rt == 'i') {
+        NSUInteger level = ((NSUInteger (*)(id, SEL))objc_msgSend)(
+            controller, levelSel);
+        on = level > 0;
+    } else if (controller) {
+        Ivar ivar = class_getInstanceVariable([controller class],
+                                             "_flashlight");
+        id native = nil;
+        if (ivar && ivar_getTypeEncoding(ivar)[0] == '@')
+            native = object_getIvar(controller, ivar);
+        SEL flashSel = NSSelectorFromString(@"flashlightLevel");
+        if (HReturnType(native, flashSel) == 'f')
+            on = ((float (*)(id, SEL))objc_msgSend)(native, flashSel) > 0;
+    }
+    HIndSetActive(HIndFlashlight, on);
+}
 static void HIndQueryRecording(void) {
     HIndSetActive(HIndRecording, [UIScreen mainScreen].isCaptured);
 }
@@ -599,7 +630,7 @@ static BOOL HIndEnsureDots(void) {
     if (created) {
         // 建点后按当前状态补显(手电筒无查询 API,用缓存;
         // DND 由 viewDidAppear/开启刷新查询)。
-        if (hIndActive[HIndFlashlight]) HIndSetActive(HIndFlashlight, YES);
+        HIndQueryFlashlight();
         HIndQueryRecording();
         HIndQueryVPN();
         HIndQueryMute();
@@ -613,6 +644,7 @@ static BOOL HIndEnsureDots(void) {
 static void HIndTeardown(void) {
     HIndRemoveObservers();
     for (NSInteger i = 0; i < HIndCount; i++) {
+        hIndAnimGen[i]++;
         UIView *dot = hIndDots[i];
         if (!dot) continue;
         HIndStopAnimations(dot);
@@ -643,6 +675,7 @@ static void HIndRefresh(void) {
         }
     }
     if (turnedOn && !created) {
+        HIndQueryFlashlight();
         HIndQueryRecording();
         HIndQueryVPN();
         HIndQueryMute();
@@ -855,6 +888,7 @@ static void HInstallIndicators(void) {
     [super didMoveToWindow];
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
     if (self.window) {
+        [center removeObserver:self]; // 防反复进出 window 重复注册
         if (![UIDevice currentDevice].isBatteryMonitoringEnabled)
             [UIDevice currentDevice].batteryMonitoringEnabled = YES;
         [center addObserver:self selector:@selector(updateBatteryData)

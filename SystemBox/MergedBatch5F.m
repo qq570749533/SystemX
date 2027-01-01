@@ -320,37 +320,90 @@ static void FPopLayerParams(NSInteger idx, CGFloat *yOffset,
     *sizeOffset = (CGFloat)MMNumber([p stringByAppendingString:@"SizeOffset"]);
     *curvedness = (CGFloat)MMNumber([p stringByAppendingString:@"Curvedness"]);
 }
-// 显示/隐藏 path:上下各延伸 20 的圆角条(原版曲线端近似),隐藏时
-// 整体移出屏外一侧。
+// 显示/隐藏 path(原版 updatePathsWithFrame:hidden: 精确曲线):
+// h=frame 高,inner=backwards?2:-2,outer=backwards?-5:5,
+// curved=curvedness。showing:move(inner,-20) curve to
+// (outer,h/3) cp(0,h/6+curved)/(0,h/6-curved),line
+// (outer,h-h/3),curve to (inner,h+20)
+// cp(outer,h-h/6+curved)/(0,h-h/6-curved),close。
+// hiding:outer 换 0、首曲线 cp 全 0,其余同。
 static UIBezierPath *FPopPath(CGRect frame, BOOL backwards,
                               CGFloat curvedness, BOOL showing) {
-    CGFloat radius = MAX(0, MIN(12, 2.5 + curvedness));
-    CGRect rect = CGRectMake(0, -20, frame.size.width,
-                             frame.size.height + 40);
-    if (!showing)
-        rect.origin.x += backwards ? frame.size.width : -frame.size.width;
-    return [UIBezierPath bezierPathWithRoundedRect:rect
-                                      cornerRadius:radius];
+    CGFloat h = frame.size.height;
+    CGFloat inner = backwards ? 2 : -2;
+    CGFloat outer = backwards ? -5 : 5;
+    CGFloat third = h / 3;
+    CGFloat sixth = h / 6;
+    UIBezierPath *path = [UIBezierPath bezierPath];
+    [path moveToPoint:CGPointMake(inner, -20)];
+    if (showing) {
+        [path addCurveToPoint:CGPointMake(outer, third)
+                controlPoint1:CGPointMake(0, sixth + curvedness)
+                controlPoint2:CGPointMake(0, sixth - curvedness)];
+        [path addLineToPoint:CGPointMake(outer, h - third)];
+        [path addCurveToPoint:CGPointMake(inner, h + 20)
+                controlPoint1:CGPointMake(outer, h - sixth + curvedness)
+                controlPoint2:CGPointMake(0, h - sixth - curvedness)];
+    } else {
+        [path addCurveToPoint:CGPointMake(0, third)
+                controlPoint1:CGPointZero controlPoint2:CGPointZero];
+        [path addLineToPoint:CGPointMake(0, h - third)];
+        [path addCurveToPoint:CGPointMake(inner, h + 20)
+                controlPoint1:CGPointMake(0, h - sixth + curvedness)
+                controlPoint2:CGPointMake(0, h - sixth - curvedness)];
+    }
+    [path closePath];
+    return path;
+}
+// frame x(原版 setFrame:/setBorderWithShowing:/
+// removeBorderWithTimer:):显示时 x=backwards?W:0(边框
+// 露出),隐藏 0.2s 后 x=backwards?W+bw:-bw(边框移出屏外)。
+static CGFloat FPopFrameX(NSInteger idx, CGFloat width, BOOL showing) {
+    CGFloat bw = (CGFloat)MMNumber(@"popOutBorderWidth");
+    BOOL backwards = (idx == 2) ||
+        ([UIDevice currentDevice].userInterfaceIdiom ==
+             UIUserInterfaceIdiomPad && idx != 2);
+    if (backwards) return showing ? width : width + bw;
+    return showing ? 0 : -bw;
 }
 static void FPopLayoutLayers(void) {
     if (!gPopWindow) return;
     CGRect bounds = gPopWindow.bounds;
     if (CGRectIsEmpty(bounds)) bounds = [UIScreen mainScreen].bounds;
+    BOOL isPad = [UIDevice currentDevice].userInterfaceIdiom ==
+        UIUserInterfaceIdiomPad;
     for (NSInteger i = 0; i < 3; i++) {
         CAShapeLayer *layer = gPopLayers[i];
         if (!layer) continue;
         CGFloat yOff, sizeOff, curved;
         FPopLayerParams(i, &yOff, &sizeOff, &curved);
-        // 音量/电源同公式高度 85+sizeOffset;Y 为 origin 语义,
-        // frame 顶边直接落在表值+YOffset,不再减半高当中心。
-        CGFloat height = MAX(10, 85 + sizeOff);
-        CGFloat originY = FPopOriginY(i, bounds.size.height) + yOff;
-        BOOL backwards = (i == 2);
-        CGRect frame = CGRectMake(backwards ? bounds.size.width - 3 : -2,
-                                  originY, 5, height);
+        // 原版:iPhone 音量 h=85+size,y=表值-2+yOff;电源
+        // h=136+size,y=表值-12+yOff。iPad 硬编码:音量在右
+        // (backwards),volUp y=-5,volDown y=85,h=85+size;
+        // 电源 w=10,h=200,y=-2。iPod touch/iPhone8,4 隐电源。
+        CGFloat height, originY, width = 5;
+        BOOL backwards = (i == 2) || isPad;
+        if (isPad) {
+            if (i == 0)      { height = 85 + sizeOff; originY = -5; }
+            else if (i == 1) { height = 85 + sizeOff; originY = 85; }
+            else             { height = 200; originY = -2; width = 10; }
+        } else if (i == 2) {
+            height = 136 + sizeOff;
+            originY = FPopOriginY(i, bounds.size.height) - 12 + yOff;
+        } else {
+            height = 85 + sizeOff;
+            originY = FPopOriginY(i, bounds.size.height) - 2 + yOff;
+        }
+        CGRect frame = CGRectMake(
+            FPopFrameX(i, bounds.size.width, gPopShowing[i]),
+            originY, width, height);
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         layer.frame = frame;
+        layer.hidden = (i == 2) &&
+            ([[UIDevice currentDevice].model
+                 isEqualToString:@"iPod touch"] ||
+             [FDeviceMachine() containsString:@"iPhone8,4"]);
         layer.fillColor = [UIColor blackColor].CGColor;
         layer.strokeColor =
             [UIColor colorWithWhite:0x5C / 255.0 alpha:1].CGColor;
@@ -365,9 +418,41 @@ static void FPopSetShowing(NSInteger idx, BOOL showing, BOOL animate) {
     if (!layer) return;
     if (gPopShowing[idx] == showing && animate) return;
     gPopShowing[idx] = showing;
+    // 边框:显示立即把 frame x 移到露出位;隐藏 0.2s 后移出
+    // (原版 setBorderWithShowing:/removeBorderWithTimer:)。
+    if (gPopWindow && layer) {
+        CGFloat width = gPopWindow.bounds.size.width;
+        if (width <= 0) width = [UIScreen mainScreen].bounds.size.width;
+        if (showing) {
+            CGRect f = layer.frame;
+            f.origin.x = FPopFrameX(idx, width, YES);
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            layer.frame = f;
+            [CATransaction commit];
+        } else {
+            NSUInteger gen = gPopHideGen[idx];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(0.2 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (gPopShowing[idx] || gPopHideGen[idx] != gen) return;
+                CAShapeLayer *l = gPopLayers[idx];
+                if (!l) return;
+                CGRect f = l.frame;
+                f.origin.x = FPopFrameX(idx, width, NO);
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                l.frame = f;
+                [CATransaction commit];
+            });
+        }
+    }
     CGFloat yOff, sizeOff, curved;
     FPopLayerParams(idx, &yOff, &sizeOff, &curved);
-    UIBezierPath *to = FPopPath(layer.frame, idx == 2, curved, showing);
+    BOOL backwards = (idx == 2) ||
+        ([UIDevice currentDevice].userInterfaceIdiom ==
+             UIUserInterfaceIdiomPad && idx != 2);
+    UIBezierPath *to = FPopPath(layer.frame, backwards, curved, showing);
     if (animate) {
         CABasicAnimation *anim =
             [CABasicAnimation animationWithKeyPath:@"path"];
@@ -417,6 +502,10 @@ static void FPopSetHUDShift(BOOL out) {
     id hudWindow = FMsg(controller, NSSelectorFromString(@"HUDWindow"));
     if (!hudWindow)
         hudWindow = FMsg(controller, NSSelectorFromString(@"hudWindow"));
+    // 原版仅 anyHUDsVisible 时移(不可见时移会残留 transform)。
+    if (out && !FMsgBool(controller,
+            NSSelectorFromString(@"anyHUDsVisible")))
+        return;
     UIView *rootView = FMsg(FMsg(hudWindow,
         @selector(rootViewController)), @selector(view));
     if (![rootView isKindOfClass:[UIView class]]) return;
@@ -514,23 +603,22 @@ static void FPopEnsureWindow(void) {
             gPopLayers[i] = layer;
             [rootVC.view.layer addSublayer:layer];
         }
-        // 隐藏于截图/录屏:disableUpdateMask 私有属性,
-        // setter 签名 v@:i 校验后直调 IMP。
+        // 隐藏于截图/录屏:原版对每个 shape layer 设
+        // disableUpdateMask=0x12(invisibleToScreenCaptures
+        // 缺键默认开),不是 window layer。签名校验后直调。
         SEL maskSel = NSSelectorFromString(@"setDisableUpdateMask:");
-        if (FSignatureMatches([window.layer class], maskSel,
-                              @[@"v", @"i"]) ||
-            FSignatureMatches([window.layer class], maskSel,
-                              @[@"v", @"I"])) {
-            IMP imp = [window.layer methodForSelector:maskSel];
-            ((void (*)(id, SEL, int))imp)(window.layer, maskSel,
-                                          (1 << 1) | (1 << 4));
-        } else if (FSignatureMatches([window.layer class], maskSel,
-                                     @[@"v", @"q"]) ||
-                   FSignatureMatches([window.layer class], maskSel,
-                                     @[@"v", @"Q"])) {
-            IMP imp = [window.layer methodForSelector:maskSel];
-            ((void (*)(id, SEL, NSInteger))imp)(
-                window.layer, maskSel, (1 << 1) | (1 << 4));
+        for (NSInteger i = 0; i < 3; i++) {
+            CALayer *shape = gPopLayers[i];
+            if (!shape) continue;
+            if (FSignatureMatches([shape class], maskSel, @[@"v", @"i"]) ||
+                FSignatureMatches([shape class], maskSel, @[@"v", @"I"])) {
+                IMP imp = [shape methodForSelector:maskSel];
+                ((void (*)(id, SEL, int))imp)(shape, maskSel, 0x12);
+            } else if (FSignatureMatches([shape class], maskSel, @[@"v", @"q"]) ||
+                       FSignatureMatches([shape class], maskSel, @[@"v", @"Q"])) {
+                IMP imp = [shape methodForSelector:maskSel];
+                ((void (*)(id, SEL, NSInteger))imp)(shape, maskSel, 0x12);
+            }
         }
         // makeKey 只在建窗时一次:先记下原 key window 供关时恢复,
         // 后续 ensure/按键不再反复抢 key。
@@ -558,11 +646,10 @@ static void FPopLockButtonDown(id self, SEL _cmd, id arg) {
     BOOL down = FMsgBool(self, NSSelectorFromString(@"isButtonDown"));
     gPopHideGen[2]++;
     FPopSetShowing(2, down, YES);
+    // 原版松开立即隐藏(0.2s 动画);1.5s 定时只用于偏好
+    // 预览,不是按键松开。
     if (down) FPopVibrate();
-    else {
-        if (FOn(@"popOutHapticsOnRelease")) FPopVibrate();
-        FPopScheduleHide(2);
-    }
+    else if (FOn(@"popOutHapticsOnRelease")) FPopVibrate();
 }
 // _handlePhysicalButtonEvent: 返回 BOOL(原 IMP 结果原样返回)。
 static BOOL FPopHandlePhysicalButtonEvent(id self, SEL _cmd, id event) {
@@ -624,7 +711,6 @@ static BOOL FPopHandlePhysicalButtonEvent(id self, SEL _cmd, id event) {
     if (down) FPopVibrate();
     else {
         if (FOn(@"popOutHapticsOnRelease")) FPopVibrate();
-        FPopScheduleHide(idx);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                      (int64_t)(0.05 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
@@ -725,7 +811,7 @@ static void FStoreShowCopyFeedback(UIView *anchorView);
     _copiedValue = [copyValue copy];
     self.valueLabel.text = copyValue;
     self.accessibilityLabel =
-        [NSString stringWithFormat:@"Bundle ID %@", copyValue ?: @""];
+        [NSString stringWithFormat:@"%@ Bundle ID", copyValue ?: @""];
     [self setNeedsLayout];
 }
 - (void)copyTapped {
@@ -1224,6 +1310,8 @@ static BOOL gZoneModuleHooksInstalled = NO;
 static NSInteger gZoneRetryCount = 0;
 static const void *kFZoneTouchBeganKey = &kFZoneTouchBeganKey;
 static BOOL gZoneHandling = NO;
+static CFAbsoluteTime gZoneTouchBeganAt = 0; // 原版全局按下时刻
+static BOOL gZoneRetryScheduled = NO;
 
 static NSString *const kZonePrefsDomain = @"com.iosdump.zoneprefs";
 static NSString *const kZonePrefsPath =
@@ -1414,7 +1502,7 @@ static void FZoneButtonTapped(id self, SEL _cmd, id button, id event) {
         // 按下时刻 per-view:从 button 及其祖先/控制器 view
         // 子树找 touchesBegan 时存的关联值,不用全局变量
         // (多模块/多指时全局会被后一次按下覆盖)。
-        CFAbsoluteTime beganAt = 0;
+        CFAbsoluteTime beganAt = gZoneTouchBeganAt;
         for (id probe = button; probe && beganAt == 0;
              probe = FMsg(probe, @selector(superview))) {
             NSNumber *v = objc_getAssociatedObject(probe,
@@ -1465,11 +1553,16 @@ static void FZoneTouchesBegan(id self, SEL _cmd, NSSet *touches,
     if (gZoneOrigTouchesBegan)
         ((void (*)(id, SEL, NSSet *, UIEvent *))gZoneOrigTouchesBegan)
             (self, _cmd, touches, event);
-    if (FOn(kFZone) && FZoneResponderIsZone(self))
+    if (FOn(kFZone) && FZoneResponderIsZone(self)) {
+        // 原版用全局时刻(buttonTapped 的 view 未必是
+        // touchesBegan 的 view,per-view 找不到会误判短按,
+        // 长按切包失效);per-view 关联保留作兜底。
+        gZoneTouchBeganAt = CFAbsoluteTimeGetCurrent();
         objc_setAssociatedObject(
             self, kFZoneTouchBeganKey,
-            @(CFAbsoluteTimeGetCurrent()),
+            @(gZoneTouchBeganAt),
             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 }
 static BOOL FZoneIsSelected(id self, SEL _cmd) {
     if (!FOn(kFZone))
@@ -1522,14 +1615,16 @@ static void FInstallZone(void) {
                             &gZoneOrigSelectedIconGlyph);
             gZoneModuleHooksInstalled = ok;
             gZoneRetryCount = 0;
-        } else if (gZoneRetryCount < 5) {
-            // Zone 模块晚加载:延迟重试(原版 ctor 多档延迟同理)。
-            gZoneRetryCount++;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                         (int64_t)(2 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{
-                if (!gZoneModuleHooksInstalled) FInstallZone();
-            });
+        } else if (!gZoneRetryScheduled) {
+            // 原版 ctor 多档延迟重试:0.6/1.6/3/6/12s。
+            gZoneRetryScheduled = YES;
+            for (NSNumber *delay in @[@0.6, @1.6, @3, @6, @12]) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                    (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                    dispatch_get_main_queue(), ^{
+                    if (!gZoneModuleHooksInstalled) FInstallZone();
+                });
+            }
         }
     }
 }
@@ -1550,6 +1645,7 @@ static void FInstallZone(void) {
 
 static IMP gKbrcOrigSetRadius = NULL;
 static IMP gKbrcOrigHostLayout = NULL;
+static NSMutableDictionary *gKbrcLayoutOrigByClass = nil;
 static BOOL gKbrcHooksInstalled = NO;
 static NSHashTable *gKbrcHosts = nil; // weak,关开关时逐个恢复
 static const void *kKbrcGlassKey = &kKbrcGlassKey;
@@ -1633,8 +1729,8 @@ static void FKbrcLayoutHost(UIView *host) {
         if (!isBackdrop && !isAssistant) continue;
         if (sub.hidden || sub.alpha < 0.01) continue;
         CGRect r = [sub convertRect:sub.bounds toView:host];
-        if (r.size.height <= 0 ||
-            r.size.width < host.bounds.size.width * 0.5)
+        // 原版面板候选阈值:宽高均 >150。
+        if (r.size.height <= 150 || r.size.width <= 150)
             continue;
         [candidates addObject:sub];
         panel = CGRectIsNull(panel) ? r : CGRectUnion(panel, r);
@@ -1649,8 +1745,21 @@ static void FKbrcLayoutHost(UIView *host) {
     CGFloat hostBottom = CGRectGetMaxY(host.bounds);
     if (fabs(CGRectGetMaxY(panel) - hostBottom) <= 2)
         panel.size.height = hostBottom - panel.origin.y;
-    // 清候选背景(存原色以便恢复)。
-    for (UIView *sub in candidates) {
+    // 清候选背景(存原色以便恢复);候选栏/辅助栏子视图的
+    // 不透明背景一并清(原版清面板内相关视图,否则玻璃被
+    // 候选栏背景盖住),类名命中且与面板相交才清。
+    NSMutableArray *clearViews = [candidates mutableCopy];
+    for (UIView *sub in subs) {
+        if ([clearViews containsObject:sub]) continue;
+        NSString *cls = NSStringFromClass([sub class]).lowercaseString;
+        if (![cls containsString:@"candidate"] &&
+            ![cls containsString:@"assistant"] &&
+            ![cls containsString:@"backdrop"])
+            continue;
+        CGRect r = [sub convertRect:sub.bounds toView:host];
+        if (CGRectIntersectsRect(r, panel)) [clearViews addObject:sub];
+    }
+    for (UIView *sub in clearViews) {
         UIColor *bg = sub.backgroundColor;
         if (bg && CGColorGetAlpha(bg.CGColor) > 0) {
             if (!objc_getAssociatedObject(sub, kKbrcSavedBgKey))
@@ -1751,10 +1860,41 @@ static void FKbrcLayoutHost(UIView *host) {
     [CATransaction commit];
 }
 static void FKbrcHostLayoutSubviews(id self, SEL _cmd) {
-    if (gKbrcOrigHostLayout)
-        ((void (*)(id, SEL))gKbrcOrigHostLayout)(self, _cmd);
-    if ([self isKindOfClass:[UIView class]])
+    // 按具体类找原 IMP(子类 override 时原 IMP 是子类自己的,
+    // 不能共用基类槽,否则递归/漏调)。
+    IMP orig = NULL;
+    Class cls = [self class];
+    while (cls && !orig) {
+        NSValue *v = gKbrcLayoutOrigByClass[NSStringFromClass(cls)];
+        if (v) orig = (IMP)[v pointerValue];
+        cls = class_getSuperclass(cls);
+    }
+    if (!orig || orig == (IMP)FKbrcHostLayoutSubviews)
+        orig = gKbrcOrigHostLayout;
+    if (orig && orig != (IMP)FKbrcHostLayoutSubviews)
+        ((void (*)(id, SEL))orig)(self, _cmd);
+    if ([self isKindOfClass:[UIView class]]) {
+        // 原版懒 hook 具体子类 layoutSubviews(子类 override
+        // 不调 super 时基类 hook 触发不了,玻璃失效)。
+        Class concrete = [self class];
+        Class hostClass = objc_getClass("UIInputSetHostView");
+        if (hostClass && concrete != hostClass &&
+            [concrete isSubclassOfClass:hostClass] &&
+            !gKbrcLayoutOrigByClass[NSStringFromClass(concrete)] &&
+            FSignatureMatches(concrete, @selector(layoutSubviews),
+                              @[@"v"])) {
+            IMP subOrig = NULL;
+            if (MMSwizzle(concrete, @selector(layoutSubviews),
+                          (IMP)FKbrcHostLayoutSubviews, &subOrig) &&
+                subOrig) {
+                if (!gKbrcLayoutOrigByClass)
+                    gKbrcLayoutOrigByClass = [NSMutableDictionary dictionary];
+                gKbrcLayoutOrigByClass[NSStringFromClass(concrete)] =
+                    [NSValue valueWithPointer:(void *)subOrig];
+            }
+        }
         FKbrcLayoutHost((UIView *)self);
+    }
 }
 static void FInstallKbrc(void) {
     // 关开关主动 restore 全部已改 host(不等下次 layoutSubviews;

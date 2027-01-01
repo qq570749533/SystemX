@@ -2408,6 +2408,11 @@ static BOOL MM5IParsePercentage(NSString *text, float *out) {
     [self collapse];
     [_pollTimer invalidate];
     _pollTimer = nil;
+    [_collapseTimer invalidate];
+    _collapseTimer = nil;
+    _expanded = NO;
+    _panel.hidden = YES;
+    _backdrop.hidden = YES;
     _window.hidden = YES;
     if (_previousKeyWindow) [_previousKeyWindow makeKeyWindow];
     _previousKeyWindow = nil;
@@ -2551,13 +2556,15 @@ static BOOL MM5IParsePercentage(NSString *text, float *out) {
     }
     if (_panel.superview != host) {
         [self detach];
-        for (UIView *subview in host.subviews) {
-            if (subview == _panel) continue;
-            if (![_hiddenViews objectForKey:subview])
-                [_hiddenViews setObject:@(subview.hidden) forKey:subview];
-            subview.hidden = YES;
-        }
         [host addSubview:_panel];
+    }
+    // 每次 attach 都隐藏原生子视图:同 host 重复 layout 时新加入的
+    // 子视图也要藏,原始 hidden 只记首次,detach 精确恢复。
+    for (UIView *subview in host.subviews) {
+        if (subview == _panel) continue;
+        if (![_hiddenViews objectForKey:subview])
+            [_hiddenViews setObject:@(subview.hidden) forKey:subview];
+        subview.hidden = YES;
     }
     [[MM5IBeamClient shared] refresh];
     _panel.frame = host.bounds;
