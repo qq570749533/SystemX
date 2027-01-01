@@ -29,7 +29,7 @@
 #import <string.h>
 #import <sys/stat.h>
 #import <unistd.h>
-#import <wait.h>
+#import <sys/wait.h>
 #import "MergedMore.h"
 
 void MMInstallBatch5C(void);
