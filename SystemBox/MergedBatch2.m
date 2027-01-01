@@ -381,13 +381,27 @@ static void MM2ONLInstallStackTap(id group, id view) {
     // UITapGestureRecognizer(target=group, onl_handleStackGroupTap:),
     // cancels/delays 全 NO,关联对象防重复。旧版只加了 handler 方法
     // 没挂手势,折叠堆叠点按无反应根因。
-    if (!MM2ONLOn() || MM2OSMajor() != 16) return;
     if (!group || ![view isKindOfClass:[UIView class]]) return; // handler 内再判堆叠
-    if (objc_getAssociatedObject(view, MM2ONLTapKey)) return;
+    id existing = objc_getAssociatedObject(view, MM2ONLTapKey);
+    if (!MM2ONLOn() || MM2OSMajor() != 16) {
+        // 关开关必须摘掉已挂手势:残留手势取消触摸会让通知点不动
+        if ([existing isKindOfClass:[UIGestureRecognizer class]])
+            [(UIView *)view removeGestureRecognizer:existing];
+        objc_setAssociatedObject(view, MM2ONLTapKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if ([existing isKindOfClass:[UIGestureRecognizer class]]) {
+        ((UIGestureRecognizer *)existing).cancelsTouchesInView = NO;
+        return;
+    }
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
         initWithTarget:group
                 action:NSSelectorFromString(@"onl_handleStackGroupTap:")];
-    tap.cancelsTouchesInView = YES; // 折叠时取消触摸,防同一次点按点进通知;展开后 Sync 改回 NO
+    // 照原版 cancels/delays 全 NO:同一次点按靠 ExpandedCollapsedStackTap
+    // 标记+ShouldDefault 吞默认打开。YES 会取消系统触摸,堆叠判定对不上
+    // 时 handler 早退、系统也收不到点按,多通知点按完全无反应(真机实锤)。
+    tap.cancelsTouchesInView = NO;
     tap.delaysTouchesBegan = NO;
     tap.delaysTouchesEnded = NO;
     [(UIView *)view addGestureRecognizer:tap];
@@ -429,6 +443,14 @@ static BOOL MM2ONLRawIsGrouped(id group) {
     if (MM2ONLOrigIsGrouped) return ((BOOL (*)(id, SEL))MM2ONLOrigIsGrouped)(group, @selector(isGrouped));
     return MM2Bool(group, NSSelectorFromString(@"isGrouped"));
 }
+// 点按路径专用堆叠判定:折叠状态下 orderedRequests 可能只剩首条
+// (其余被 coalescing 收起),只看 count>1 会误判单条,handler 早退
+// 且 ShouldDefault 放行,点按无反应。raw isGrouped 为折叠即按堆叠处理。
+static BOOL MM2ONLLooksStacked(id group) {
+    if (!group || ![group respondsToSelector:
+            NSSelectorFromString(@"orderedRequests")]) return NO;
+    return MM2ONLIsStack(group) || MM2ONLRawIsGrouped(group);
+}
 // 锁屏重新出现时: bump generation 并把未被用户展开的堆叠重新折叠
 static void MM2ONLRevealAll(void) {
     MM2ONLBumpGeneration();
@@ -444,13 +466,10 @@ static void MM2ONLRevealAll(void) {
     }
 }
 static void MM2ONLSyncGroupNow(id group) {
-    if (!group || !MM2ONLOn()) return;
-    { id v=MM2Ivar(group,"_groupListView"); if(v) MM2ONLInstallStackTap(group,v);
-      // 折叠堆叠:手势取消触摸只展开不点进(原生行为);已展开:不取消,点单条打开
-      id tap = [v isKindOfClass:[UIView class]] ? objc_getAssociatedObject(v, MM2ONLTapKey) : nil;
-      if ([tap isKindOfClass:[UIGestureRecognizer class]])
-          ((UIGestureRecognizer *)tap).cancelsTouchesInView =
-              MM2ONLIsStack(group) && !MM2ONLUserExpanded(group); }
+    if (!group) return;
+    // 开关关时也要同步一次:InstallStackTap 内摘掉残留手势
+    { id v=MM2Ivar(group,"_groupListView"); if(v) MM2ONLInstallStackTap(group,v); }
+    if (!MM2ONLOn()) return;
     if (!MM2ONLIsStack(group)) return;
     BOOL expanded = MM2ONLUserExpanded(group);
     BOOL changed = NO;
@@ -657,7 +676,7 @@ static void MM2ONLTapExpand(id self, SEL _cmd, id req) {
     }
 }
 static BOOL MM2ONLShouldDefault(id self, SEL _cmd, id vc) {
-    if (MM2ONLOn() && MM2ONLIsStack(self) && !MM2ONLUserExpanded(self))
+    if (MM2ONLOn() && MM2ONLLooksStacked(self) && !MM2ONLUserExpanded(self))
         return NO; // 折叠堆叠点按先展开,不直接打开
     return MM2ONLOrigShouldDefault
         ? ((BOOL (*)(id, SEL, id))MM2ONLOrigShouldDefault)(self, _cmd, vc) : NO;
@@ -669,7 +688,7 @@ static void MM2ONLHandleTapVC(id self, SEL _cmd, id vc) {
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return; // 刚由堆叠点按展开,同一次点按不打开
     }
-    if (MM2ONLOn() && MM2ONLIsStack(self) && !MM2ONLUserExpanded(self)) {
+    if (MM2ONLOn() && MM2ONLLooksStacked(self) && !MM2ONLUserExpanded(self)) {
         MM2ONLAllowExpansionBriefly(self);
         MM2ONLMarkExpanded(self);
         if ([self respondsToSelector:NSSelectorFromString(@"setGrouped:animated:")]) {
@@ -685,7 +704,7 @@ static void MM2ONLHandleTapVC(id self, SEL _cmd, id vc) {
 static void MM2ONLStackGroupTap(id self, SEL _cmd, id sender) {
     // 原版:只展开折叠堆叠(已展开时点按走单条通知打开,不折叠);
     // 置 ExpandedCollapsedStackTap 吞掉同一次点按的默认打开,0.3s 清除。
-    if (!MM2ONLOn() || !MM2ONLIsStack(self) || MM2ONLUserExpanded(self))
+    if (!MM2ONLOn() || !MM2ONLLooksStacked(self) || MM2ONLUserExpanded(self))
         return;
     MM2ONLAllowExpansionBriefly(self);
     MM2ONLMarkExpanded(self);
@@ -855,7 +874,7 @@ static id MM2ONLGroupForComponent(id component) {
     return MM2ONLGroupForRequest(req);
 }
 static BOOL MM2ONLExpandIfCollapsed(id group) {
-    if (!MM2ONLOn() || !group || !MM2ONLIsStack(group) ||
+    if (!MM2ONLOn() || !group || !MM2ONLLooksStacked(group) ||
         MM2ONLUserExpanded(group)) return NO;
     MM2ONLAllowExpansionBriefly(group);
     MM2ONLMarkExpanded(group);
