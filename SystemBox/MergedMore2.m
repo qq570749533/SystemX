@@ -714,7 +714,7 @@ static void MM2ProbeCamera(NSString *where) {
             gravity = ((id (*)(id, SEL))objc_msgSend)(
                 layer, NSSelectorFromString(@"videoGravity")) ?: @"-";
         NSString *text = [NSString stringWithFormat:
-            @"PROBE CI174 %@ mode=%ld last=%ld fsP=%d fsV=%d should=%d mute=%d wx=%d\n"
+            @"PROBE CI175 %@ mode=%ld last=%ld fsP=%d fsV=%d should=%d mute=%d wx=%d\n"
             @"vc=%@ view=%@\nfinder=%@ %@\nclip=%@ %@\ncontent=%@ %@\n"
             @"preview=%@ %@ vp=%@\nvideoPreview=%@ %@ layer=%@ %@ g=%@",
             where, (long)MM2CurrentCaptureMode(), (long)mm2LastCaptureMode,
@@ -1715,6 +1715,7 @@ static BOOL MM2MethodFirstArgBool(Class cls, SEL sel) {
     return type[0] == 'B' || type[0] == 'c';
 }
 static BOOL MM2ShutterSound(id self, SEL _cmd) {
+    MMGateReload(); // 拍照前现读开关,关静音立即恢复不靠缓存
     if (mm2AudioProcess != 2) // CI172 微信内不打日志(隔离变量)
     MM2ProbeLog([NSString stringWithFormat:
         @"shutterSound getter proc=%d mute=%d wx=%d",
@@ -1729,6 +1730,7 @@ static BOOL MM2ShutterSound(id self, SEL _cmd) {
 static void MM2ShutterSoundVoid(id self, SEL _cmd) {
     // pscamera 原版 replacement 只有一条 ret(void 空实现,不调 orig)。
     // 真机签名若为 void,旧版 BOOL 守卫会拒绝安装,快门声恒响。
+    MMGateReload(); // 拍照前现读开关,关静音立即恢复不靠缓存
     if (mm2AudioProcess != 2)
     MM2ProbeLog([NSString stringWithFormat:
         @"shutterSound(void) proc=%d mute=%d wx=%d",
@@ -1954,12 +1956,14 @@ static BOOL MM2SoundIDMuted(uint32_t sid) {
     if (mm2AudioProcess == 2)
         return (inRange || registered) && MM2WeChatMuteOn();
     // 3=SpringBoard:录像开始/结束与微信快门提示音可能由系统
-    // 代播,不在相机/微信进程内(两进程内钩子都吞不到,真机实锤
-    // 拍照靠 shutterSound 静音、录像/微信仍响)。任一静音开关
-    // 开即吞 1108-1120/登记 ID。
+    // 代播。CI174 真机完美后用户关「禁用快门提示音」拍照仍无
+    // 声:此处旧版任一开关开即吞,微信静音开着就把系统相机
+    // 快门也吞了,两开关不独立。现两开关都开才在 SB 吞;只开
+    // 一个时靠该进程内钩子静音(相机/微信内 MSHookFunction
+    // CI174 均已验证),关掉的那个恢复声音。
     if (mm2AudioProcess == 3)
         return (inRange || registered) &&
-               (MM2ShutterMuteOn() || MM2WeChatMuteOn());
+               (MM2ShutterMuteOn() && MM2WeChatMuteOn());
     return NO;
 }
 // fishhook 在 arm64e __auth_got 里存回的 orig 指针带该 GOT 槽位
@@ -1986,6 +1990,7 @@ static void MM2ProbeSoundID(uint32_t sid, const char *fn) {
         mm2AudioProcess, MM2SoundIDMuted(sid)]);
 }
 static void MM2PlaySystemSound(uint32_t sid) {
+    if (mm2AudioProcess != 2) MMGateReload();
     MM2ProbeSoundID(sid, "play");
     if (MM2SoundIDMuted(sid)) return;
     void (*orig)(uint32_t) =
@@ -1994,6 +1999,7 @@ static void MM2PlaySystemSound(uint32_t sid) {
 }
 static void MM2PlaySystemSoundWithCompletion(uint32_t sid,
                                              MM2SoundCompletion completion) {
+    if (mm2AudioProcess != 2) MMGateReload();
     MM2ProbeSoundID(sid, "playWC");
     if (MM2SoundIDMuted(sid)) {
         if (completion)
@@ -2006,6 +2012,7 @@ static void MM2PlaySystemSoundWithCompletion(uint32_t sid,
     if (orig) orig(sid, completion);
 }
 static void MM2PlayAlertSound(uint32_t sid) {
+    if (mm2AudioProcess != 2) MMGateReload();
     MM2ProbeSoundID(sid, "alert");
     if (MM2SoundIDMuted(sid)) return;
     void (*orig)(uint32_t) =
@@ -2014,6 +2021,7 @@ static void MM2PlayAlertSound(uint32_t sid) {
 }
 static void MM2PlayAlertSoundWithCompletion(uint32_t sid,
                                             MM2SoundCompletion completion) {
+    if (mm2AudioProcess != 2) MMGateReload();
     if (MM2SoundIDMuted(sid)) {
         if (completion)
             dispatch_async(dispatch_get_main_queue(), ^{ completion(); });
@@ -2032,7 +2040,7 @@ static int32_t MM2CreateSystemSoundID(CFURLRef url, uint32_t *outID) {
     BOOL muteOn = (mm2AudioProcess == 1 && MM2ShutterMuteOn()) ||
                   (mm2AudioProcess == 2 && MM2WeChatMuteOn()) ||
                   (mm2AudioProcess == 3 &&
-                   (MM2ShutterMuteOn() || MM2WeChatMuteOn()));
+                   (MM2ShutterMuteOn() && MM2WeChatMuteOn()));
     if (muteOn && url && outID && *outID &&
         mm2RegisteredSoundCount < 16) {
         NSString *path = [(__bridge NSURL *)url path].lowercaseString;
@@ -4287,7 +4295,7 @@ void MMInstallMore2(void) {
         [bundleID isEqualToString:@"com.apple.camera"] ||
         [bundleID isEqualToString:@"com.tencent.xin"])
     MM2ProbeLog([NSString stringWithFormat:
-        @"install CI174 bundle=%@ fsP=%d fsV=%d mute=%d wx=%d finder=%d fsFinder=%d "
+        @"install CI175 bundle=%@ fsP=%d fsV=%d mute=%d wx=%d finder=%d fsFinder=%d "
         @"preview=%d videoPreview=%d photoSettings=%d photoOutput=%d",
         bundleID, MM2FullscreenPhotoOn(), MM2FullscreenVideoOn(),
         MM2ShutterMuteOn(), MM2WeChatMuteOn(),
@@ -4306,7 +4314,7 @@ void MMInstallMore2(void) {
         MM2InstallResumeRec();
         // 进相机即显示探针(独立窗口,scene 未就绪靠重试补建)
         MM2ProbeShow(nil, [NSString stringWithFormat:
-            @"PROBE CI174 install camera fsP=%d fsV=%d mute=%d wx=%d mode=%ld",
+            @"PROBE CI175 install camera fsP=%d fsV=%d mute=%d wx=%d mode=%ld",
             MM2FullscreenPhotoOn(), MM2FullscreenVideoOn(),
             MM2ShutterMuteOn(), MM2WeChatMuteOn(),
             (long)MM2CurrentCaptureMode()]);
