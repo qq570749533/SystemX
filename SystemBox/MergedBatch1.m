@@ -925,24 +925,28 @@ B1_WRAPID(B1STWifiActiveColor, "STUIStatusBarWifiSignalView", "setActiveColor:")
 B1_WRAPID(B1STWifiStyle, "STUIStatusBarWifiSignalView", "applyStyleAttributes:")
 B1_WRAP0(B1STWifiLayout, "STUIStatusBarWifiSignalView", "layoutSubviews")
 B1_WRAP0(B1STDualLayout, "STUIStatusBarDualCellularSignalView", "layoutSubviews")
-// 原生更新入口:orig 后重渲染(原版只 hook own 方法且 void 返回的)
-static void B1NativeUpdate(id self, SEL _cmd) {
-    // orig 按 self 类链找第一个已装的同名 hook
-    for (Class c = [self class]; c; c = class_getSuperclass(c)) {
-        IMP orig = B1Orig(NSStringFromClass(c),
-                           NSStringFromSelector(_cmd));
-        if (orig && orig != (IMP)B1NativeUpdate) {
-            ((void (*)(id, SEL))orig)(self, _cmd);
-            break;
-        }
+// 原生更新入口:orig 后重渲染(原版只 hook own 方法且 void 返回的)。
+// orig 必须按安装类查、每类独立包装:子类 orig 调 [super _colorsDidChange]
+// 会进父类包装,若按 self 类链查 orig 会又查回子类 orig 无限递归爆栈
+// (CI #121 真机日志实锤:_UIStatusBarCellularSignalView _colorsDidChange)。
+#define B1_NATIVE(NAME, CLSNAME) \
+    static void NAME(id self, SEL _cmd) { \
+        IMP orig = B1Orig(@CLSNAME, NSStringFromSelector(_cmd)); \
+        if (orig) ((void (*)(id, SEL))orig)(self, _cmd); \
+        if (B1StatusOn()) B1RenderSignal(self); \
+        else B1RestoreSignal(self); \
     }
-    if (B1StatusOn()) B1RenderSignal(self);
-    else B1RestoreSignal(self);
-}
+B1_NATIVE(B1NativeSignal, "_UIStatusBarSignalView")
+B1_NATIVE(B1NativeWifi, "_UIStatusBarWifiSignalView")
+B1_NATIVE(B1NativeCellular, "_UIStatusBarCellularSignalView")
+B1_NATIVE(B1NativeCellSmall, "_UIStatusBarCellularSmallSignalView")
+B1_NATIVE(B1NativeCellFlat, "_UIStatusBarCellularFlatSignalView")
+B1_NATIVE(B1NativeSTSignal, "STUIStatusBarSignalView")
+B1_NATIVE(B1NativeSTCellular, "STUIStatusBarCellularSignalView")
+B1_NATIVE(B1NativeSTWifi, "STUIStatusBarWifiSignalView")
 static void B1SetNumberOfActiveBars(id self, SEL _cmd, NSInteger bars) {
-    IMP orig = NULL;
-    for (Class c = [self class]; c && !orig; c = class_getSuperclass(c))
-        orig = B1Orig(NSStringFromClass(c), @"setNumberOfActiveBars:");
+    IMP orig = B1Orig(@"_UIStatusBarSignalView",
+                      @"setNumberOfActiveBars:");
     if (orig)
         ((void (*)(id, SEL, NSInteger))orig)(self, _cmd, bars);
     if (B1StatusOn()) B1RenderSignal(self);
@@ -1172,36 +1176,47 @@ static void B1InstallStatusBar(void) {
                 [own addObject:NSStringFromSelector(
                                    method_getName(methods[i]))];
             if (methods) free(methods);
+            IMP nativeImp =
+                [cls isEqualToString:@"_UIStatusBarSignalView"]
+                    ? (IMP)B1NativeSignal
+                : [cls isEqualToString:@"_UIStatusBarWifiSignalView"]
+                    ? (IMP)B1NativeWifi
+                : [cls isEqualToString:@"_UIStatusBarCellularSignalView"]
+                    ? (IMP)B1NativeCellular
+                : [cls isEqualToString:
+                       @"_UIStatusBarCellularSmallSignalView"]
+                    ? (IMP)B1NativeCellSmall
+                    : (IMP)B1NativeCellFlat;
             for (NSString *sel in @[@"_updateBars", @"_updateActiveBars",
                                     @"_colorsDidChange",
                                     @"_updateCycleAnimationIfNeeded",
                                     @"_updateCycleAnimationNow"]) {
                 if ([own containsObject:sel])
-                    B1Hook(cls, sel, (IMP)B1NativeUpdate);
+                    B1Hook(cls, sel, nativeImp);
             }
             if ([cls isEqualToString:@"_UIStatusBarCellularSmallSignalView"] ||
                 [cls isEqualToString:@"_UIStatusBarCellularFlatSignalView"]) {
                 if ([own containsObject:@"layoutSubviews"])
-                    B1Hook(cls, @"layoutSubviews", (IMP)B1NativeUpdate);
+                    B1Hook(cls, @"layoutSubviews", nativeImp);
                 if ([own containsObject:@"didMoveToWindow"])
-                    B1Hook(cls, @"didMoveToWindow", (IMP)B1NativeUpdate);
+                    B1Hook(cls, @"didMoveToWindow", nativeImp);
             }
         }
     }
     // STUI(SpringBoard 状态栏,iOS16 上也可能存在,同原版无条件尝试)
     if (B1Cls("STUIStatusBarSignalView")) {
         B1Hook(@"STUIStatusBarSignalView", @"_updateBars",
-               (IMP)B1NativeUpdate);
+               (IMP)B1NativeSTSignal);
         B1Hook(@"STUIStatusBarSignalView", @"_updateActiveBars",
-               (IMP)B1NativeUpdate);
+               (IMP)B1NativeSTSignal);
         B1Hook(@"STUIStatusBarSignalView", @"layoutSubviews",
                (IMP)B1STLayout);
         B1Hook(@"STUIStatusBarSignalView", @"setActiveColor:",
                (IMP)B1STActiveColor);
         B1Hook(@"STUIStatusBarCellularSignalView", @"_updateBars",
-               (IMP)B1NativeUpdate);
+               (IMP)B1NativeSTCellular);
         B1Hook(@"STUIStatusBarCellularSignalView", @"_updateActiveBars",
-               (IMP)B1NativeUpdate);
+               (IMP)B1NativeSTCellular);
         B1Hook(@"STUIStatusBarCellularSignalView", @"layoutSubviews",
                (IMP)B1STCellLayout);
         B1Hook(@"STUIStatusBarCellularSmallSignalView", @"layoutSubviews",
@@ -1213,13 +1228,13 @@ static void B1InstallStatusBar(void) {
         B1Hook(@"STUIStatusBarWifiSignalView", @"applyStyleAttributes:",
                (IMP)B1STWifiStyle);
         B1Hook(@"STUIStatusBarWifiSignalView", @"_updateBars",
-               (IMP)B1NativeUpdate);
+               (IMP)B1NativeSTWifi);
         B1Hook(@"STUIStatusBarWifiSignalView", @"_updateActiveBars",
-               (IMP)B1NativeUpdate);
+               (IMP)B1NativeSTWifi);
         B1Hook(@"STUIStatusBarWifiSignalView",
-               @"_updateCycleAnimationIfNeeded", (IMP)B1NativeUpdate);
+               @"_updateCycleAnimationIfNeeded", (IMP)B1NativeSTWifi);
         B1Hook(@"STUIStatusBarWifiSignalView", @"_updateCycleAnimationNow",
-               (IMP)B1NativeUpdate);
+               (IMP)B1NativeSTWifi);
         B1Hook(@"STUIStatusBarWifiSignalView", @"layoutSubviews",
                (IMP)B1STWifiLayout);
         B1Hook(@"STUIStatusBarDualCellularSignalView", @"layoutSubviews",
