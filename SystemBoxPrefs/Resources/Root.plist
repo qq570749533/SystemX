@@ -38,82 +38,6 @@
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSLinkCell</string>
-			<key>detail</key>
-			<string>SystemBoxFolderListController</string>
-			<key>isController</key>
-			<true/>
-			<key>label</key>
-			<string>文件夹</string>
-			<key>systemImage</key>
-			<string>folder.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSLinkCell</string>
-			<key>detail</key>
-			<string>SystemBoxPhotosListController</string>
-			<key>isController</key>
-			<true/>
-			<key>label</key>
-			<string>相册功能</string>
-			<key>systemImage</key>
-			<string>photo</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSLinkCell</string>
-			<key>detail</key>
-			<string>SystemBoxDesktopListController</string>
-			<key>isController</key>
-			<true/>
-			<key>label</key>
-			<string>桌面功能</string>
-			<key>systemImage</key>
-			<string>apps.iphone</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSLinkCell</string>
-			<key>detail</key>
-			<string>SystemBoxGeneralListController</string>
-			<key>isController</key>
-			<true/>
-			<key>label</key>
-			<string>常规功能</string>
-			<key>systemImage</key>
-			<string>slider.horizontal.3</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSLinkCell</string>
-			<key>detail</key>
-			<string>SystemBoxDisableListController</string>
-			<key>isController</key>
-			<true/>
-			<key>label</key>
-			<string>禁用隐藏</string>
-			<key>systemImage</key>
-			<string>eye.slash.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
 			<string>PSGroupCell</string>
 		</dict>
 		<dict>
@@ -126,7 +50,7 @@
 			<key>label</key>
 			<string>控制中心与状态栏</string>
 			<key>subtitle</key>
-			<string>5 个开关</string>
+			<string>6 个开关</string>
 			<key>systemImage</key>
 			<string>switch.2</string>
 		</dict>
@@ -144,7 +68,7 @@
 			<key>label</key>
 			<string>锁屏与通知</string>
 			<key>subtitle</key>
-			<string>9 个开关</string>
+			<string>16 个开关</string>
 			<key>systemImage</key>
 			<string>lock.fill</string>
 		</dict>
@@ -160,9 +84,9 @@
 			<key>isController</key>
 			<true/>
 			<key>label</key>
-			<string>桌面与外观</string>
+			<string>文件夹与桌面</string>
 			<key>subtitle</key>
-			<string>8 个开关</string>
+			<string>21 个开关</string>
 			<key>systemImage</key>
 			<string>square.grid.2x2.fill</string>
 		</dict>
@@ -180,7 +104,7 @@
 			<key>label</key>
 			<string>相机与相册</string>
 			<key>subtitle</key>
-			<string>5 个开关</string>
+			<string>15 个开关</string>
 			<key>systemImage</key>
 			<string>camera.fill</string>
 		</dict>
@@ -252,7 +176,7 @@
 			<key>label</key>
 			<string>录屏与画中画</string>
 			<key>subtitle</key>
-			<string>6 个开关</string>
+			<string>7 个开关</string>
 			<key>systemImage</key>
 			<string>record.circle.fill</string>
 		</dict>

@@ -39,7 +39,7 @@ clang $CFLAGS -bundle SystemBoxPrefs/SystemBoxPrefs.m $LDFLAGS \
   -o build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs
 codesign -f -s - build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs
 cp SystemBoxPrefs/Resources/* build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/
-for f in Root General Desktop Folder Photos Disable Hide Info FeaturesCC FeaturesLock FeaturesDesktop FeaturesCamera FeaturesKeyboard FeaturesApps FeaturesSystem FeaturesRecord; do
+for f in Root Info FeaturesCC FeaturesLock FeaturesDesktop FeaturesCamera FeaturesKeyboard FeaturesApps FeaturesSystem FeaturesRecord; do
   test -s "build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/$f.plist" || { echo "missing $f.plist"; exit 1; }
 done
 test -s build/root/Library/PreferenceLoader/Preferences/SystemBoxPrefs.plist
@@ -154,7 +154,9 @@ for page in ('FeaturesCC', 'FeaturesLock', 'FeaturesDesktop',
              'FeaturesSystem', 'FeaturesRecord'):
     required = f'./Library/PreferenceBundles/SystemBoxPrefs.bundle/{page}.plist'
     assert required in names, f'missing {required} in deb'
-for banned in ('KBDefault', 'OledKeyboard', 'InternalStorageSettings_CN', 'SystemBoxRecord'):
+for banned in ('KBDefault', 'OledKeyboard', 'InternalStorageSettings_CN', 'SystemBoxRecord',
+               'Folder.plist', 'Photos.plist', 'Desktop.plist', 'General.plist',
+               'Disable.plist', 'Hide.plist'):
     assert not any(banned in n for n in names), f'{banned} still in deb'
 print('deb verify ok', deb, len(data))
 PYEOF

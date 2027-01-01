@@ -1018,8 +1018,8 @@ static const NSInteger kSBXLoopRepeat = 8;
     }
 }
 
-// 一键全开/全关:首页作用于全部子页开关,子页只作用于当前页开关
-// (禁用隐藏页含 Hide 合并项)。开关清单从各页 plist 的 PSSwitchCell
+// 一键全开/全关:首页作用于全部子页开关,子页只作用于当前页开关。
+// 开关清单从各页 plist 的 PSSwitchCell
 // 动态收集,不写死键名;全部键一次写入只发一次通知,避免逐个写
 // 偏好反复触发 SpringBoard 刷新。显式写 @YES/@NO,缺键种子默认开
 // 逻辑不会把显式关覆盖回开。
@@ -1027,15 +1027,11 @@ static const NSInteger kSBXLoopRepeat = 8;
     NSMutableArray<NSString *> *keys = [NSMutableArray array];
     NSArray *specifierLists;
     if ([scope isEqualToString:@"all"]) {
-        // 全部 13 个分类平铺首页(无二级),一键全开/全关收集全部子页
-        NSArray<NSString *> *featurePages = @[
+        // 全部 8 个分类平铺首页(无二级),一键全开/全关收集全部子页
+        NSArray<NSString *> *pageNames = @[
             @"FeaturesCC", @"FeaturesLock", @"FeaturesDesktop",
             @"FeaturesCamera", @"FeaturesKeyboard", @"FeaturesApps",
             @"FeaturesSystem", @"FeaturesRecord"];
-        NSArray<NSString *> *pageNames =
-            [@[@"Folder", @"Photos", @"Desktop", @"General",
-               @"Disable", @"Hide"]
-             arrayByAddingObjectsFromArray:featurePages];
         NSMutableArray *lists = [NSMutableArray array];
         for (NSString *name in pageNames) {
             NSArray *list = [self loadSpecifiersFromPlistName:name
@@ -1146,47 +1142,6 @@ static const NSInteger kSBXLoopRepeat = 8;
 @end
 
 #pragma mark - Sub-page controllers (all inherit Root behavior incl. 注销 button)
-
-@interface SystemBoxGeneralListController : SystemBoxRootListController @end
-@implementation SystemBoxGeneralListController
-- (NSString *)sb_specifierPlistName { return @"General"; } // 0x8f90
-@end
-
-@interface SystemBoxDesktopListController : SystemBoxRootListController @end
-@implementation SystemBoxDesktopListController
-- (NSString *)sb_specifierPlistName { return @"Desktop"; } // 0x920c
-@end
-
-@interface SystemBoxFolderListController : SystemBoxRootListController @end
-@implementation SystemBoxFolderListController
-- (NSString *)sb_specifierPlistName { return @"Folder"; } // 0x9224
-@end
-
-@interface SystemBoxPhotosListController : SystemBoxRootListController @end
-@implementation SystemBoxPhotosListController
-- (NSString *)sb_specifierPlistName { return @"Photos"; } // 0x9230
-@end
-
-@interface SystemBoxDisableListController : SystemBoxRootListController @end
-@implementation SystemBoxDisableListController
-- (NSString *)sb_specifierPlistName { return @"Disable"; } // 0x923c
-// 0x9248 — Disable page = Disable.plist items + Hide.plist items appended (one long page).
-- (NSMutableArray *)specifiers {
-    if (!_specifiers) {
-        NSMutableArray *specifiers = [[self loadSpecifiersFromPlistName:@"Disable" target:self] mutableCopy];
-        NSArray *hide = [self loadSpecifiersFromPlistName:@"Hide" target:self];
-        if (hide.count) [specifiers addObjectsFromArray:hide];
-        _specifiers = specifiers;
-    }
-    return _specifiers;
-}
-// 0x9310
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.title = @"禁用隐藏";
-    self.navigationItem.title = @"禁用隐藏";
-}
-@end
 
 // 分类页基类(自动锁定滚轮/进页刷新),本身不挂首页,无二级索引页。
 @interface SystemBoxFeaturesListController : SystemBoxRootListController @end
@@ -1355,7 +1310,7 @@ static const NSInteger kSBXLoopRepeat = 8;
 @end
 SBX_FEATURE_PAGE(FeaturesCC, @"FeaturesCC", @"控制中心与状态栏")
 SBX_FEATURE_PAGE(FeaturesLock, @"FeaturesLock", @"锁屏与通知")
-SBX_FEATURE_PAGE(FeaturesDesktop, @"FeaturesDesktop", @"桌面与外观")
+SBX_FEATURE_PAGE(FeaturesDesktop, @"FeaturesDesktop", @"文件夹与桌面")
 SBX_FEATURE_PAGE(FeaturesCamera, @"FeaturesCamera", @"相机与相册")
 SBX_FEATURE_PAGE(FeaturesKeyboard, @"FeaturesKeyboard", @"键盘与输入")
 SBX_FEATURE_PAGE(FeaturesApps, @"FeaturesApps", @"应用增强")

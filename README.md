@@ -15,7 +15,7 @@ iOS 16 越狱插件（RootHide arm64e），逆向重构并持续精简/合并扩
 - `SystemBox/SafariDownloadClear.m` Safari 下载清除
 - `SystemBox/AutoLockSchedule.m` 定时自动锁定（只走 ManagedConfiguration，
   绝不写 `SBDontLockEver=YES`）
-- `SystemBoxPrefs/` 设置页（常规/扩展/文件夹/相册/桌面/禁用隐藏）
+- `SystemBoxPrefs/` 设置页（8 个分类平铺首页）
 - `vendor/fishhook/` fishhook 源码，`vendor/include/` 兼容头
 - `build.sh` + `scripts/pack-deb.sh` CI 打包（USTAR tar、xz、单 arm64e）
 
@@ -30,7 +30,7 @@ iOS 16 越狱插件（RootHide arm64e），逆向重构并持续精简/合并扩
 - 与原单功能插件冲突：control 已声明 Conflicts/Replaces
   （铃声音量、第三方输入法优先、OLED 键盘、Safari 下载清除、
   定时自动锁定、隐藏系统相簿、5Gᴀ、内部存储设置、FolderPro）。
-- 文件夹页含 FolderPro 移植四项：小组件/文件夹多选拖动、
+- 文件夹与桌面页含 FolderPro 移植四项：小组件/文件夹多选拖动、
   展开标题设置（隐藏/自定）、隐藏标题背景、禁 App 资源库（仅桌面进入）。
 - 桌面页隐藏桌面搜索图标时，下拉搜索界面的搜索图标/椭圆一并
   隐藏，下拉搜索本身不受影响。
