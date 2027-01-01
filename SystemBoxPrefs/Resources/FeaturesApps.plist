@@ -196,6 +196,126 @@
 			<key>systemImage</key>
 			<string>arrow.triangle.2.circlepath</string>
 		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>修复旧版 Safari 打开 GitHub 仓库页加载不全。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>gitFariEnabled</string>
+			<key>label</key>
+			<string>GitHub 页面修复</string>
+			<key>systemImage</key>
+			<string>chevron.left.forwardslash.chevron.right</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>在 App Store 账户页选择屏蔽更新的应用。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>stayPutEnabled</string>
+			<key>label</key>
+			<string>屏蔽应用更新</string>
+			<key>systemImage</key>
+			<string>arrow.down.app.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>微信通话与系统电话互不打断。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>wxNoInterruptEnabled</string>
+			<key>label</key>
+			<string>微信通话互不打断</string>
+			<key>systemImage</key>
+			<string>phone.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>显示 App Store 账号地区等标识。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>storeIDEnabled</string>
+			<key>label</key>
+			<string>App Store 地区标识</string>
+			<key>systemImage</key>
+			<string>globe</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>隐藏 TikTok 底部创作按钮。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>tiktokNoCreateButtonEnabled</string>
+			<key>label</key>
+			<string>隐藏 TikTok 创作按钮</string>
+			<key>systemImage</key>
+			<string>plus.circle.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>Choicy 列表已设置项置顶分组。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>choicyPatchEnabled</string>
+			<key>label</key>
+			<string>Choicy 已设置置顶</string>
+			<key>systemImage</key>
+			<string>list.bullet</string>
+		</dict>
 	</array>
 	<key>title</key>
 	<string>应用增强</string>

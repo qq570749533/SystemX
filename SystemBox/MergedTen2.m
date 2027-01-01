@@ -633,14 +633,14 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
                 MT2RestorePans();
         });
     } else if (recognizer.state == UIGestureRecognizerStateChanged) {
-        CGFloat span = recognizer.lastSpan;
+        CGFloat span = MAX(recognizer.lastSpan, recognizer.baseSpan * recognizer.scale);
+        recognizer.lastSpan = span;
         CGFloat progress = recognizer.baseSpan > 0
             ? (span - recognizer.baseSpan) / 40.0 : 0;
         mt2FollowTarget = progress > 0 ? 0.9 * progress / (progress + 0.6364) : 0;
     } else if (recognizer.state == UIGestureRecognizerStateEnded) {
         CGFloat delta = recognizer.lastSpan - recognizer.baseSpan;
-        BOOL trigger = delta >= 40 ||
-            (recognizer.baseSpan <= 0 && recognizer.scale > 1.02);
+        BOOL trigger = delta >= 25 || recognizer.scale > 1.05;
         CGFloat carried = mt2FollowShare;
         [mt2FollowLink invalidate]; mt2FollowLink = nil;
         if (trigger) {
@@ -659,7 +659,7 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
 @end
 static NSHashTable *mt2AttachedScrollViews;
 static void MT2AttachRipple(UIView *scrollView) {
-    if (!scrollView || !MT2On(@"rippleEnabled")) return;
+    if (!scrollView) return; // 挂载不看开关,handler 内判,开关后开也能用
     // 文件夹内分页 scrollView 不装:双指展开只在桌面生效
     for (UIView *v = scrollView; v; v = v.superview)
         if ([NSStringFromClass([v class]) containsString:@"Folder"])
@@ -708,7 +708,14 @@ static void MT2RootWillAppear(id self, SEL _cmd, id controller) {
 }
 static BOOL mt2RippleInstalled;
 static void MT2InstallRipple(void) {
-    if (mt2RippleInstalled) return;
+    if (mt2RippleInstalled) {
+        // 每次调用都重扫桌面 scrollView 补挂手势(注销后新窗口/开关后开)
+        dispatch_async(dispatch_get_main_queue(), ^{
+            for (UIWindow *window in [UIApplication sharedApplication].windows)
+                MT2ScanScrollViews(window, 0);
+        });
+        return;
+    }
     Class badgeCls = objc_getClass("SBIconBadgeView");
     Class appCls = objc_getClass("SBApplication");
     Class iconCls = objc_getClass("SBIcon");

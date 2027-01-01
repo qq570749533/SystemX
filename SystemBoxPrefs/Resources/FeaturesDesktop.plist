@@ -520,6 +520,106 @@
 			<key>systemImage</key>
 			<string>bolt.circle.fill</string>
 		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>在桌面图标上滑动打开 Crane 容器切换面板。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>craneSwitchEnabled</string>
+			<key>label</key>
+			<string>滑动图标切换容器</string>
+			<key>systemImage</key>
+			<string>square.stack.3d.up.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>0.0</real>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>craneSwipeDirection</string>
+			<key>label</key>
+			<string>滑动方向（0下1上）</string>
+			<key>max</key>
+			<real>1.0</real>
+			<key>min</key>
+			<real>0.0</real>
+			<key>showValue</key>
+			<true/>
+			<key>systemImage</key>
+			<string>arrow.up.arrow.down</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>Crane 切换容器后自动打开应用。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>craneAutoLaunchEnabled</string>
+			<key>label</key>
+			<string>切换后自动打开</string>
+			<key>systemImage</key>
+			<string>arrow.up.forward.app.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>给应用加锁，打开需验证。默认关，失败放行。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>appLockEnabled</string>
+			<key>label</key>
+			<string>应用锁</string>
+			<key>systemImage</key>
+			<string>lock.app.dashed</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>Zone 长按手势功能。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>zoneLongPressEnabled</string>
+			<key>label</key>
+			<string>Zone 长按</string>
+			<key>systemImage</key>
+			<string>hand.tap</string>
+		</dict>
 	</array>
 	<key>title</key>
 	<string>文件夹与桌面</string>

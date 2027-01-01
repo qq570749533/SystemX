@@ -41,5 +41,12 @@ void MMInstallBatch1(void); void MMInstallBatch1Ctor(void);
 void MMInstallBatch2(void); void MMInstallBatch2Ctor(void);
 void MMInstallBatch3(void); void MMInstallBatch3Ctor(void);
 void MMInstallBatch4(void); void MMInstallBatch4Ctor(void);
+void MMInstallBatch5A(void);
+void MMInstallBatch5B(void);
+void MMInstallBatch5C(void);
+void MMInstallBatch5D(void);
+void MMInstallBatch5E(void);
+void MMInstallBatch5F(void);
+void MMInstallBatch5G(void);
 
 #endif

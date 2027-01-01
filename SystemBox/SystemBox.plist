@@ -20,10 +20,18 @@
 			"com.apple.chrono.WidgetRenderer-Default",
 			"com.apple.chrono.WidgetRenderer-CarPlay",
 			"com.apple.MediaRemoteUI",
-			"org.coolstar.SileoStore"
+			"org.coolstar.SileoStore",
+			"com.apple.AppStore",
+			"com.apple.SiriViewService",
+			"com.apple.siri.SystemUI",
+			"com.apple.SiriUI",
+			"com.zhiliaoapp.musically",
+			"com.ss.iphone.ugc.Ame"
 		);
 		Executables = (
-			"replayd"
+			"replayd",
+			"appstored",
+			"mobiletimerd"
 		);
 	};
 }

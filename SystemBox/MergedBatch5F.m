@@ -1,0 +1,1567 @@
+// Batch5F 并入实现:PopOutButtons / StoreID / ZoneLongPress / KBRC。
+// 接口:#import "MergedMore.h",导出 void MMInstallBatch5F(void),
+// 幂等、无 ctor —— 须由宿主在 ctor/prefschanged/延迟重试时调用
+// (同 Batch1-5E 模式);私有类一律 objc_getClass/NSClassFromString
+// 动态查找,禁止直接引用私有类符号;非 UIKit 框架不硬链(StoreKit
+// 仅 dlopen + objc_getClass)。签名按真实类型声明(标量/结构体禁止
+// 写 id;个别返回类型未实锤处用 void* 原样透传,不 retain)。
+//
+// 开关全部默认关(MMOnDefaultOff,缺键=关),关时各 hook 只走原 IMP
+// 并恢复已改的窗口/图层/背景/遮罩(Zone 的 Enabled/VideoModeEnabled
+// 是外部 Zone 引擎状态,关开关不回滚该状态,同原版卸载语义):
+//   popOutButtonsEnabled   (SpringBoard)
+//   storeIDEnabled         (com.apple.AppStore)
+//   zoneLongPressEnabled   (SpringBoard,依赖外部 ZoneCCModule)
+//   kbrcEnabled            (UIKit 全进程,同原版 filter)
+// 子项数值键(MMNumber,缺键=0,括号内为 0 时的本文件默认):
+//   PopOut: popOutVolUpYOffset/popOutVolUpSizeOffset/
+//     popOutVolUpCurvedness/popOutVolDownYOffset/
+//     popOutVolDownSizeOffset/popOutVolDownCurvedness/
+//     popOutLockYOffset/popOutLockSizeOffset/popOutLockCurvedness
+//     (均 0)、popOutBorderWidth(0)、popOutHapticsStyle
+//     (0=关,1..5 映射 UIImpactFeedbackStyle 0..4 近似)、
+//     popOutVolUpY/popOutVolDownY/popOutLockY(0=按机型表自动);
+//     布尔子项 popOutHapticsOnRelease(MMOnDefaultOff)。
+//   StoreID: storeIDRowHeight(0→34)、storeIDRetrySeconds(0→60)、
+//     storeIDLookupTimeoutSeconds(0→10)。
+//   Zone: zoneLongPressDuration(0→0.3)、zoneLongPressGlyphSize
+//     (0→26)。
+//   KBRC: kbrcKeyRadius(0→10)、kbrcPanelRadius(0→26)、
+//     kbrcBlurStyle(0→6 systemThinMaterial;非 0 直接作
+//     UIBlurEffectStyle 原始值,故无法用本键选 style 0)。
+// 注意 MMNumber 缺键与显式 0 不可区分,上述「0→默认」即因此;
+// 偏移类键默认本就是 0,不受影响。
+//
+// 宿主接入前提(本文件不改其它文件,见交付报告):
+//  1. 构建文件列表加入 MergedBatch5F.m;MergedMore 的
+//     MMCallOptionalInstalls / ctor 需调用 MMInstallBatch5F()。
+//  2. SystemBox.plist Filter 已含 springboard/UIKit/AppStore,
+//     无需改;Zone 另需外部 Zone 插件的 ZoneCCModule 与
+//     com.iosdump.zoneprefs 引擎,本文件只移植长按补丁本身。
+//  3. 设置页需提供上述开关与子项键,默认关/缺省即原版默认。
+#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#import <dlfcn.h>
+#import <math.h>
+#import <string.h>
+#import <sys/utsname.h>
+#import "MergedMore.h"
+
+void MMInstallBatch5F(void);
+
+#pragma mark - 开关 / 数值键
+
+static NSString *const kFPopOut = @"popOutButtonsEnabled";
+static NSString *const kFStoreID = @"storeIDEnabled";
+static NSString *const kFZone = @"zoneLongPressEnabled";
+static NSString *const kFKbrc = @"kbrcEnabled";
+
+static BOOL FOn(NSString *key) { return MMOnDefaultOff(key); }
+// 数值键:缺键/显式 0 时用 def(见文件头说明)。
+static double FNum(NSString *key, double def) {
+    double v = MMNumber(key);
+    return v == 0 ? def : v;
+}
+static BOOL FIsSpringBoard(void) {
+    return [MMBundleID() isEqualToString:@"com.apple.springboard"];
+}
+static BOOL FIsAppStore(void) {
+    return [MMBundleID() isEqualToString:@"com.apple.AppStore"];
+}
+
+#pragma mark - 通用工具
+
+static id FMsg(id obj, SEL sel) {
+    return (obj && [obj respondsToSelector:sel])
+        ? ((id (*)(id, SEL))objc_msgSend)(obj, sel) : nil;
+}
+static BOOL FMsgBool(id obj, SEL sel) {
+    return (obj && [obj respondsToSelector:sel])
+        ? ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel) : NO;
+}
+static NSInteger FMsgInt(id obj, SEL sel) {
+    return (obj && [obj respondsToSelector:sel])
+        ? ((NSInteger (*)(id, SEL))objc_msgSend)(obj, sel) : 0;
+}
+static double FMsgDouble(id obj, SEL sel) {
+    return (obj && [obj respondsToSelector:sel])
+        ? ((double (*)(id, SEL))objc_msgSend)(obj, sel) : 0;
+}
+// 对象型 ivar(类型编码以 @ 开头才读,防标量/结构体误读)。
+static id FIvarObject(id obj, const char *name) {
+    if (!obj || !name) return nil;
+    Ivar ivar = class_getInstanceVariable([obj class], name);
+    if (!ivar) return nil;
+    const char *type = ivar_getTypeEncoding(ivar);
+    if (!type || type[0] != '@') return nil;
+    return object_getIvar(obj, ivar);
+}
+static BOOL FClassNameContains(id obj, NSString *needleLower) {
+    if (!obj) return NO;
+    return [NSStringFromClass([obj class]).lowercaseString
+        containsString:needleLower];
+}
+static void FCollectSubviews(UIView *view, NSMutableArray *out) {
+    for (UIView *sub in view.subviews) {
+        [out addObject:sub];
+        FCollectSubviews(sub, out);
+    }
+}
+// 动态子类:已存在同名类直接复用(幂等),否则 allocate+register。
+static Class FDynamicSubclass(const char *name, Class superclass) {
+    Class existing = objc_getClass(name);
+    if (existing) return existing;
+    if (!superclass) return Nil;
+    Class cls = objc_allocateClassPair(superclass, name, 0);
+    if (!cls) return objc_getClass(name);
+    objc_registerClassPair(cls);
+    return cls;
+}
+static void FCallSuperVoid(id self, SEL sel) {
+    Class superclass = class_getSuperclass([self class]);
+    if (!superclass) return;
+    struct objc_super sup = { self, superclass };
+    ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&sup, sel);
+}
+
+#pragma mark - PopOutButtons
+// 原版机制:SBSecureWindow 子类 POBWindow(shouldAutorotate=NO、
+// setAutorotates: 拦截)+ SBFTouchPassThroughViewController 子类
+// 根 VC(_canShowWhileLocked=YES),windowLevel=alert+1、不吃触摸、
+// makeKeyAndVisible;三块 CAShapeLayer(音量+/音量- 在左、电源在
+// 右,宽 5、高 85+sizeOffset、x 左 -2/右 W-3)按机型表 Y 中心定位;
+// SBLockHardwareButton buttonDown: 驱动电源块,SpringBoard
+// _handlePhysicalButtonEvent: 以 press type/force 驱动音量块并在
+// HUD 可见时把 SBHUDWindow 横移;显示 path 动画 0.1s、隐藏 0.2s,
+// 松开后 1.5s 定时隐藏;按下震动、松开震动可选。颜色/边框原版走
+// libgcuniversal 颜色键(填充默认 000000、边框默认 5C5C5CFF、
+// 边宽默认 0),本移植固定同色,不引 libgcuniversal。
+
+static UIWindow *gPopWindow = nil;
+static CAShapeLayer *gPopLayers[3] = { nil, nil, nil }; // 0上 1下 2电源
+static BOOL gPopShowing[3] = { NO, NO, NO };
+static NSUInteger gPopHideGen[3] = { 0, 0, 0 };
+static IMP gPopOrigLaunch = NULL;
+static IMP gPopOrigPhysical = NULL;
+static IMP gPopOrigLockButtonDown = NULL;
+static BOOL gPopHooksInstalled = NO;
+static UIImpactFeedbackGenerator *gPopHaptics = nil;
+static NSInteger gPopHapticsStyle = -1;
+
+// 机型 Y 中心表(原版 deviceVolumeButtonPositioning.plist 的 iPhone
+// 部分,值=volumeUp/volumeDown/power;plist 不随宿主分发,故内嵌)。
+static NSDictionary *FPopPositionTable(void) {
+    static NSDictionary *table = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        table = @{
+            @"iPhone8,1": @[@77, @158, @77], @"iPhone8,2": @[@77, @158, @77],
+            @"iPhone8,4": @[@77, @158, @77], @"iPhone9,1": @[@77, @158, @77],
+            @"iPhone9,2": @[@77, @158, @77], @"iPhone9,3": @[@77, @158, @77],
+            @"iPhone9,4": @[@77, @158, @77],
+            @"iPhone10,1": @[@77, @158, @77], @"iPhone10,2": @[@77, @158, @77],
+            @"iPhone10,4": @[@77, @158, @77], @"iPhone10,5": @[@77, @158, @77],
+            @"iPhone10,3": @[@188, @277, @211], @"iPhone10,6": @[@188, @277, @211],
+            @"iPhone11,2": @[@188, @277, @211], @"iPhone11,4": @[@188, @277, @211],
+            @"iPhone11,6": @[@150, @227, @170],
+            @"iPhone11,8": @[@165, @246, @187], @"iPhone12,1": @[@165, @246, @187],
+            @"iPhone12,3": @[@188, @277, @211], @"iPhone12,5": @[@188, @277, @211],
+            @"iPhone12,8": @[@77, @158, @77],
+            @"iPhone13,1": @[@184, @275, @207], @"iPhone14,4": @[@184, @275, @207],
+            @"iPhone13,2": @[@185, @269, @208], @"iPhone13,3": @[@185, @269, @208],
+            @"iPhone14,2": @[@185, @269, @208], @"iPhone14,5": @[@185, @269, @208],
+            @"iPhone14,7": @[@185, @269, @208],
+            @"iPhone13,4": @[@227, @311, @250], @"iPhone14,3": @[@227, @311, @250],
+            @"iPhone14,8": @[@227, @311, @250],
+            @"iPhone14,6": @[@77, @158, @77],
+            @"iPhone15,2": @[@218, @303, @263], @"iPhone15,4": @[@218, @303, @263],
+            @"iPhone15,3": @[@217, @302, @262], @"iPhone15,5": @[@217, @302, @262],
+            @"iPhone16,1": @[@203, @282, @244], @"iPhone16,2": @[@203, @282, @244],
+        };
+    });
+    return table;
+}
+static NSString *FDeviceMachine(void) {
+    struct utsname info;
+    if (uname(&info) != 0) return @"";
+    return @(info.machine) ?: @"";
+}
+// 第 idx 块的 Y 中心:数值键覆盖 > 机型表 > 按屏高比例近似。
+static CGFloat FPopCenterY(NSInteger idx, CGFloat screenHeight) {
+    NSString *overrideKey = @[@"popOutVolUpY", @"popOutVolDownY",
+                              @"popOutLockY"][idx];
+    double override = MMNumber(overrideKey);
+    if (override != 0) return (CGFloat)override;
+    NSArray *row = FPopPositionTable()[FDeviceMachine()];
+    if (row.count == 3) return [row[idx] doubleValue];
+    // 未知机型(iPad/新机):按 14 Pro Max 表值比例近似。
+    static const CGFloat base[3] = { 217, 302, 262 };
+    return base[idx] * (screenHeight > 0 ? screenHeight / 932.0 : 1);
+}
+static void FPopLayerParams(NSInteger idx, CGFloat *yOffset,
+                            CGFloat *sizeOffset, CGFloat *curvedness) {
+    NSArray *prefixes = @[@"popOutVolUp", @"popOutVolDown", @"popOutLock"];
+    NSString *p = prefixes[idx];
+    *yOffset = (CGFloat)MMNumber([p stringByAppendingString:@"YOffset"]);
+    *sizeOffset = (CGFloat)MMNumber([p stringByAppendingString:@"SizeOffset"]);
+    *curvedness = (CGFloat)MMNumber([p stringByAppendingString:@"Curvedness"]);
+}
+// 显示/隐藏 path:上下各延伸 20 的圆角条(原版曲线端近似),隐藏时
+// 整体移出屏外一侧。
+static UIBezierPath *FPopPath(CGRect frame, BOOL backwards,
+                              CGFloat curvedness, BOOL showing) {
+    CGFloat radius = MAX(0, MIN(12, 2.5 + curvedness));
+    CGRect rect = CGRectMake(0, -20, frame.size.width,
+                             frame.size.height + 40);
+    if (!showing)
+        rect.origin.x += backwards ? frame.size.width : -frame.size.width;
+    return [UIBezierPath bezierPathWithRoundedRect:rect
+                                      cornerRadius:radius];
+}
+static void FPopLayoutLayers(void) {
+    if (!gPopWindow) return;
+    CGRect bounds = gPopWindow.bounds;
+    if (CGRectIsEmpty(bounds)) bounds = [UIScreen mainScreen].bounds;
+    for (NSInteger i = 0; i < 3; i++) {
+        CAShapeLayer *layer = gPopLayers[i];
+        if (!layer) continue;
+        CGFloat yOff, sizeOff, curved;
+        FPopLayerParams(i, &yOff, &sizeOff, &curved);
+        CGFloat height = MAX(10, 85 + sizeOff);
+        CGFloat centerY = FPopCenterY(i, bounds.size.height) + yOff;
+        BOOL backwards = (i == 2);
+        CGRect frame = CGRectMake(backwards ? bounds.size.width - 3 : -2,
+                                  centerY - height / 2, 5, height);
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        layer.frame = frame;
+        layer.fillColor = [UIColor blackColor].CGColor;
+        layer.strokeColor =
+            [UIColor colorWithWhite:0x5C / 255.0 alpha:1].CGColor;
+        layer.lineWidth = (CGFloat)MMNumber(@"popOutBorderWidth");
+        layer.path = FPopPath(frame, backwards, curved,
+                              gPopShowing[i]).CGPath;
+        [CATransaction commit];
+    }
+}
+static void FPopSetShowing(NSInteger idx, BOOL showing, BOOL animate) {
+    CAShapeLayer *layer = gPopLayers[idx];
+    if (!layer) return;
+    if (gPopShowing[idx] == showing && animate) return;
+    gPopShowing[idx] = showing;
+    CGFloat yOff, sizeOff, curved;
+    FPopLayerParams(idx, &yOff, &sizeOff, &curved);
+    UIBezierPath *to = FPopPath(layer.frame, idx == 2, curved, showing);
+    if (animate) {
+        CABasicAnimation *anim =
+            [CABasicAnimation animationWithKeyPath:@"path"];
+        anim.fromValue = (__bridge id)layer.path;
+        anim.toValue = (__bridge id)to.CGPath;
+        anim.duration = showing ? 0.1 : 0.2;
+        [layer addAnimation:anim forKey:@"pathAnimation"];
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    layer.path = to.CGPath;
+    [CATransaction commit];
+}
+static void FPopScheduleHide(NSInteger idx) {
+    NSUInteger gen = ++gPopHideGen[idx];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(1.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (gPopHideGen[idx] == gen) FPopSetShowing(idx, NO, YES);
+    });
+}
+static void FPopVibrate(void) {
+    NSInteger style = (NSInteger)MMNumber(@"popOutHapticsStyle");
+    if (style <= 0) { gPopHaptics = nil; gPopHapticsStyle = -1; return; }
+    NSInteger mapped = MIN(4, style - 1);
+    if (!gPopHaptics || gPopHapticsStyle != mapped) {
+        gPopHaptics = [[UIImpactFeedbackGenerator alloc]
+            initWithStyle:(UIImpactFeedbackStyle)mapped];
+        gPopHapticsStyle = mapped;
+    }
+    [gPopHaptics prepare];
+    [gPopHaptics impactOccurred];
+}
+// HUD 横移(原版 _pob_setHUDShiftOut:):音量块显示时把 HUD 根视图
+// 右移 5,隐藏/关开关恢复 identity。方向为近似(见报告)。
+static void FPopSetHUDShift(BOOL out) {
+    Class sbClass = objc_getClass("SpringBoard");
+    id app = FMsg(sbClass, @selector(sharedApplication));
+    id controller = FMsg(app, NSSelectorFromString(@"HUDController"));
+    id hudWindow = FMsg(controller, NSSelectorFromString(@"HUDWindow"));
+    if (!hudWindow)
+        hudWindow = FMsg(controller, NSSelectorFromString(@"hudWindow"));
+    UIView *rootView = FMsg(FMsg(hudWindow,
+        @selector(rootViewController)), @selector(view));
+    if (![rootView isKindOfClass:[UIView class]]) return;
+    [UIView animateWithDuration:out ? 0.1 : 0.2 animations:^{
+        rootView.transform = out
+            ? CGAffineTransformMakeTranslation(5, 0)
+            : CGAffineTransformIdentity;
+    }];
+}
+static BOOL FPopShouldAutorotate(id self, SEL _cmd) { return NO; }
+static BOOL FPopCanShowWhileLocked(id self, SEL _cmd) { return YES; }
+static void FPopSetAutorotates(id self, SEL _cmd, BOOL autorotates) {
+    // 原版拦截:setAutorotates: 一律按 NO 处理(不转发原值)。
+    Class superclass = class_getSuperclass([self class]);
+    Method m = superclass
+        ? class_getInstanceMethod(superclass, _cmd) : NULL;
+    if (m) ((void (*)(id, SEL, BOOL))method_getImplementation(m))
+        (self, _cmd, NO);
+}
+static void FPopEnsureWindow(void) {
+    if (!FOn(kFPopOut)) {
+        if (gPopWindow) {
+            for (NSInteger i = 0; i < 3; i++) {
+                gPopHideGen[i]++;
+                FPopSetShowing(i, NO, NO);
+            }
+            gPopWindow.hidden = YES;
+            FPopSetHUDShift(NO);
+        }
+        return;
+    }
+    if (!gPopWindow) {
+        Class windowSuper = objc_getClass("SBSecureWindow");
+        if (!windowSuper) windowSuper = [UIWindow class];
+        Class windowClass =
+            FDynamicSubclass("MM5FPopWindow", windowSuper);
+        Class vcSuper = objc_getClass("SBFTouchPassThroughViewController");
+        if (!vcSuper) vcSuper = [UIViewController class];
+        Class vcClass = FDynamicSubclass("MM5FPopRootViewController",
+                                         vcSuper);
+        if (!windowClass || !vcClass) return;
+        MMAddMethod(windowClass, @selector(shouldAutorotate),
+                    (IMP)FPopShouldAutorotate, "B16@0:8");
+        if (class_getInstanceMethod(windowClass,
+                NSSelectorFromString(@"setAutorotates:")))
+            MMSwizzle(windowClass, NSSelectorFromString(@"setAutorotates:"),
+                      (IMP)FPopSetAutorotates, NULL);
+        MMAddMethod(vcClass, NSSelectorFromString(@"_canShowWhileLocked"),
+                    (IMP)FPopCanShowWhileLocked, "B16@0:8");
+        UIViewController *rootVC = [[vcClass alloc] init];
+        rootVC.view.backgroundColor = [UIColor clearColor];
+        rootVC.view.userInteractionEnabled = NO;
+        UIWindow *window = nil;
+        UIWindowScene *scene = nil;
+        for (UIScene *s in [UIApplication sharedApplication].connectedScenes)
+            if ([s isKindOfClass:[UIWindowScene class]]) {
+                scene = (UIWindowScene *)s; break;
+            }
+        SEL roleSel = NSSelectorFromString(
+            @"initWithWindowScene:role:debugName:");
+        if (scene && [windowClass instancesRespondToSelector:roleSel]) {
+            window = ((id (*)(id, SEL, id, NSInteger, id))objc_msgSend)
+                ([windowClass alloc], roleSel, scene, 2, @"MM5FPopWindow");
+        } else if (scene) {
+            window = [[windowClass alloc] initWithWindowScene:scene];
+        } else {
+            window = [[windowClass alloc]
+                initWithFrame:[UIScreen mainScreen].bounds];
+        }
+        if (!window) return;
+        window.rootViewController = rootVC;
+        window.backgroundColor = [UIColor clearColor];
+        window.userInteractionEnabled = NO;
+        window.windowLevel = UIWindowLevelAlert + 1;
+        if ([window respondsToSelector:
+                NSSelectorFromString(@"setAutorotates:")])
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(window,
+                NSSelectorFromString(@"setAutorotates:"), NO);
+        gPopWindow = window;
+        for (NSInteger i = 0; i < 3; i++) {
+            CAShapeLayer *layer = [CAShapeLayer layer];
+            gPopLayers[i] = layer;
+            [rootVC.view.layer addSublayer:layer];
+        }
+    }
+    gPopWindow.hidden = NO;
+    [gPopWindow makeKeyAndVisible];
+    FPopLayoutLayers();
+}
+static void FPopApplicationDidFinishLaunching(id self, SEL _cmd, id app) {
+    if (gPopOrigLaunch)
+        ((void (*)(id, SEL, id))gPopOrigLaunch)(self, _cmd, app);
+    dispatch_async(dispatch_get_main_queue(), ^{ FPopEnsureWindow(); });
+}
+static void FPopLockButtonDown(id self, SEL _cmd, id arg) {
+    if (gPopOrigLockButtonDown)
+        ((void (*)(id, SEL, id))gPopOrigLockButtonDown)(self, _cmd, arg);
+    if (!FOn(kFPopOut)) return;
+    FPopEnsureWindow();
+    BOOL down = FMsgBool(self, NSSelectorFromString(@"isButtonDown"));
+    gPopHideGen[2]++;
+    FPopSetShowing(2, down, YES);
+    if (down) FPopVibrate();
+    else {
+        if (FOn(@"popOutHapticsOnRelease")) FPopVibrate();
+        FPopScheduleHide(2);
+    }
+}
+// 返回类型未实锤:原版把原 IMP 的 x0 原样返回,故 void* 透传。
+static void *FPopHandlePhysicalButtonEvent(id self, SEL _cmd, id event) {
+    void *result = gPopOrigPhysical
+        ? ((void * (*)(id, SEL, id))gPopOrigPhysical)(self, _cmd, event)
+        : NULL;
+    if (!FOn(kFPopOut) || !event) return result;
+    // press 提取:_lastPreparedPress->_triggeringPhysicalButton,
+    // 兜底 allPresses 任一 press 的 type/force。
+    id press = FMsg(event, NSSelectorFromString(@"_lastPreparedPress"));
+    id button = FMsg(press,
+        NSSelectorFromString(@"_triggeringPhysicalButton"));
+    NSInteger type = FMsgInt(button, @selector(type));
+    double force = FMsgDouble(press, @selector(force));
+    if (type == 0) {
+        id presses = FMsg(event, NSSelectorFromString(@"allPresses"));
+        id anyPress = FMsg(presses, @selector(anyObject));
+        type = FMsgInt(anyPress, @selector(type));
+        force = FMsgDouble(anyPress, @selector(force));
+    }
+    // UIPressTypeVolumeUp=102 / VolumeDown=103(approx,见报告);
+    // 横屏时原版经 volumeButtonEventMapper 方向映射,这里近似交换。
+    NSInteger idx = -1;
+    if (type == 102) idx = 0;
+    else if (type == 103) idx = 1;
+    else return result;
+    UIInterfaceOrientation orientation =
+        [UIApplication sharedApplication].statusBarOrientation;
+    if (orientation == UIInterfaceOrientationLandscapeLeft ||
+        orientation == UIInterfaceOrientationLandscapeRight)
+        idx = 1 - idx;
+    FPopEnsureWindow();
+    BOOL down = force > 0.5;
+    gPopHideGen[idx]++;
+    FPopSetShowing(idx, down, YES);
+    FPopSetHUDShift(down);
+    if (down) FPopVibrate();
+    else {
+        if (FOn(@"popOutHapticsOnRelease")) FPopVibrate();
+        FPopScheduleHide(idx);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                     (int64_t)(0.05 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (!gPopShowing[0] && !gPopShowing[1])
+                FPopSetHUDShift(NO);
+        });
+    }
+    return result;
+}
+static void FInstallPopOut(void) {
+    if (!FIsSpringBoard()) return;
+    if (!gPopHooksInstalled) {
+        Class sbClass = objc_getClass("SpringBoard");
+        Class lockClass = objc_getClass("SBLockHardwareButton");
+        BOOL ok = YES;
+        if (sbClass) {
+            ok &= MMSwizzle(sbClass,
+                @selector(applicationDidFinishLaunching:),
+                (IMP)FPopApplicationDidFinishLaunching, &gPopOrigLaunch);
+            ok &= MMSwizzle(sbClass,
+                NSSelectorFromString(@"_handlePhysicalButtonEvent:"),
+                (IMP)FPopHandlePhysicalButtonEvent, &gPopOrigPhysical);
+        } else ok = NO;
+        if (lockClass)
+            ok &= MMSwizzle(lockClass, NSSelectorFromString(@"buttonDown:"),
+                            (IMP)FPopLockButtonDown,
+                            &gPopOrigLockButtonDown);
+        gPopHooksInstalled = ok;
+    }
+    // 已启动后才开开关也要建窗;关开关则隐藏并恢复 HUD。
+    dispatch_async(dispatch_get_main_queue(), ^{ FPopEnsureWindow(); });
+}
+
+#pragma mark - StoreID
+// 原版机制(Swift):hook AppStore.ProductLockupCollectionViewCell
+// 的 layoutSubviews/prepareForReuse/setAlpha: 与
+// AppStore.OfferButton 的 setAlpha:;以 Swift Mirror 递归反射
+// cell/offerButton 的存储属性,找 AppStoreKitInternal.AdamId
+// (underlyingAdamID)得 adamId;Storefront.current.countryCode
+// (alpha-3)经映射表转 alpha-2,GET itunes.apple.com/lookup
+// ?id=&country= 取 results[0].bundleId,NSCache 缓存+waiters
+// 合并并发+失败键记录;cell 内加 BundleRow(caption「Bundle ID」
+// + value,点按复制到剪贴板并弹「已复制 Bundle ID」毛玻璃提示)。
+// 本移植以 ObjC ivar 递归近似 Mirror(见 FStoreFindAdamID)。
+
+@interface MM5FBundleRow : UIControl
+@property (nonatomic, strong) UILabel *captionLabel;
+@property (nonatomic, strong) UILabel *valueLabel;
+@property (nonatomic, copy) NSString *copyValue;
+@end
+
+static void FStoreShowCopyFeedback(UIView *anchorView);
+
+@implementation MM5FBundleRow
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    _captionLabel = [[UILabel alloc] init];
+    _captionLabel.text = @"Bundle ID";
+    _captionLabel.textColor = [UIColor secondaryLabelColor];
+    _captionLabel.numberOfLines = 1;
+    _valueLabel = [[UILabel alloc] init];
+    _valueLabel.textColor = [UIColor labelColor];
+    _valueLabel.numberOfLines = 1;
+    _valueLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    [self addSubview:_captionLabel];
+    [self addSubview:_valueLabel];
+    self.isAccessibilityElement = YES;
+    self.accessibilityTraits = UIAccessibilityTraitButton;
+    self.accessibilityHint = @"点按复制 Bundle ID";
+    [self addTarget:self action:@selector(copyTapped)
+        forControlEvents:UIControlEventTouchUpInside];
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    UIFont *captionFont =
+        [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
+    UIFont *valueFont =
+        [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    self.captionLabel.font = captionFont;
+    self.valueLabel.font = valueFont;
+    CGFloat w = self.bounds.size.width;
+    CGFloat captionH = ceil(captionFont.lineHeight);
+    CGFloat valueH = ceil(valueFont.lineHeight);
+    CGFloat total = captionH + 2 + valueH;
+    CGFloat y = MAX(0, (self.bounds.size.height - total) / 2);
+    self.captionLabel.frame = CGRectMake(0, y, w, captionH);
+    self.valueLabel.frame = CGRectMake(0, y + captionH + 2, w, valueH);
+}
+- (void)setCopyValue:(NSString *)copyValue {
+    _copyValue = [copyValue copy];
+    self.valueLabel.text = copyValue;
+    self.accessibilityLabel =
+        [NSString stringWithFormat:@"Bundle ID %@", copyValue ?: @""];
+    [self setNeedsLayout];
+}
+- (void)copyTapped {
+    if (!self.copyValue.length) return;
+    [UIPasteboard generalPasteboard].string = self.copyValue;
+    FStoreShowCopyFeedback(self);
+}
+@end
+
+// 复制提示:毛玻璃胶囊(checkmark.circle.fill + 已复制 Bundle ID),
+// 居中于 window 安全区,约 1.2s 后淡出(原版时长 approx)。
+static void FStoreShowCopyFeedback(UIView *anchorView) {
+    UIWindow *window = anchorView.window;
+    if (!window) return;
+    static UIView *feedback = nil;
+    [feedback removeFromSuperview];
+    UIVisualEffectView *pill = [[UIVisualEffectView alloc]
+        initWithEffect:[UIBlurEffect
+            effectWithStyle:UIBlurEffectStyleSystemMaterial]];
+    pill.layer.cornerRadius = 18;
+    pill.clipsToBounds = YES;
+    pill.userInteractionEnabled = NO;
+    pill.translatesAutoresizingMaskIntoConstraints = NO;
+    UIImageView *icon = [[UIImageView alloc] initWithImage:
+        [UIImage systemImageNamed:@"checkmark.circle.fill"
+            withConfiguration:[UIImageSymbolConfiguration
+                configurationWithPointSize:17
+                                    weight:UIImageSymbolWeightSemibold]]];
+    icon.tintColor = [UIColor systemGreenColor];
+    icon.translatesAutoresizingMaskIntoConstraints = NO;
+    UILabel *label = [[UILabel alloc] init];
+    label.text = @"已复制 Bundle ID";
+    label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    label.textColor = [UIColor labelColor];
+    label.translatesAutoresizingMaskIntoConstraints = NO;
+    [pill.contentView addSubview:icon];
+    [pill.contentView addSubview:label];
+    [window addSubview:pill];
+    feedback = pill;
+    [NSLayoutConstraint activateConstraints:@[
+        [pill.centerXAnchor constraintEqualToAnchor:window.centerXAnchor],
+        [pill.centerYAnchor constraintEqualToAnchor:window.centerYAnchor],
+        [pill.leadingAnchor
+            constraintGreaterThanOrEqualToAnchor:window.leadingAnchor
+                                        constant:20],
+        [pill.trailingAnchor
+            constraintLessThanOrEqualToAnchor:window.trailingAnchor
+                                     constant:-20],
+        [icon.leadingAnchor
+            constraintEqualToAnchor:pill.contentView.leadingAnchor
+                           constant:14],
+        [icon.centerYAnchor
+            constraintEqualToAnchor:pill.contentView.centerYAnchor],
+        [label.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor
+                                            constant:8],
+        [label.trailingAnchor
+            constraintEqualToAnchor:pill.contentView.trailingAnchor
+                           constant:-14],
+        [label.topAnchor constraintEqualToAnchor:pill.contentView.topAnchor
+                                        constant:10],
+        [label.bottomAnchor
+            constraintEqualToAnchor:pill.contentView.bottomAnchor
+                           constant:-10],
+    ]];
+    pill.alpha = 0;
+    [UIView animateWithDuration:0.2 animations:^{ pill.alpha = 1; }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(1.2 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (feedback != pill) return;
+        [UIView animateWithDuration:0.25 animations:^{
+            pill.alpha = 0;
+        } completion:^(BOOL finished) {
+            [pill removeFromSuperview];
+            if (feedback == pill) feedback = nil;
+        }];
+    });
+}
+
+static const void *kFStoreRowKey = &kFStoreRowKey;
+static const void *kFStoreAdamKey = &kFStoreAdamKey;
+static const void *kFStoreGenKey = &kFStoreGenKey;
+static NSCache *gStoreCache = nil;
+static NSMutableDictionary *gStoreWaiters = nil;
+static NSMutableDictionary *gStoreFailedAt = nil;
+static IMP gStoreOrigLayout = NULL;
+static IMP gStoreOrigPrepare = NULL;
+static IMP gStoreOrigCellSetAlpha = NULL;
+static IMP gStoreOrigOfferSetAlpha = NULL;
+static BOOL gStoreHooksInstalled = NO;
+
+// adamId 合理范围(数字 id):约 1e8..2e10。
+static BOOL FStorePlausibleAdam(long long v) {
+    return v >= 100000000LL && v <= 20000000000LL;
+}
+static NSString *FStoreAdamFromValue(id value, NSString *keyHint) {
+    if ([value isKindOfClass:[NSNumber class]]) {
+        long long v = [value longLongValue];
+        if (FStorePlausibleAdam(v))
+            return [NSString stringWithFormat:@"%lld", v];
+    } else if ([value isKindOfClass:[NSString class]]) {
+        NSString *s = [(NSString *)value
+            stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceCharacterSet]];
+        if (s.length >= 6 && s.length <= 12 &&
+            [s rangeOfCharacterFromSet:
+                [[NSCharacterSet decimalDigitCharacterSet] invertedSet]]
+                .location == NSNotFound &&
+            FStorePlausibleAdam([s longLongValue]))
+            return s;
+    }
+    (void)keyHint;
+    return nil;
+}
+// 递归 ivar  walk 近似 Swift Mirror:对象型 ivar 递归(深度<=6、
+// visited 防环、跳过 UIView/VC 子树防爆炸),名字含 adam 的 ivar
+// 优先取值;结构体型 ivar 若类型名含 AdamId,读首个 int64 字段
+// (Swift struct 内联存储,approx)。KVC 常见键先试。
+static NSString *FStoreFindAdamID(id root, NSInteger depth,
+                                  NSMutableSet *visited) {
+    if (!root || depth > 6) return nil;
+    NSValue *ptr = [NSValue valueWithPointer:(__bridge void *)root];
+    if ([visited containsObject:ptr]) return nil;
+    [visited addObject:ptr];
+    if ([root isKindOfClass:[UIView class]] && depth > 0 &&
+        ![root isKindOfClass:NSClassFromString(@"AppStore.OfferButton")])
+        return nil;
+    if ([root isKindOfClass:[UIViewController class]]) return nil;
+    // 类名即 AdamId 的对象:找 underlying/raw 数值 ivar。
+    BOOL isAdamClass = FClassNameContains(root, @"adamid");
+    Class cls = [root class];
+    while (cls && cls != [NSObject class]) {
+        unsigned int count = 0;
+        Ivar *ivars = class_copyIvarList(cls, &count);
+        for (unsigned int i = 0; i < count; i++) {
+            const char *nameC = ivar_getName(ivars[i]);
+            const char *typeC = ivar_getTypeEncoding(ivars[i]);
+            if (!nameC || !typeC) continue;
+            NSString *name = @(nameC);
+            NSString *lower = name.lowercaseString;
+            BOOL adamName = [lower containsString:@"adam"];
+            if (typeC[0] == '@') {
+                id value = object_getIvar(root, ivars[i]);
+                if (!value) continue;
+                if (adamName || isAdamClass) {
+                    NSString *found = FStoreAdamFromValue(value, name);
+                    if (found) { free(ivars); return found; }
+                }
+                if ([value isKindOfClass:[NSString class]] ||
+                    [value isKindOfClass:[NSNumber class]] ||
+                    [value isKindOfClass:[NSDate class]] ||
+                    [value isKindOfClass:[NSData class]] ||
+                    [value isKindOfClass:[NSURL class]])
+                    continue;
+                NSString *found =
+                    FStoreFindAdamID(value, depth + 1, visited);
+                if (found) { free(ivars); return found; }
+            } else if (typeC[0] == '{' &&
+                       (adamName ||
+                        [@(typeC) containsString:@"AdamId"])) {
+                // struct 内联:首字段 int64 近似 underlyingAdamID。
+                ptrdiff_t offset = ivar_getOffset(ivars[i]);
+                long long v = 0;
+                memcpy(&v, (char *)(__bridge void *)root + offset,
+                       sizeof(v));
+                if (FStorePlausibleAdam(v)) {
+                    free(ivars);
+                    return [NSString stringWithFormat:@"%lld", v];
+                }
+            }
+        }
+        free(ivars);
+        cls = class_getSuperclass(cls);
+        if (cls == [UIView class] || cls == [UIResponder class] ||
+            cls == [NSObject class])
+            break;
+    }
+    return nil;
+}
+static NSString *FStoreAdamIDForCell(UIView *cell) {
+    NSMutableSet *visited = [NSMutableSet set];
+    NSString *found = FStoreFindAdamID(cell, 0, visited);
+    if (found) return found;
+    // accessibilityOfferButton 等入口再试一次(原版字符串证据)。
+    for (NSString *key in @[@"accessibilityOfferButton", @"offerButton"]) {
+        SEL sel = NSSelectorFromString(key);
+        id offer = FMsg(cell, sel);
+        if (offer) {
+            found = FStoreFindAdamID(offer, 0,
+                                     [NSMutableSet set]);
+            if (found) return found;
+        }
+    }
+    return nil;
+}
+// alpha-3 -> alpha-2(常用子集;原版全表,未命中回退 locale)。
+static NSString *FStoreCountryAlpha2(NSString *alpha3) {
+    static NSDictionary *map = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        map = @{
+            @"USA": @"us", @"CHN": @"cn", @"HKG": @"hk", @"TWN": @"tw",
+            @"JPN": @"jp", @"KOR": @"kr", @"GBR": @"gb", @"DEU": @"de",
+            @"FRA": @"fr", @"CAN": @"ca", @"AUS": @"au", @"IND": @"in",
+            @"BRA": @"br", @"RUS": @"ru", @"ITA": @"it", @"ESP": @"es",
+            @"MEX": @"mx", @"SGP": @"sg", @"MYS": @"my", @"THA": @"th",
+            @"VNM": @"vn", @"IDN": @"id", @"PHL": @"ph", @"NZL": @"nz",
+            @"CHE": @"ch", @"NLD": @"nl", @"SWE": @"se", @"NOR": @"no",
+            @"DNK": @"dk", @"FIN": @"fi", @"POL": @"pl", @"TUR": @"tr",
+            @"SAU": @"sa", @"ARE": @"ae", @"ISR": @"il", @"ZAF": @"za",
+            @"ARG": @"ar", @"CHL": @"cl", @"COL": @"co", @"PER": @"pe",
+            @"UKR": @"ua", @"CZE": @"cz", @"AUT": @"at", @"BEL": @"be",
+            @"IRL": @"ie", @"PRT": @"pt", @"GRC": @"gr", @"HUN": @"hu",
+            @"ROU": @"ro", @"MAC": @"mo",
+        };
+    });
+    if (alpha3.length == 2) return alpha3.lowercaseString;
+    return map[alpha3.uppercaseString ?: @""];
+}
+static NSString *FStoreCurrentCountry(void) {
+    // StoreKit 不硬链:dlopen 后经 SKPaymentQueue.storefront 读
+    // countryCode(alpha-3),近似原版 Storefront.current。
+    dlopen("/System/Library/Frameworks/StoreKit.framework/StoreKit",
+           RTLD_LAZY);
+    Class queueClass = objc_getClass("SKPaymentQueue");
+    id queue = FMsg(queueClass, NSSelectorFromString(@"defaultQueue"));
+    id storefront = FMsg(queue, NSSelectorFromString(@"storefront"));
+    NSString *code = FMsg(storefront,
+                          NSSelectorFromString(@"countryCode"));
+    NSString *alpha2 = FStoreCountryAlpha2(code);
+    if (alpha2) return alpha2;
+    NSString *localeCountry =
+        [[NSLocale currentLocale] objectForKey:NSLocaleCountryCode];
+    return localeCountry.lowercaseString ?: @"us";
+}
+static void FStoreLookup(NSString *adamID,
+                         void (^completion)(NSString *bundleID)) {
+    if (!gStoreCache) {
+        gStoreCache = [[NSCache alloc] init];
+        gStoreCache.countLimit = 512;
+        gStoreWaiters = [NSMutableDictionary dictionary];
+        gStoreFailedAt = [NSMutableDictionary dictionary];
+    }
+    NSString *cached = [gStoreCache objectForKey:adamID];
+    if (cached) { completion(cached); return; }
+    NSDate *failedAt = gStoreFailedAt[adamID];
+    double retry = FNum(@"storeIDRetrySeconds", 60);
+    if (failedAt &&
+        [[NSDate date] timeIntervalSinceDate:failedAt] < retry) {
+        completion(nil);
+        return;
+    }
+    NSMutableArray *waiters = gStoreWaiters[adamID];
+    if (waiters) { [waiters addObject:[completion copy]]; return; }
+    gStoreWaiters[adamID] = [NSMutableArray arrayWithObject:[completion copy]];
+    NSString *country = FStoreCurrentCountry();
+    NSURLComponents *components = [[NSURLComponents alloc] init];
+    components.scheme = @"https";
+    components.host = @"itunes.apple.com";
+    components.path = @"/lookup";
+    components.queryItems = @[
+        [NSURLQueryItem queryItemWithName:@"id" value:adamID],
+        [NSURLQueryItem queryItemWithName:@"country" value:country],
+    ];
+    NSURL *url = components.URL;
+    NSURLSessionConfiguration *config =
+        [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    double timeout = FNum(@"storeIDLookupTimeoutSeconds", 10);
+    config.timeoutIntervalForRequest = timeout;
+    config.timeoutIntervalForResource = timeout + 5;
+    config.HTTPCookieStorage = nil;
+    config.URLCache = nil;
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:config];
+    __weak NSURLSession *weakSession = session;
+    NSURLSessionDataTask *task = [session dataTaskWithURL:url
+        completionHandler:^(NSData *data, NSURLResponse *response,
+                            NSError *error) {
+        NSString *bundleID = nil;
+        NSInteger status = [(NSHTTPURLResponse *)response statusCode];
+        if (!error && data && (status == 0 || status == 200)) {
+            id json = [NSJSONSerialization JSONObjectWithData:data
+                                                      options:0
+                                                        error:nil];
+            id results = [json isKindOfClass:[NSDictionary class]]
+                ? json[@"results"] : nil;
+            id first = [results isKindOfClass:[NSArray class]]
+                ? [results firstObject] : nil;
+            id bid = [first isKindOfClass:[NSDictionary class]]
+                ? first[@"bundleId"] : nil;
+            if ([bid isKindOfClass:[NSString class]] &&
+                [(NSString *)bid length])
+                bundleID = bid;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSArray *callbacks = [gStoreWaiters[adamID] copy];
+            [gStoreWaiters removeObjectForKey:adamID];
+            if (bundleID) {
+                [gStoreCache setObject:bundleID forKey:adamID];
+                [gStoreFailedAt removeObjectForKey:adamID];
+            } else {
+                gStoreFailedAt[adamID] = [NSDate date];
+            }
+            for (void (^cb)(NSString *) in callbacks) cb(bundleID);
+            [weakSession invalidateAndCancel];
+        });
+    }];
+    [task resume];
+}
+// 是否在产品页:responder 链找 VC,类名为 Product* 才显示;
+// 尚未挂到 VC 时放行(layout 先于 attach 的情况)。
+static BOOL FStoreCellInProductPage(UIView *cell) {
+    UIResponder *responder = cell.nextResponder;
+    while (responder) {
+        if ([responder isKindOfClass:[UIViewController class]]) {
+            NSString *name = NSStringFromClass([responder class]);
+            return [name containsString:@"ProductViewController"] ||
+                   [name containsString:@"ProductDiffablePageViewController"];
+        }
+        responder = responder.nextResponder;
+    }
+    return YES;
+}
+static void FStoreRemoveRow(UIView *cell) {
+    MM5FBundleRow *row = objc_getAssociatedObject(cell, kFStoreRowKey);
+    [row removeFromSuperview];
+    objc_setAssociatedObject(cell, kFStoreRowKey, nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(cell, kFStoreAdamKey, nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void FStoreLayoutCell(UIView *cell) {
+    if (!FOn(kFStoreID) || cell.alpha < 0.01 ||
+        !FStoreCellInProductPage(cell)) {
+        FStoreRemoveRow(cell);
+        return;
+    }
+    NSString *adamID = FStoreAdamIDForCell(cell);
+    if (!adamID.length) { FStoreRemoveRow(cell); return; }
+    UIView *content = FMsg(cell, @selector(contentView));
+    if (![content isKindOfClass:[UIView class]]) content = cell;
+    MM5FBundleRow *row = objc_getAssociatedObject(cell, kFStoreRowKey);
+    if (!row) {
+        row = [[MM5FBundleRow alloc] initWithFrame:CGRectZero];
+        objc_setAssociatedObject(cell, kFStoreRowKey, row,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (row.superview != content) [content addSubview:row];
+    CGFloat rowHeight = (CGFloat)FNum(@"storeIDRowHeight", 34);
+    UIEdgeInsets margins = content.layoutMargins;
+    CGFloat x = margins.left;
+    CGFloat width = MAX(0, content.bounds.size.width - margins.left -
+                           margins.right);
+    // 锚点:developer/tagline 标签下方;找不到则贴 content 底部。
+    CGFloat y = content.bounds.size.height - rowHeight - 4;
+    NSMutableArray *subs = [NSMutableArray array];
+    FCollectSubviews(content, subs);
+    CGFloat anchorBottom = 0;
+    for (UIView *sub in subs) {
+        if (sub == row || sub.hidden || sub.alpha < 0.01) continue;
+        NSString *cls = NSStringFromClass([sub class]).lowercaseString;
+        if ([cls containsString:@"developer"] ||
+            [cls containsString:@"tagline"]) {
+            CGRect r = [sub convertRect:sub.bounds toView:content];
+            anchorBottom = MAX(anchorBottom, CGRectGetMaxY(r));
+        }
+    }
+    if (anchorBottom > 0 &&
+        anchorBottom + 4 + rowHeight <= content.bounds.size.height + 1)
+        y = anchorBottom + 4;
+    row.frame = CGRectMake(x, MAX(0, y), width, rowHeight);
+    NSString *knownAdam = objc_getAssociatedObject(cell, kFStoreAdamKey);
+    if ([knownAdam isEqualToString:adamID] && row.copyValue.length)
+        return;
+    objc_setAssociatedObject(cell, kFStoreAdamKey, adamID,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSUInteger gen = [objc_getAssociatedObject(cell, kFStoreGenKey)
+        unsignedIntegerValue] + 1;
+    objc_setAssociatedObject(cell, kFStoreGenKey, @(gen),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    row.copyValue = @"…";
+    row.userInteractionEnabled = NO;
+    __weak UIView *weakCell = cell;
+    FStoreLookup(adamID, ^(NSString *bundleID) {
+        UIView *strongCell = weakCell;
+        if (!strongCell) return;
+        if ([objc_getAssociatedObject(strongCell, kFStoreGenKey)
+                unsignedIntegerValue] != gen)
+            return;
+        MM5FBundleRow *currentRow =
+            objc_getAssociatedObject(strongCell, kFStoreRowKey);
+        if (!currentRow) return;
+        if (bundleID.length) {
+            currentRow.copyValue = bundleID;
+            currentRow.userInteractionEnabled = YES;
+            currentRow.hidden = NO;
+        } else {
+            // 查不到:隐藏行,下次 layout 在 retry 间隔后重试。
+            currentRow.hidden = YES;
+            objc_setAssociatedObject(strongCell, kFStoreAdamKey, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    });
+}
+static void FStoreCellLayoutSubviews(id self, SEL _cmd) {
+    if (gStoreOrigLayout)
+        ((void (*)(id, SEL))gStoreOrigLayout)(self, _cmd);
+    if ([self isKindOfClass:[UIView class]])
+        FStoreLayoutCell((UIView *)self);
+}
+static void FStoreCellPrepareForReuse(id self, SEL _cmd) {
+    if ([self isKindOfClass:[UIView class]]) {
+        NSUInteger gen = [objc_getAssociatedObject(self, kFStoreGenKey)
+            unsignedIntegerValue] + 1;
+        objc_setAssociatedObject(self, kFStoreGenKey, @(gen),
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        FStoreRemoveRow((UIView *)self);
+    }
+    if (gStoreOrigPrepare)
+        ((void (*)(id, SEL))gStoreOrigPrepare)(self, _cmd);
+}
+static void FStoreCellSetAlpha(id self, SEL _cmd, CGFloat alpha) {
+    if (gStoreOrigCellSetAlpha)
+        ((void (*)(id, SEL, CGFloat))gStoreOrigCellSetAlpha)
+            (self, _cmd, alpha);
+    if (alpha < 0.01 && [self isKindOfClass:[UIView class]])
+        FStoreRemoveRow((UIView *)self);
+    else if ([self isKindOfClass:[UIView class]])
+        [(UIView *)self setNeedsLayout];
+}
+static void FStoreOfferSetAlpha(id self, SEL _cmd, CGFloat alpha) {
+    if (gStoreOrigOfferSetAlpha)
+        ((void (*)(id, SEL, CGFloat))gStoreOrigOfferSetAlpha)
+            (self, _cmd, alpha);
+    // OfferButton 显隐变化时让所属 cell 重新 layout(原版同理)。
+    UIView *view = [self isKindOfClass:[UIView class]]
+        ? [(UIView *)self superview] : nil;
+    while (view && ![view isKindOfClass:[UICollectionViewCell class]])
+        view = view.superview;
+    [view setNeedsLayout];
+}
+static void FInstallStoreID(void) {
+    if (!FIsAppStore() || gStoreHooksInstalled) return;
+    Class cellClass =
+        NSClassFromString(@"AppStore.ProductLockupCollectionViewCell");
+    Class offerClass = NSClassFromString(@"AppStore.OfferButton");
+    if (!cellClass || !offerClass) return; // 晚加载靠宿主重复调用
+    BOOL ok = YES;
+    ok &= MMSwizzle(cellClass, @selector(layoutSubviews),
+                    (IMP)FStoreCellLayoutSubviews, &gStoreOrigLayout);
+    ok &= MMSwizzle(cellClass, @selector(prepareForReuse),
+                    (IMP)FStoreCellPrepareForReuse, &gStoreOrigPrepare);
+    ok &= MMSwizzle(cellClass, @selector(setAlpha:),
+                    (IMP)FStoreCellSetAlpha, &gStoreOrigCellSetAlpha);
+    ok &= MMSwizzle(offerClass, @selector(setAlpha:),
+                    (IMP)FStoreOfferSetAlpha, &gStoreOrigOfferSetAlpha);
+    gStoreHooksInstalled = ok;
+}
+
+#pragma mark - ZoneLongPress
+// 原版机制:交互壁纸补丁,依赖外部 Zone 引擎(ZoneCCModule 控制
+// 中心模块 + com.iosdump.zoneprefs 的 Enabled/VideoModeEnabled/
+// ZonePath + /var/mobile/Library/Preferences/
+// com.iosdump.zone.media/Wallpapers 壁纸包目录)。hook
+// CCUIToggleViewController buttonTapped:forEvent: 与
+// CCUIButtonModuleView touchesBegan:withEvent:(记按下时刻),
+// 并覆盖 ZoneCCModule 的 isSelected/iconGlyph/selectedIconGlyph。
+// 短按(<0.3s)在 关→静态→视频→关 三态循环写 prefs;长按(>=0.3s
+// 且 Enabled)按排序循环切换下一个壁纸包写 ZonePath;写后发
+// Darwin 通知 com.iosdump.zoneprefs/ReloadPrefs 并刷新模块图标
+// (film.fill=视频 / hand.tap=静态,26pt weight5,50x50 居中,
+// AlwaysTemplate)与 selected 态。识别 Zone 模块:类名小写含
+// zonecc/zonevideo/zonepackage/zonecall/zonerender/zoneengine,
+// 或 _contentModule/_module ivar 指向此类。
+
+static IMP gZoneOrigButtonTapped = NULL;
+static IMP gZoneOrigTouchesBegan = NULL;
+static IMP gZoneOrigIsSelected = NULL;
+static IMP gZoneOrigIconGlyph = NULL;
+static IMP gZoneOrigSelectedIconGlyph = NULL;
+static BOOL gZoneHooksInstalled = NO;
+static BOOL gZoneModuleHooksInstalled = NO;
+static NSInteger gZoneRetryCount = 0;
+static CFAbsoluteTime gZoneTouchBeganAt = 0;
+static BOOL gZoneHandling = NO;
+
+static NSString *const kZonePrefsDomain = @"com.iosdump.zoneprefs";
+static NSString *const kZonePrefsPath =
+    @"/var/mobile/Library/Preferences/com.iosdump.zoneprefs.plist";
+static NSString *const kZoneWallpapersPath =
+    @"/var/mobile/Library/Preferences/com.iosdump.zone.media/Wallpapers";
+
+static BOOL FZonePrefBool(NSString *key) {
+    CFPreferencesAppSynchronize((CFStringRef)kZonePrefsDomain);
+    CFTypeRef value = CFPreferencesCopyAppValue(
+        (CFStringRef)key, (CFStringRef)kZonePrefsDomain);
+    BOOL result = NO;
+    if (value) {
+        if (CFGetTypeID(value) == CFBooleanGetTypeID())
+            result = CFBooleanGetValue((CFBooleanRef)value);
+        else if (CFGetTypeID(value) == CFNumberGetTypeID())
+            result = [(__bridge NSNumber *)value boolValue];
+        CFRelease(value);
+    }
+    return result;
+}
+static NSString *FZonePrefString(NSString *key) {
+    CFPreferencesAppSynchronize((CFStringRef)kZonePrefsDomain);
+    CFTypeRef value = CFPreferencesCopyAppValue(
+        (CFStringRef)key, (CFStringRef)kZonePrefsDomain);
+    NSString *result = nil;
+    if (value) {
+        if (CFGetTypeID(value) == CFStringGetTypeID())
+            result = [(__bridge NSString *)value copy];
+        CFRelease(value);
+    }
+    return result;
+}
+// 写 prefs:CFPreferences + plist 文件合并写 + Darwin 通知(原版)。
+static void FZoneWritePrefs(NSDictionary *values) {
+    for (NSString *key in values) {
+        id value = values[key];
+        // 本文件写入的 NSNumber 均为布尔(Enabled/VideoModeEnabled)。
+        CFTypeRef cfValue = [value isKindOfClass:[NSNumber class]]
+            ? ([value boolValue] ? kCFBooleanTrue : kCFBooleanFalse)
+            : (__bridge CFTypeRef)value;
+        CFPreferencesSetAppValue((CFStringRef)key, cfValue,
+                                 (CFStringRef)kZonePrefsDomain);
+    }
+    CFPreferencesAppSynchronize((CFStringRef)kZonePrefsDomain);
+    NSMutableDictionary *filePrefs = [[NSDictionary
+        dictionaryWithContentsOfFile:kZonePrefsPath] mutableCopy];
+    if (!filePrefs) filePrefs = [NSMutableDictionary dictionary];
+    [filePrefs addEntriesFromDictionary:values];
+    [filePrefs writeToFile:kZonePrefsPath atomically:YES];
+    CFNotificationCenterPostNotification(
+        CFNotificationCenterGetDarwinNotifyCenter(),
+        CFSTR("com.iosdump.zoneprefs/ReloadPrefs"), NULL, NULL, true);
+}
+static UIImage *FZoneGlyphImage(void) {
+    static NSMutableDictionary *cache = nil;
+    if (!cache) cache = [NSMutableDictionary dictionary];
+    BOOL video = FZonePrefBool(@"VideoModeEnabled");
+    CGFloat size = (CGFloat)FNum(@"zoneLongPressGlyphSize", 26);
+    NSString *cacheKey =
+        [NSString stringWithFormat:@"%@-%.1f", video ? @"film" : @"hand",
+                                   size];
+    UIImage *cached = cache[cacheKey];
+    if (cached) return cached;
+    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration
+        configurationWithPointSize:size weight:5];
+    UIImage *symbol = [UIImage
+        systemImageNamed:video ? @"film.fill" : @"hand.tap"
+        withConfiguration:config];
+    if (!symbol) return nil;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc]
+        initWithSize:CGSizeMake(50, 50)];
+    UIImage *image = [renderer imageWithActions:
+        ^(UIGraphicsImageRendererContext *context) {
+        CGSize s = symbol.size;
+        [symbol drawInRect:CGRectMake((50 - s.width) / 2,
+                                      (50 - s.height) / 2,
+                                      s.width, s.height)];
+    }];
+    image = [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    cache[cacheKey] = image;
+    return image;
+}
+static BOOL FZoneIsZoneObject(id obj) {
+    if (!obj) return NO;
+    Class moduleClass = objc_getClass("ZoneCCModule");
+    if (moduleClass && [obj isKindOfClass:moduleClass]) return YES;
+    NSString *lower = NSStringFromClass([obj class]).lowercaseString;
+    for (NSString *needle in @[@"zonecc", @"zonevideo", @"zonepackage",
+                               @"zonecall", @"zonerender", @"zoneengine"])
+        if ([lower containsString:needle]) return YES;
+    return NO;
+}
+static BOOL FZoneResponderIsZone(id start) {
+    id current = start;
+    NSInteger guard = 0;
+    while (current && guard++ < 64) {
+        if (FZoneIsZoneObject(current)) return YES;
+        const char *ivarNames[] = { "_contentModule", "_module" };
+        for (int i = 0; i < 2; i++) {
+            id module = FIvarObject(current, ivarNames[i]);
+            if (module && FZoneIsZoneObject(module)) return YES;
+        }
+        current = FMsg(current, @selector(nextResponder));
+    }
+    return NO;
+}
+static void FZoneRefreshView(UIView *view) {
+    if (!view) return;
+    Class buttonViewClass = objc_getClass("CCUIButtonModuleView");
+    if (buttonViewClass && [view isKindOfClass:buttonViewClass]) {
+        UIImage *glyph = FZoneGlyphImage();
+        if (glyph) {
+            SEL setGlyph = NSSelectorFromString(@"setGlyphImage:");
+            SEL setSelectedGlyph =
+                NSSelectorFromString(@"setSelectedGlyphImage:");
+            if ([view respondsToSelector:setGlyph])
+                ((void (*)(id, SEL, id))objc_msgSend)(view, setGlyph, glyph);
+            if ([view respondsToSelector:setSelectedGlyph])
+                ((void (*)(id, SEL, id))objc_msgSend)
+                    (view, setSelectedGlyph, glyph);
+        }
+        SEL setSelected = NSSelectorFromString(@"setSelected:");
+        if ([view respondsToSelector:setSelected]) {
+            @try {
+                [view setValue:@(FZonePrefBool(@"Enabled"))
+                        forKey:@"selected"];
+            } @catch (__unused NSException *e) {}
+        }
+    }
+    for (UIView *sub in view.subviews) FZoneRefreshView(sub);
+}
+static UIView *FZoneViewForController(id controller) {
+    UIView *view = FMsg(controller, @selector(view));
+    if ([view isKindOfClass:[UIView class]]) return view;
+    UIResponder *responder = FMsg(controller, @selector(nextResponder));
+    while (responder) {
+        if ([responder isKindOfClass:[UIViewController class]])
+            return [(UIViewController *)responder view];
+        responder = responder.nextResponder;
+    }
+    return nil;
+}
+// 长按:循环切换下一个壁纸包(原版逻辑)。
+static void FZoneSwitchNextPackage(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *zonePath = FZonePrefString(@"ZonePath");
+    NSString *directory = kZoneWallpapersPath;
+    if (zonePath.length) {
+        NSString *parent = [zonePath stringByDeletingLastPathComponent];
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:parent isDirectory:&isDir] && isDir)
+            directory = parent;
+    }
+    NSArray *entries = [fm contentsOfDirectoryAtPath:directory error:nil];
+    NSMutableArray *packages = [NSMutableArray array];
+    for (NSString *entry in entries ?: @[]) {
+        if ([entry hasPrefix:@"."]) continue;
+        BOOL isDir = NO;
+        NSString *full = [directory stringByAppendingPathComponent:entry];
+        if ([fm fileExistsAtPath:full isDirectory:&isDir] && isDir)
+            [packages addObject:entry];
+    }
+    [packages sortUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+    if (!packages.count) return;
+    NSString *current = zonePath.lastPathComponent ?: @"";
+    NSUInteger index = [packages indexOfObject:current];
+    NSUInteger next = (index == NSNotFound)
+        ? 0 : (index + 1) % packages.count;
+    NSString *nextPath =
+        [directory stringByAppendingPathComponent:packages[next]];
+    FZoneWritePrefs(@{ @"ZonePath": nextPath });
+}
+static void FZoneButtonTapped(id self, SEL _cmd, id button, id event) {
+    if (!FOn(kFZone) || !FZoneResponderIsZone(self)) {
+        if (gZoneOrigButtonTapped)
+            ((void (*)(id, SEL, id, id))gZoneOrigButtonTapped)
+                (self, _cmd, button, event);
+        return;
+    }
+    if (gZoneHandling) return; // 原版防重入
+    gZoneHandling = YES;
+    @try {
+        BOOL enabled = FZonePrefBool(@"Enabled");
+        double duration = FNum(@"zoneLongPressDuration", 0.3);
+        BOOL longPress = gZoneTouchBeganAt > 0 &&
+            (CFAbsoluteTimeGetCurrent() - gZoneTouchBeganAt) >= duration;
+        if (longPress) {
+            if (enabled) FZoneSwitchNextPackage();
+            // 长按且未开启:原版什么都不做(不走原 IMP)。
+        } else {
+            BOOL video = enabled && FZonePrefBool(@"VideoModeEnabled");
+            BOOL newEnabled, newVideo;
+            if (!enabled)      { newEnabled = YES; newVideo = NO; }
+            else if (!video)   { newEnabled = YES; newVideo = YES; }
+            else               { newEnabled = NO;  newVideo = NO; }
+            FZoneWritePrefs(@{
+                @"Enabled": @(newEnabled),
+                @"VideoModeEnabled": @(newVideo),
+            });
+            FZoneRefreshView(FZoneViewForController(self));
+        }
+    } @finally {
+        gZoneHandling = NO;
+    }
+}
+static void FZoneTouchesBegan(id self, SEL _cmd, NSSet *touches,
+                              UIEvent *event) {
+    if (gZoneOrigTouchesBegan)
+        ((void (*)(id, SEL, NSSet *, UIEvent *))gZoneOrigTouchesBegan)
+            (self, _cmd, touches, event);
+    if (FOn(kFZone) && FZoneResponderIsZone(self))
+        gZoneTouchBeganAt = CFAbsoluteTimeGetCurrent();
+}
+static BOOL FZoneIsSelected(id self, SEL _cmd) {
+    if (!FOn(kFZone))
+        return gZoneOrigIsSelected
+            ? ((BOOL (*)(id, SEL))gZoneOrigIsSelected)(self, _cmd) : NO;
+    return FZonePrefBool(@"Enabled");
+}
+static id FZoneIconGlyph(id self, SEL _cmd) {
+    if (!FOn(kFZone))
+        return gZoneOrigIconGlyph
+            ? ((id (*)(id, SEL))gZoneOrigIconGlyph)(self, _cmd) : nil;
+    return FZoneGlyphImage();
+}
+static id FZoneSelectedIconGlyph(id self, SEL _cmd) {
+    if (!FOn(kFZone))
+        return gZoneOrigSelectedIconGlyph
+            ? ((id (*)(id, SEL))gZoneOrigSelectedIconGlyph)(self, _cmd)
+            : nil;
+    return FZoneGlyphImage();
+}
+static void FInstallZone(void) {
+    if (!FIsSpringBoard()) return;
+    if (!gZoneHooksInstalled) {
+        Class toggleClass = objc_getClass("CCUIToggleViewController");
+        Class buttonViewClass = objc_getClass("CCUIButtonModuleView");
+        BOOL ok = YES;
+        if (toggleClass)
+            ok &= MMSwizzle(toggleClass,
+                NSSelectorFromString(@"buttonTapped:forEvent:"),
+                (IMP)FZoneButtonTapped, &gZoneOrigButtonTapped);
+        else ok = NO;
+        if (buttonViewClass)
+            ok &= MMSwizzle(buttonViewClass,
+                @selector(touchesBegan:withEvent:),
+                (IMP)FZoneTouchesBegan, &gZoneOrigTouchesBegan);
+        else ok = NO;
+        gZoneHooksInstalled = ok;
+    }
+    if (!gZoneModuleHooksInstalled) {
+        Class moduleClass = objc_getClass("ZoneCCModule");
+        if (moduleClass) {
+            BOOL ok = YES;
+            ok &= MMSwizzle(moduleClass, NSSelectorFromString(@"isSelected"),
+                            (IMP)FZoneIsSelected, &gZoneOrigIsSelected);
+            ok &= MMSwizzle(moduleClass, NSSelectorFromString(@"iconGlyph"),
+                            (IMP)FZoneIconGlyph, &gZoneOrigIconGlyph);
+            ok &= MMSwizzle(moduleClass,
+                            NSSelectorFromString(@"selectedIconGlyph"),
+                            (IMP)FZoneSelectedIconGlyph,
+                            &gZoneOrigSelectedIconGlyph);
+            gZoneModuleHooksInstalled = ok;
+            gZoneRetryCount = 0;
+        } else if (gZoneRetryCount < 5) {
+            // Zone 模块晚加载:延迟重试(原版 ctor 多档延迟同理)。
+            gZoneRetryCount++;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(2 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (!gZoneModuleHooksInstalled) FInstallZone();
+            });
+        }
+    }
+}
+
+#pragma mark - KBRC (GlassBoard)
+// 原版机制:filter UIKit 全进程,无偏好(装上即生效)。两 hook:
+//  1. UIKBRenderGeometry setRoundRectRadius:(double) 一律改 10
+//     (键帽圆角),装前校验方法签名 v@:d,ABI 不符跳过。
+//  2. UIInputSetHostView layoutSubviews 后:找 UIKBInputBackdropView
+//     /TUISystemInputAssistantView 面板区,清其不透明背景(存原色),
+//     在 host 最底层插入玻璃容器(UIVisualEffectView
+//     systemThinMaterial + 动态 tint),以 even-odd 遮罩裁出顶部
+//     26 圆角(底部直角并向下延伸防裁),再叠 kbrc.rim/glow/
+//     highlight/hairline 描边层。原版另有 dpkg 包身份防篡改校验
+//     (校验不过禁用/弹窗),移植到系统增强必须剔除,本文件不含;
+//     候选栏背景图快照修正(CandidateLabel/renderInContext)未移植,
+//     见报告风险。
+
+static IMP gKbrcOrigSetRadius = NULL;
+static IMP gKbrcOrigHostLayout = NULL;
+static BOOL gKbrcHooksInstalled = NO;
+static NSHashTable *gKbrcHosts = nil; // weak,关开关时逐个恢复
+static const void *kKbrcGlassKey = &kKbrcGlassKey;
+static const void *kKbrcSavedBgKey = &kKbrcSavedBgKey;
+static const void *kKbrcMaskKey = &kKbrcMaskKey;
+
+static void FKbrcSetRoundRectRadius(id self, SEL _cmd, double radius) {
+    double effective = FOn(kFKbrc)
+        ? FNum(@"kbrcKeyRadius", 10) : radius;
+    if (gKbrcOrigSetRadius)
+        ((void (*)(id, SEL, double))gKbrcOrigSetRadius)
+            (self, _cmd, effective);
+}
+// 顶部圆角 path(底部直角,向下延伸 extend 防底边被裁)。
+static UIBezierPath *FKbrcTopRoundedPath(CGRect rect, CGFloat radius,
+                                         CGFloat extend) {
+    CGFloat r = MAX(0, MIN(radius, rect.size.width / 2));
+    CGFloat minX = CGRectGetMinX(rect), maxX = CGRectGetMaxX(rect);
+    CGFloat minY = CGRectGetMinY(rect);
+    CGFloat maxY = CGRectGetMaxY(rect) + extend;
+    UIBezierPath *path = [UIBezierPath bezierPath];
+    [path moveToPoint:CGPointMake(minX, maxY)];
+    [path addLineToPoint:CGPointMake(minX, minY + r)];
+    [path addArcWithCenter:CGPointMake(minX + r, minY + r) radius:r
+                startAngle:M_PI endAngle:-M_PI_2 clockwise:YES];
+    [path addLineToPoint:CGPointMake(maxX - r, minY)];
+    [path addArcWithCenter:CGPointMake(maxX - r, minY + r) radius:r
+                startAngle:-M_PI_2 endAngle:0 clockwise:YES];
+    [path addLineToPoint:CGPointMake(maxX, maxY)];
+    [path closePath];
+    return path;
+}
+static void FKbrcRestoreHost(UIView *host) {
+    UIView *glass = objc_getAssociatedObject(host, kKbrcGlassKey);
+    [glass removeFromSuperview];
+    objc_setAssociatedObject(host, kKbrcGlassKey, nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CALayer *mask = objc_getAssociatedObject(host, kKbrcMaskKey);
+    if (mask && glass && glass.layer.mask == mask) glass.layer.mask = nil;
+    objc_setAssociatedObject(host, kKbrcMaskKey, nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSMutableArray *subs = [NSMutableArray array];
+    FCollectSubviews(host, subs);
+    for (UIView *sub in subs) {
+        id saved = objc_getAssociatedObject(sub, kKbrcSavedBgKey);
+        if (saved) {
+            sub.backgroundColor =
+                [saved isKindOfClass:[UIColor class]] ? saved : nil;
+            objc_setAssociatedObject(sub, kKbrcSavedBgKey, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+}
+static CALayer *FKbrcNamedLayer(CALayer *parent, NSString *name,
+                                Class layerClass) {
+    for (CALayer *sub in parent.sublayers)
+        if ([sub.name isEqualToString:name] &&
+            [sub isKindOfClass:layerClass])
+            return sub;
+    CALayer *layer = [layerClass layer];
+    layer.name = name;
+    [parent addSublayer:layer];
+    return layer;
+}
+static void FKbrcLayoutHost(UIView *host) {
+    if (!gKbrcHosts)
+        gKbrcHosts = [NSHashTable weakObjectsHashTable];
+    [gKbrcHosts addObject:host];
+    if (!FOn(kFKbrc)) { FKbrcRestoreHost(host); return; }
+    Class backdropClass = objc_getClass("UIKBInputBackdropView");
+    Class assistantClass = objc_getClass("TUISystemInputAssistantView");
+    NSMutableArray *subs = [NSMutableArray array];
+    FCollectSubviews(host, subs);
+    CGRect panel = CGRectNull;
+    NSMutableArray *candidates = [NSMutableArray array];
+    for (UIView *sub in subs) {
+        BOOL isBackdrop = backdropClass &&
+            [sub isKindOfClass:backdropClass];
+        BOOL isAssistant = assistantClass &&
+            [sub isKindOfClass:assistantClass];
+        if (!isBackdrop && !isAssistant) continue;
+        if (sub.hidden || sub.alpha < 0.01) continue;
+        CGRect r = [sub convertRect:sub.bounds toView:host];
+        if (r.size.height <= 0 ||
+            r.size.width < host.bounds.size.width * 0.5)
+            continue;
+        [candidates addObject:sub];
+        panel = CGRectIsNull(panel) ? r : CGRectUnion(panel, r);
+    }
+    if (CGRectIsNull(panel) || !candidates.count) {
+        FKbrcRestoreHost(host);
+        return;
+    }
+    // 面板横向铺满、底部贴 host 底(原版同类钳制)。
+    panel.origin.x = 0;
+    panel.size.width = host.bounds.size.width;
+    CGFloat hostBottom = CGRectGetMaxY(host.bounds);
+    if (fabs(CGRectGetMaxY(panel) - hostBottom) <= 2)
+        panel.size.height = hostBottom - panel.origin.y;
+    // 清候选背景(存原色以便恢复)。
+    for (UIView *sub in candidates) {
+        UIColor *bg = sub.backgroundColor;
+        if (bg && CGColorGetAlpha(bg.CGColor) > 0) {
+            if (!objc_getAssociatedObject(sub, kKbrcSavedBgKey))
+                objc_setAssociatedObject(sub, kKbrcSavedBgKey, bg,
+                    OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            sub.backgroundColor = [UIColor clearColor];
+        }
+    }
+    // 玻璃容器:blur + tint,置于 host 最底层。
+    UIView *glass = objc_getAssociatedObject(host, kKbrcGlassKey);
+    if (!glass) {
+        glass = [[UIView alloc] initWithFrame:CGRectZero];
+        glass.userInteractionEnabled = NO;
+        glass.backgroundColor = [UIColor clearColor];
+        NSInteger styleValue = (NSInteger)MMNumber(@"kbrcBlurStyle");
+        UIBlurEffectStyle style = styleValue == 0
+            ? UIBlurEffectStyleSystemThinMaterial
+            : (UIBlurEffectStyle)styleValue;
+        UIVisualEffectView *blur = [[UIVisualEffectView alloc]
+            initWithEffect:[UIBlurEffect effectWithStyle:style]];
+        blur.userInteractionEnabled = NO;
+        blur.autoresizingMask =
+            UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [glass addSubview:blur];
+        UIView *tint = [[UIView alloc] initWithFrame:CGRectZero];
+        tint.userInteractionEnabled = NO;
+        tint.autoresizingMask =
+            UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        tint.backgroundColor = [UIColor colorWithDynamicProvider:
+            ^UIColor *(UITraitCollection *traits) {
+            return traits.userInterfaceStyle == UIUserInterfaceStyleDark
+                ? [UIColor colorWithWhite:1 alpha:0.08]
+                : [UIColor colorWithWhite:1 alpha:0.35];
+        }];
+        [glass addSubview:tint];
+        objc_setAssociatedObject(host, kKbrcGlassKey, glass,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (glass.superview != host)
+        [host insertSubview:glass atIndex:0];
+    else if (host.subviews.firstObject != glass)
+        [host sendSubviewToBack:glass];
+    glass.frame = panel;
+    glass.hidden = NO;
+    for (UIView *sub in glass.subviews) sub.frame = glass.bounds;
+    CGFloat radius = (CGFloat)FNum(@"kbrcPanelRadius", 26);
+    CGRect glassBounds = glass.bounds;
+    // even-odd 遮罩:大矩形挖掉顶部圆角面板外区域(原版做法)。
+    CAShapeLayer *mask = objc_getAssociatedObject(host, kKbrcMaskKey);
+    if (!mask) {
+        mask = [CAShapeLayer layer];
+        mask.fillColor = [UIColor blackColor].CGColor;
+        mask.fillRule = kCAFillRuleEvenOdd;
+        objc_setAssociatedObject(host, kKbrcMaskKey, mask,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    // 遮罩只裁玻璃容器本身(原版同理),不裁键盘按键。
+    UIBezierPath *maskPath = [UIBezierPath bezierPathWithRect:
+        CGRectMake(-4000, -4000, glassBounds.size.width + 8000,
+                   glassBounds.size.height + 8000)];
+    [maskPath appendPath:FKbrcTopRoundedPath(glassBounds, radius, 4000)];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    mask.frame = glassBounds;
+    mask.path = maskPath.CGPath;
+    if (glass.layer.mask != mask) glass.layer.mask = mask;
+    // 描边层(glow 渐变 / highlight / hairline,参数近似原版)。
+    BOOL dark = host.traitCollection.userInterfaceStyle ==
+        UIUserInterfaceStyleDark;
+    CAGradientLayer *glow = (CAGradientLayer *)FKbrcNamedLayer(
+        glass.layer, @"kbrc.glow", [CAGradientLayer class]);
+    glow.frame = CGRectMake(0, 0, glassBounds.size.width, 30);
+    glow.colors = @[
+        (__bridge id)[UIColor colorWithWhite:dark ? 1 : 0
+                                       alpha:dark ? 0.12 : 0.06].CGColor,
+        (__bridge id)[UIColor colorWithWhite:dark ? 1 : 0 alpha:0].CGColor,
+    ];
+    glow.locations = @[@0, @1];
+    CAShapeLayer *highlight = (CAShapeLayer *)FKbrcNamedLayer(
+        glass.layer, @"kbrc.highlight", [CAShapeLayer class]);
+    highlight.frame = glassBounds;
+    highlight.fillColor = nil;
+    highlight.lineWidth = 1;
+    highlight.strokeColor =
+        [UIColor colorWithWhite:1 alpha:dark ? 0.35 : 0.6].CGColor;
+    highlight.path = FKbrcTopRoundedPath(
+        CGRectInset(glassBounds, 0.5, 0.5), MAX(0, radius - 1), 0).CGPath;
+    CAShapeLayer *hairline = (CAShapeLayer *)FKbrcNamedLayer(
+        glass.layer, @"kbrc.hairline", [CAShapeLayer class]);
+    hairline.frame = glassBounds;
+    hairline.fillColor = nil;
+    hairline.lineWidth = 0.5;
+    hairline.strokeColor =
+        [UIColor colorWithWhite:dark ? 1 : 0 alpha:0.16].CGColor;
+    hairline.path = FKbrcTopRoundedPath(
+        CGRectInset(glassBounds, 0.25, 0.25),
+        MAX(0, radius - 0.25), 0).CGPath;
+    [CATransaction commit];
+}
+static void FKbrcHostLayoutSubviews(id self, SEL _cmd) {
+    if (gKbrcOrigHostLayout)
+        ((void (*)(id, SEL))gKbrcOrigHostLayout)(self, _cmd);
+    if ([self isKindOfClass:[UIView class]])
+        FKbrcLayoutHost((UIView *)self);
+}
+static void FInstallKbrc(void) {
+    if (gKbrcHooksInstalled) {
+        if (!FOn(kFKbrc))
+            for (UIView *host in [gKbrcHosts allObjects])
+                FKbrcRestoreHost(host);
+        return;
+    }
+    Class geometryClass = objc_getClass("UIKBRenderGeometry");
+    Class hostClass = objc_getClass("UIInputSetHostView");
+    if (!geometryClass || !hostClass) return; // 键盘类晚加载,靠重复调用补装
+    BOOL ok = YES;
+    if (geometryClass) {
+        SEL sel = NSSelectorFromString(@"setRoundRectRadius:");
+        Method m = class_getInstanceMethod(geometryClass, sel);
+        const char *types = m ? method_getTypeEncoding(m) : NULL;
+        // 签名校验:v@:d(原版 ABI mismatch 跳过同理)。
+        if (m && types && types[0] == 'v' && strchr(types, 'd'))
+            ok &= MMSwizzle(geometryClass, sel,
+                            (IMP)FKbrcSetRoundRectRadius,
+                            &gKbrcOrigSetRadius);
+        else
+            NSLog(@"[MM5F/KBRC] radius setter ABI mismatch; skipped.");
+    }
+    if (hostClass &&
+        [hostClass isSubclassOfClass:[UIView class]]) {
+        ok &= MMSwizzle(hostClass, @selector(layoutSubviews),
+                        (IMP)FKbrcHostLayoutSubviews,
+                        &gKbrcOrigHostLayout);
+    }
+    gKbrcHooksInstalled = ok;
+}
+
+#pragma mark - 入口
+
+void MMInstallBatch5F(void) {
+    // 各 install 自行按进程分流与幂等;开关关时 hook 只走原 IMP
+    // 并恢复已改状态(PopOut 隐窗/HUD、KBRC 拆玻璃/还原背景,
+    // StoreID 在下次 layout 移除行,Zone 回原 selected/glyph)。
+    FInstallPopOut();
+    FInstallStoreID();
+    FInstallZone();
+    FInstallKbrc();
+}
