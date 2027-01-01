@@ -714,7 +714,7 @@ static void MM2ProbeCamera(NSString *where) {
             gravity = ((id (*)(id, SEL))objc_msgSend)(
                 layer, NSSelectorFromString(@"videoGravity")) ?: @"-";
         NSString *text = [NSString stringWithFormat:
-            @"PROBE CI176 %@ mode=%ld last=%ld fsP=%d fsV=%d should=%d mute=%d wx=%d\n"
+            @"PROBE CI177 %@ mode=%ld last=%ld fsP=%d fsV=%d should=%d mute=%d wx=%d\n"
             @"muteDbg=%@ wxDbg=%@ origShutter=%d\n"
             @"vc=%@ view=%@\nfinder=%@ %@\nclip=%@ %@\ncontent=%@ %@\n"
             @"preview=%@ %@ vp=%@\nvideoPreview=%@ %@ layer=%@ %@ g=%@",
@@ -1731,18 +1731,24 @@ static BOOL MM2ShutterSound(id self, SEL _cmd) {
         return ((BOOL (*)(id, SEL))camOrigShutterSound)(self, _cmd);
     return NO;
 }
-static void MM2ShutterSoundVoid(id self, SEL _cmd) {
+static id MM2ShutterSoundVoid(id self, SEL _cmd) {
     // pscamera 原版 replacement 只有一条 ret(void 空实现,不调 orig)。
     // 真机签名若为 void,旧版 BOOL 守卫会拒绝安装,快门声恒响。
+    // CI177:非 BOOL 返回类型未知(void/id/标量),旧版按 void 钩
+    // 关静音时调 orig 却丢弃返回值,调用方读 x0 垃圾可能判定
+    // 不发声(CI176 gate=0 拍照仍无声嫌疑之一)。改通用 id
+    // 返回:关时原样透传 orig 返回值,开时返回 nil/0;真 void
+    // 时调用方忽略返回值,无害。
     MMGateReload(); // 拍照前现读开关,关静音立即恢复不靠缓存
     if (mm2AudioProcess != 2)
     MM2ProbeLog([NSString stringWithFormat:
         @"shutterSound(void) proc=%d mute=%d wx=%d",
         mm2AudioProcess, MM2ShutterMuteOn(), MM2WeChatMuteOn()]);
     if (mm2AudioProcess == 2 ? MM2WeChatMuteOn() : MM2ShutterMuteOn())
-        return;
+        return nil;
     if (camOrigShutterSound)
-        ((void (*)(id, SEL))camOrigShutterSound)(self, _cmd);
+        return ((id (*)(id, SEL))camOrigShutterSound)(self, _cmd);
+    return nil;
 }
 static void MM2InstallShutterSoundHook(void) {
     // 微信崩溃 ips:异常在 CAMPreparePhotoSettingsCommand ->
@@ -1985,13 +1991,18 @@ static void *MM2CallableOrig(void *ptr) {
 }
 static void MM2ProbeSoundID(uint32_t sid, const char *fn) {
     if (mm2AudioProcess == 2) return; // 微信回 CI167 最小集:钩内不打日志
-    static uint32_t seen[32];
-    static int seenCount;
-    for (int i = 0; i < seenCount; i++) if (seen[i] == sid) return;
-    if (seenCount < 32) seen[seenCount++] = sid;
+    // CI177:1108-1120 每次都记(带两 gate 值),证明关静音时
+    // 播放函数在哪个进程被调、muted 是否 0;其余 sid 去重。
+    if (sid < 1108 || sid > 1120) {
+        static uint32_t seen[32];
+        static int seenCount;
+        for (int i = 0; i < seenCount; i++) if (seen[i] == sid) return;
+        if (seenCount < 32) seen[seenCount++] = sid;
+    }
     MM2ProbeLog([NSString stringWithFormat:
-        @"sound sid=%u fn=%s proc=%d muted=%d", sid, fn,
-        mm2AudioProcess, MM2SoundIDMuted(sid)]);
+        @"sound sid=%u fn=%s proc=%d muted=%d muteGate=%d wxGate=%d",
+        sid, fn, mm2AudioProcess, MM2SoundIDMuted(sid),
+        MM2ShutterMuteOn(), MM2WeChatMuteOn()]);
 }
 static void MM2PlaySystemSound(uint32_t sid) {
     if (mm2AudioProcess != 2) MMGateReload();
@@ -2026,6 +2037,7 @@ static void MM2PlayAlertSound(uint32_t sid) {
 static void MM2PlayAlertSoundWithCompletion(uint32_t sid,
                                             MM2SoundCompletion completion) {
     if (mm2AudioProcess != 2) MMGateReload();
+    MM2ProbeSoundID(sid, "alertWC");
     if (MM2SoundIDMuted(sid)) {
         if (completion)
             dispatch_async(dispatch_get_main_queue(), ^{ completion(); });
@@ -4299,7 +4311,7 @@ void MMInstallMore2(void) {
         [bundleID isEqualToString:@"com.apple.camera"] ||
         [bundleID isEqualToString:@"com.tencent.xin"])
     MM2ProbeLog([NSString stringWithFormat:
-        @"install CI176 bundle=%@ fsP=%d fsV=%d mute=%d wx=%d finder=%d fsFinder=%d "
+        @"install CI177 bundle=%@ fsP=%d fsV=%d mute=%d wx=%d finder=%d fsFinder=%d "
         @"preview=%d videoPreview=%d photoSettings=%d photoOutput=%d",
         bundleID, MM2FullscreenPhotoOn(), MM2FullscreenVideoOn(),
         MM2ShutterMuteOn(), MM2WeChatMuteOn(),
@@ -4312,13 +4324,17 @@ void MMInstallMore2(void) {
     if ([bundleID isEqualToString:@"com.apple.springboard"]) {
         MM2ProbeInstallRelayReceiver(); // 探针日志中继落盘
         MM2InstallTVLock();
-        MM2InstallAudioMute(3); // 系统代播录像/微信提示音在此吞
+        // CI177:撤 SpringBoard 代播静音(proc=3)。相机/微信进程内
+        // MSHookFunction CI174 已验证静音有效,代播冗余;CI176
+        // 相机 gate=0 拍照仍无声,SB 代播读旧门控吞声是头号
+        // 嫌疑(其判定两开关都开才吞,wx 开着时 SB 若读到
+        // mute 旧值 YES 即吞)。撤后只靠进程内钩,关即恢复。
     } else if ([bundleID isEqualToString:@"com.apple.camera"]) {
         MM2InstallCamera();
         MM2InstallResumeRec();
         // 进相机即显示探针(独立窗口,scene 未就绪靠重试补建)
         MM2ProbeShow(nil, [NSString stringWithFormat:
-            @"PROBE CI176 install camera fsP=%d fsV=%d mute=%d wx=%d mode=%ld",
+            @"PROBE CI177 install camera fsP=%d fsV=%d mute=%d wx=%d mode=%ld",
             MM2FullscreenPhotoOn(), MM2FullscreenVideoOn(),
             MM2ShutterMuteOn(), MM2WeChatMuteOn(),
             (long)MM2CurrentCaptureMode()]);
