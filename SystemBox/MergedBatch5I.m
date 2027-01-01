@@ -1,5 +1,7 @@
 // Batch5I 并入实现:Flashlight18 1.3.0(iya.banana.flashlight18,
-// 仿 iOS 18 手电筒控制)。接口:#import "MergedMore.h",导出
+// 仿 iOS 18 手电筒控制)。接口:#import "MergedMore.h"
+#include <pthread.h>
+static BOOL MM5IRequestNativeExpansion(id);,导出
 // void MMInstallBatch5I(void),幂等、无 ctor —— 须由宿主在
 // ctor/prefschanged/延迟重试时调用(同 Batch1-5 模式);私有类一律
 // objc_getClass 动态查找,禁止直接引用私有类符号;非 UIKit 框架不
@@ -110,10 +112,12 @@
 #import <fcntl.h>
 #import <unistd.h>
 #import <string.h>
+#import <pthread.h>
 #import <math.h>
 #import "MergedMore.h"
 
 void MMInstallBatch5I(void);
+void MM5IRequestNativeExpansion(void);
 
 #pragma mark - 开关 / 常量
 
@@ -2311,7 +2315,7 @@ static BOOL MM5IParsePercentage(NSString *text, float *out) {
     [editor addTextFieldWithConfigurationHandler:^(UITextField *field) {
         field.keyboardType = UIKeyboardTypeDecimalPad;
         field.text = [NSString
-            stringWithFormat:@"%.1f", weakSelf->_backend.level * 100];
+            stringWithFormat:@"%.1f", [weakSelf valueForKey:@"backend"] ? ((MM5IBackend *)[weakSelf valueForKey:@"backend"]).level : 0 * 100];
         field.accessibilityLabel =
             MM5IText(@"亮度百分比", @"Brightness percentage");
         field.clearButtonMode = UITextFieldViewModeWhileEditing;
@@ -2612,7 +2616,7 @@ static BOOL MM5IParsePercentage(NSString *text, float *out) {
     [editor addTextFieldWithConfigurationHandler:^(UITextField *field) {
         field.keyboardType = UIKeyboardTypeDecimalPad;
         field.text = [NSString
-            stringWithFormat:@"%.1f", weakSelf->_backend.level * 100];
+            stringWithFormat:@"%.1f", [weakSelf valueForKey:@"backend"] ? ((MM5IBackend *)[weakSelf valueForKey:@"backend"]).level : 0 * 100];
         field.clearButtonMode = UITextFieldViewModeWhileEditing;
         [field addTarget:weakSelf
                   action:@selector(inputChanged:)
@@ -2817,9 +2821,15 @@ static NSInteger MM5IPreferredLayoutMode(id self, SEL _cmd) {
             } @catch (__unused NSException *e) {}
         }
         if (!on) {
-            MM5ITorchBackend *backend = [[MM5ITorchBackend alloc]
-                initWithController:controller];
-            on = backend.level > 0;
+            id native = MM5IIvarId(controller, "_flashlight");
+            SEL flashSel = NSSelectorFromString(@"flashlightLevel");
+            if (native &&
+                MM5ISignatureMatches([native class], flashSel, @[@"f"])) {
+                @try {
+                    on = ((float (*)(id, SEL))objc_msgSend)(native,
+                                                            flashSel) > 0;
+                } @catch (__unused NSException *e) {}
+            }
         }
         if (on) return 3;
     }
@@ -3010,7 +3020,7 @@ static void MM5IInstallNativeIslandHooks(void) {
     BOOL insetsOK = NO, layoutOK = NO, modeOK = NO;
     struct {
         const char *selector;
-        NSArray<NSString *> *types;
+        __unsafe_unretained NSArray<NSString *> *types;
         IMP imp;
         IMP *orig;
         BOOL *flag;
@@ -3090,7 +3100,7 @@ static void MM5IInstallStateHooks(void) {
     installed = YES;
     struct {
         const char *selector;
-        NSArray<NSString *> *types;
+        __unsafe_unretained NSArray<NSString *> *types;
         IMP imp;
         IMP *orig;
     } hooks[] = {
