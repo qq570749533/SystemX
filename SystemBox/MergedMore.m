@@ -189,7 +189,7 @@ static void MMCallOptionalInstalls(void) {
     if (MMInstallMore2) MMInstallMore2();
     if (MMInstallMore3) MMInstallMore3();
     MMInstallBatch1(); MMInstallBatch2(); MMInstallBatch3(); MMInstallBatch4();
-    MMInstallBatch5A(); MMInstallBatch5B(); MMInstallBatch5C(); MMInstallBatch5D(); MMInstallBatch5E(); MMInstallBatch5F(); MMInstallBatch5G();
+    MMInstallBatch5A(); MMInstallBatch5B(); MMInstallBatch5C(); MMInstallBatch5D(); MMInstallBatch5E(); MMInstallBatch5F(); MMInstallBatch5G(); MMInstallBatch5H(); MMInstallBatch5I();
 }
 static void MMPrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n,
                            const void *obj, CFDictionaryRef u) {

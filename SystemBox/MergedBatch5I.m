@@ -1,0 +1,3311 @@
+// Batch5I 并入实现:Flashlight18 1.3.0(iya.banana.flashlight18,
+// 仿 iOS 18 手电筒控制)。接口:#import "MergedMore.h",导出
+// void MMInstallBatch5I(void),幂等、无 ctor —— 须由宿主在
+// ctor/prefschanged/延迟重试时调用(同 Batch1-5 模式);私有类一律
+// objc_getClass 动态查找,禁止直接引用私有类符号;非 UIKit 框架不
+// 硬链(BaseBoardUI 用 dlopen,MSHookFunction 用 dlsym)。签名按真实
+// 类型声明(标量/结构体禁止写 id),装 hook 前校验 type encoding。
+// 关时一律走原 IMP、拆面板/浮窗、恢复被隐藏的原生子视图,并向
+// mediaserverd 发恢复请求(见下)。
+//
+// 开关全部默认关(MMOnDefaultOff,缺键=关):
+//   flashlight18Enabled            主开关
+//   flashlight18AutoExpandEnabled  子项:手电筒打开时自动展开
+//   flashlight18BeamTrialEnabled   子项:光束宽度(试验,mediaserverd)
+//   原版三键 Enabled/AutoExpand/BeamTrialEnabled 缺键均默认开;
+//   宿主设置页首次开启主开关时应把两个子项种子写 true,才与原版
+//   默认一致(同 Batch5G BoardSwipe 子项做法)。数值键无(MMNumber
+//   未用:原版无数值偏好)。
+//
+// 宿主接入前提(本文件不改其它文件,见交付报告):
+//  1. 构建文件列表加入 MergedBatch5I.m;MergedMore 的
+//     MMCallOptionalInstalls / ctor 需调用 MMInstallBatch5I();
+//     MergedMore.h 需声明 void MMInstallBatch5I(void);
+//     偏好白名单/notify gate 列表需加入上面三个键(默认关组)。
+//  2. .ca 美术资源:原版从
+//     Library/PreferenceBundles/Flashlight18Prefs.bundle/
+//     Flashlight27.bundle/Flashlight-Dynamic.ca 加载(BSUICAPackageView)。
+//     宿主须把该 .ca 随包安装到同一相对路径(jbroot 下),否则
+//     面板退化为自绘光束+手电筒按钮(功能可用,外观近似)。
+//  3. 光束宽度:原版是独立 dylib 注入 mediaserverd。本文件含
+//     mediaserverd 段(进程名 mediaserverd 时只跑该段),但宿主
+//     主 dylib 链接 UIKit 且 Filter 无 mediaserverd;把
+//     mediaserverd 加进主 Filter 会把整个 SystemBox 注入守护
+//     进程,风险高、不建议。正确做法是宿主另出一个只含本文件
+//     mediaserverd 段的瘦 dylib(或接受宽度不可用:面板宽度
+//     指示器显示不可调节,与原版 mediaserverd 未就绪时一致)。
+//  4. 与原版 iya.banana.flashlight18 冲突:同装会双 hook 同一
+//     批方法,宿主 control 应 Conflicts 该标识。
+//
+// 逆向结论摘要(只读,产物 /tmp/fl18):
+//  - 包:SpringBoard 主 dylib(217264 B,符号未剥离,13 个 F18*
+//    类)+ mediaserverd 光束 dylib(71072 B)+ PreferenceBundles
+//    里只有 Flashlight27.bundle 的 3 个 .ca 资源(无设置页二进制、
+//    无入口 plist;WriteEnabled 等写偏好函数无调用者)。Depends
+//    firmware >=15.0,<<18.0。偏好域 iya.banana.flashlight18,
+//    键 Enabled/AutoExpand/BeamTrialEnabled,缺键全默认开,变更
+//    通知 iya.banana.flashlight18/preferences-changed。
+//  - 呈现分流:机型 iPhone15,2/15,3/15,4/15,5/16,1/16,2 且
+//    SBFlashlightActivityElement 存在 -> 原生灵动岛呈现,不建
+//    浮窗;否则浮窗:顶部 pill(黑底圆角+flashlight.on.fill),
+//    点按/长按展开面板,8 秒无操作自动收起,息屏隐藏,0.4 秒
+//    轮询兜底。面板尺寸 238.667x339.333。
+//  - 原生岛 hook(SBFlashlightActivityElement):
+//    preferredEdgeOutsetsForLayoutMode:suggestedOutsets:
+//    maximumOutsets:(mode=3 展开时按面板尺寸+传感器遮挡
+//    _sensorObstructionWidth/Height(默认 125x37)算负 outset)、
+//    layoutHostContainerViewDidLayoutSubviews:(mode=3 且容器
+//    高>=240 时把自有面板 attach 进容器并隐藏原生子视图,否则
+//    detach 恢复)、setLayoutMode:reason:、setActivityHost:、
+//    setLayoutHost:、setFlashlightOn:、preferredLayoutMode
+//    (自动展开时返回 3)、新增 inhibitSystemPanGesture /
+//    inhibitSystemLongPressGesture / interactiveDismissalEnabled
+//    / isInteractiveDismissalEnabled 并 class_addProtocol
+//    SBSystemApertureGestureCustomizing;SBSystemApertureViewController
+//    gestureRecognizerShouldBegin:(面板交互中拒绝系统手势)、
+//    _collapseExpandedElementIfPossible(B 返回优先,v 兜底,
+//    交互中不收起)。自动展开走 activityHost 的
+//    alertWithReason:implicitlyDismissable:/alertWithReason: +
+//    addInvalidationBlock:,交互租约靠 resetAutomaticInvalidationTimer
+//    续期。另 hook SBUIFlashlightController 三个 _post*ChangeNotification:
+//    同步状态,SBSystemApertureContainerView layoutSubviews 跟踪
+//    锚点,SBSystemApertureController
+//    systemApertureViewController:containsAnyContent: 判断岛占用。
+//  - 亮度后端:SBUIFlashlightController sharedInstance;其
+//    _flashlight ivar 对象有 flashlightLevel(f)且控制器有
+//    _setFlashlightLevel:(f) 时为连续亮度 0..1(KVO 监听
+//    flashlightLevel),否则离散 level(Q,0..4)/setLevel:(Q);
+//    isAvailable/isOverheated(B)。关灯优先
+//    turnFlashlightOffForReason:@"Flashlight18"。不可用/过热时
+//    operationFailed 回调提示。toggle 恢复 lastLevel。
+//  - 面板:BSUICAPackageView 加载 Flashlight-Dynamic.ca,已发布
+//    图层 indicator/circle/arc_crop_*/tick/ticksring/glyph/
+//    wide rainbow/rainL/rainR/spreadBeamImage/straightBeamImage
+//    及各 dimmer;状态 State 0/State 1/State 1 - narrowest/Off、
+//    touching、showing_max。竖直 UISlider(旋转 -pi/2)、百分比
+//    标签、光束宽度指示器(刻度点)、手电筒按钮:轻点开关、
+//    上下拖亮度、左右拖宽度(tanh 映射)、长按输入百分比
+//    (0-100 可小数,0 关灯)、下滑收起;无障碍自定义动作
+//    增/减亮度、加宽/收窄光束、输入百分比。
+//  - 光束宽度(mediaserverd,仅 iPhone15,2/15,3/16,1/16,2):
+//    dlopen H13ISP/H16ISP.mediacapture,MSHookFunction 钩
+//    SetIndividualTorchLEDLevels / SetSegmentTorchLEDLevels /
+//    DisableTorch / ISPDeviceClose 及析构,按宽度改分段 LED
+//    电平。SpringBoard 与 mediaserverd 经文件通道
+//    /var/tmp/f18b/c(或 /var/tmp/iya.banana.flashlight18/channel,
+//    请求偏移 0x40、回复偏移 0x80、包 56 字节)+ Darwin 通知
+//    iya.banana.flashlight18/beam-wake、beam-reply 交换,带
+//    audit token 校验对端 bundle(mediaserverd/springboard)。
+//    本移植保留通道路径/偏移/通知名与包长,字段为自有布局
+//    (与原版包不互通,故须与原版冲突、不可同装)。
+#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#import <dlfcn.h>
+#import <notify.h>
+#import <sys/sysctl.h>
+#import <sys/stat.h>
+#import <fcntl.h>
+#import <unistd.h>
+#import <string.h>
+#import <math.h>
+#import "MergedMore.h"
+
+void MMInstallBatch5I(void);
+
+#pragma mark - 开关 / 常量
+
+static NSString *const kF18Enabled = @"flashlight18Enabled";
+static NSString *const kF18AutoExpand = @"flashlight18AutoExpandEnabled";
+static NSString *const kF18BeamTrial = @"flashlight18BeamTrialEnabled";
+
+static BOOL MM5IOn(void) { return MMOnDefaultOff(kF18Enabled); }
+static BOOL MM5IAutoExpand(void) {
+    return MM5IOn() && MMOnDefaultOff(kF18AutoExpand);
+}
+static BOOL MM5IBeamTrial(void) {
+    return MM5IOn() && MMOnDefaultOff(kF18BeamTrial);
+}
+static BOOL MM5IIsSpringBoard(void) {
+    return [MMBundleID() isEqualToString:@"com.apple.springboard"];
+}
+static BOOL MM5IIsMediaServer(void) {
+    NSString *name = [NSProcessInfo processInfo].processName ?: @"";
+    return [name isEqualToString:@"mediaserverd"];
+}
+static NSString *MM5IText(NSString *zh, NSString *en) {
+    NSString *lang = [NSLocale preferredLanguages].firstObject ?: @"";
+    return [lang hasPrefix:@"zh"] ? zh : en;
+}
+static float MM5IClampF(float v, float lo, float hi) {
+    if (!(v >= lo)) return lo; // NaN -> lo
+    return v > hi ? hi : v;
+}
+static NSString *MM5IMachine(void) {
+    char buf[128] = {0};
+    size_t size = sizeof(buf);
+    if (sysctlbyname("hw.machine", buf, &size, NULL, 0) != 0) return @"";
+    return [NSString stringWithUTF8String:buf] ?: @"";
+}
+static BOOL MM5IIslandHardware(void) {
+    static BOOL result = NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        result = [@[@"iPhone15,2", @"iPhone15,3", @"iPhone15,4",
+                    @"iPhone15,5", @"iPhone16,1", @"iPhone16,2"]
+                      containsObject:MM5IMachine()];
+    });
+    return result;
+}
+static BOOL MM5IBeamEligibleHardware(void) {
+    return [@[@"iPhone15,2", @"iPhone15,3", @"iPhone16,1", @"iPhone16,2"]
+        containsObject:MM5IMachine()];
+}
+static BOOL MM5IUsesNativeIsland(void) {
+    return MM5IIslandHardware() &&
+           objc_getClass("SBFlashlightActivityElement") != Nil;
+}
+static CGSize MM5IPanelSize(void) {
+    return CGSizeMake(238.66666666666666, 339.3333333333333);
+}
+
+// 签名校验(仿原版 F18Hook):返回类型与参数类型逐字匹配才装。
+// types 为期望的返回+参数类型字符数组,如 @[@"v", @"Q"]。
+static BOOL MM5ISignatureMatches(Class cls, SEL sel, NSArray<NSString *> *types) {
+    if (!cls || !sel || !types.count) return NO;
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return NO;
+    const char *enc = method_getTypeEncoding(m);
+    if (!enc) return NO;
+    NSMethodSignature *sig =
+        [NSMethodSignature signatureWithObjCTypes:enc];
+    if (!sig || sig.numberOfArguments != types.count + 1) return NO;
+    const char *ret = sig.methodReturnType;
+    while (*ret && strchr("rnNoORV", *ret)) ret++;
+    if (strcmp(ret, types[0].UTF8String) != 0) return NO;
+    for (NSUInteger i = 1; i < types.count; i++) {
+        const char *arg = [sig getArgumentTypeAtIndex:i + 1];
+        while (*arg && strchr("rnNoORV", *arg)) arg++;
+        if (strcmp(arg, types[i].UTF8String) != 0) return NO;
+    }
+    return YES;
+}
+static BOOL MM5ISwizzleOnce(Class cls, SEL sel, IMP imp, IMP *origOut,
+                            BOOL *installedFlag) {
+    if (*installedFlag) return YES;
+    if (!cls || !sel || !imp) return NO;
+    if (!MMSwizzle(cls, sel, imp, origOut)) return NO;
+    *installedFlag = YES;
+    return YES;
+}
+static id MM5IProp(id obj, NSString *name) {
+    if (!obj || !name) return nil;
+    SEL sel = NSSelectorFromString(name);
+    if (![obj respondsToSelector:sel]) return nil;
+    @try { return ((id (*)(id, SEL))objc_msgSend)(obj, sel); }
+    @catch (__unused NSException *e) { return nil; }
+}
+static BOOL MM5IBoolProp(id obj, NSString *name, BOOL *out) {
+    if (!obj || !name) return NO;
+    SEL sel = NSSelectorFromString(name);
+    if (!MM5ISignatureMatches([obj class], sel, @[@"B"])) return NO;
+    @try {
+        *out = ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel);
+        return YES;
+    } @catch (__unused NSException *e) { return NO; }
+}
+static id MM5IIvarId(id obj, const char *name) {
+    if (!obj || !name) return nil;
+    Ivar ivar = class_getInstanceVariable([obj class], name);
+    if (!ivar) return nil;
+    const char *type = ivar_getTypeEncoding(ivar);
+    if (!type || type[0] != '@') return nil;
+    @try { return object_getIvar(obj, ivar); }
+    @catch (__unused NSException *e) { return nil; }
+}
+static double MM5IIvarDouble(id obj, const char *name, double fallback) {
+    if (!obj || !name) return fallback;
+    Ivar ivar = class_getInstanceVariable([obj class], name);
+    if (!ivar) return fallback;
+    const char *type = ivar_getTypeEncoding(ivar);
+    if (!type || type[0] != 'd') return fallback;
+    @try {
+        double v = 0;
+        memcpy(&v, (char *)(__bridge void *)obj + ivar_getOffset(ivar),
+               sizeof(v));
+        return (v > 0 && v < 10000) ? v : fallback;
+    } @catch (__unused NSException *e) { return fallback; }
+}
+
+#pragma mark - 亮度后端(原 F18TorchBackend)
+
+@interface MM5ITorchBackend : NSObject
+@property (nonatomic, strong) id controller;
+@property (nonatomic) float level;
+@property (nonatomic) BOOL available;
+@property (nonatomic) BOOL overheated;
+@property (nonatomic) BOOL continuous;
+@property (nonatomic) float lastLevel;
+@property (nonatomic, copy) void (^stateChanged)(void);
+@property (nonatomic, copy) void (^operationFailed)(NSString *reason);
+- (instancetype)initWithController:(id)controller;
+- (void)refresh;
+- (void)setBrightness:(float)brightness;
+- (BOOL)reapplyBrightness;
+- (void)toggle;
+@end
+
+@implementation MM5ITorchBackend {
+    id _observedFlashlight;
+}
+- (instancetype)initWithController:(id)controller {
+    if ((self = [super init])) {
+        _controller = controller;
+        _lastLevel = 1.0f;
+        [self refresh];
+    }
+    return self;
+}
+- (id)nativeFlashlight {
+    return MM5IIvarId(_controller, "_flashlight");
+}
+- (void)refresh {
+    id native = [self nativeFlashlight];
+    if (_observedFlashlight != native) {
+        if (_observedFlashlight) {
+            @try {
+                [_observedFlashlight removeObserver:self
+                                         forKeyPath:@"flashlightLevel"
+                                            context:NULL];
+            } @catch (__unused NSException *e) {}
+        }
+        _observedFlashlight = nil;
+        SEL levelSel = NSSelectorFromString(@"flashlightLevel");
+        if (native &&
+            MM5ISignatureMatches([native class], levelSel, @[@"f"])) {
+            _observedFlashlight = native;
+            @try {
+                [native addObserver:self
+                         forKeyPath:@"flashlightLevel"
+                            options:0
+                            context:NULL];
+            } @catch (__unused NSException *e) {
+                _observedFlashlight = nil;
+            }
+        }
+    }
+    BOOL available = NO, overheated = NO;
+    BOOL hasAvailable = MM5IBoolProp(_controller, @"isAvailable", &available);
+    if (!hasAvailable)
+        hasAvailable = MM5IBoolProp(native, @"isAvailable", &available);
+    BOOL hasOverheated =
+        MM5IBoolProp(_controller, @"isOverheated", &overheated);
+    if (!hasOverheated)
+        hasOverheated = MM5IBoolProp(native, @"isOverheated", &overheated);
+    if (!hasAvailable) available = _controller != nil;
+    if (!hasOverheated) overheated = NO;
+
+    SEL flashLevelSel = NSSelectorFromString(@"flashlightLevel");
+    SEL setFlashLevelSel = NSSelectorFromString(@"_setFlashlightLevel:");
+    BOOL continuous =
+        native &&
+        MM5ISignatureMatches([native class], flashLevelSel, @[@"f"]) &&
+        MM5ISignatureMatches([_controller class], setFlashLevelSel,
+                             @[@"v", @"f"]);
+    float level = 0;
+    if (continuous) {
+        @try {
+            level = ((float (*)(id, SEL))objc_msgSend)(native, flashLevelSel);
+        } @catch (__unused NSException *e) { level = 0; }
+    } else {
+        SEL levelSel = NSSelectorFromString(@"level");
+        if (MM5ISignatureMatches([_controller class], levelSel, @[@"Q"])) {
+            @try {
+                NSUInteger discrete =
+                    ((NSUInteger (*)(id, SEL))objc_msgSend)(_controller,
+                                                            levelSel);
+                if (discrete > 4) discrete = 4;
+                level = (float)discrete / 4.0f;
+            } @catch (__unused NSException *e) { level = 0; }
+        }
+    }
+    level = MM5IClampF(level, 0, 1);
+    BOOL changed = fabsf(level - _level) > 0.001f ||
+                   available != _available || overheated != _overheated ||
+                   continuous != _continuous;
+    _level = level;
+    _available = available;
+    _overheated = overheated;
+    _continuous = continuous;
+    if (level > 0) _lastLevel = level;
+    if (changed && _stateChanged) _stateChanged();
+}
+- (void)setBrightness:(float)brightness {
+    if (!isfinite(brightness)) return;
+    [self refresh];
+    float target = MM5IClampF(brightness, 0, 1);
+    if (target > 0 && (!_available || _overheated)) {
+        if (_operationFailed)
+            _operationFailed(_overheated ? @"overheated" : @"unavailable");
+        return;
+    }
+    if (!_controller) {
+        if (_operationFailed) _operationFailed(@"unavailable");
+        return;
+    }
+    @try {
+        if (target == 0) {
+            SEL offSel = NSSelectorFromString(@"turnFlashlightOffForReason:");
+            if (MM5ISignatureMatches([_controller class], offSel,
+                                     @[@"v", @"@"])) {
+                ((void (*)(id, SEL, id))objc_msgSend)(_controller, offSel,
+                                                      @"Flashlight18");
+                [self refresh];
+                return;
+            }
+        }
+        if (_continuous) {
+            SEL sel = NSSelectorFromString(@"_setFlashlightLevel:");
+            ((void (*)(id, SEL, float))objc_msgSend)(_controller, sel,
+                                                     target);
+        } else {
+            SEL sel = NSSelectorFromString(@"setLevel:");
+            if (!MM5ISignatureMatches([_controller class], sel,
+                                      @[@"v", @"Q"])) {
+                if (_operationFailed) _operationFailed(@"unavailable");
+                return;
+            }
+            NSUInteger discrete =
+                (NSUInteger)lroundf(target * 4.0f);
+            if (target > 0 && discrete == 0) discrete = 1;
+            if (discrete > 4) discrete = 4;
+            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(_controller, sel,
+                                                          discrete);
+        }
+    } @catch (__unused NSException *e) {
+        if (_operationFailed) _operationFailed(@"unavailable");
+        return;
+    }
+    [self refresh];
+    // 原版写后延迟复核:目标与实际差太多报失败并刷新。
+    __weak __typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(0.12 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong __typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        [self refresh];
+        if (target > 0 && self.level == 0 && self.operationFailed)
+            self.operationFailed(self.overheated ? @"overheated"
+                                                 : @"unavailable");
+    });
+}
+- (BOOL)reapplyBrightness {
+    [self refresh];
+    if (_level <= 0 || !_available || _overheated) return NO;
+    id native = [self nativeFlashlight];
+    SEL sel = NSSelectorFromString(@"setFlashlightLevel:withError:");
+    if (native &&
+        MM5ISignatureMatches([native class], sel, @[@"B", @"f", @"^@"])) {
+        @try {
+            NSError *error = nil;
+            BOOL ok = ((BOOL (*)(id, SEL, float, NSError **))objc_msgSend)(
+                native, sel, _level, &error);
+            [self refresh];
+            return ok;
+        } @catch (__unused NSException *e) {}
+    }
+    [self setBrightness:_level];
+    return YES;
+}
+- (void)toggle {
+    [self refresh];
+    [self setBrightness:_level > 0 ? 0
+                                   : (_lastLevel > 0 ? _lastLevel : 1.0f)];
+}
+- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary *)change
+                       context:(void *)context {
+    if ([keyPath isEqualToString:@"flashlightLevel"]) {
+        if ([NSThread isMainThread]) {
+            [self refresh];
+        } else {
+            dispatch_async(dispatch_get_main_queue(), ^{ [self refresh]; });
+        }
+        return;
+    }
+    [super observeValueForKeyPath:keyPath
+                         ofObject:object
+                           change:change
+                          context:context];
+}
+- (void)dealloc {
+    if (_observedFlashlight) {
+        @try {
+            [_observedFlashlight removeObserver:self
+                                     forKeyPath:@"flashlightLevel"
+                                        context:NULL];
+        } @catch (__unused NSException *e) {}
+    }
+}
+@end
+
+static id MM5IFlashlightController(void) {
+    Class cls = objc_getClass("SBUIFlashlightController");
+    if (!cls) return nil;
+    SEL sel = NSSelectorFromString(@"sharedInstance");
+    if (!MM5ISignatureMatches(object_getClass(cls), sel, @[@"@"]))
+        return nil;
+    @try { return ((id (*)(id, SEL))objc_msgSend)(cls, sel); }
+    @catch (__unused NSException *e) { return nil; }
+}
+
+#pragma mark - 光束通道(原 F18BeamExchange / F18BeamClient)
+
+typedef struct {
+    uint32_t magic;    // 'F18B'
+    uint32_t version;  // 1
+    uint32_t sequence;
+    uint32_t op;       // 1=查询 2=设宽度 3=恢复
+    uint32_t widthMilli; // 0..1000
+    uint32_t status;   // 回复:0=不可用 1=可用未确认 2=已确认
+    uint32_t reserved[8];
+} MM5IBeamPacket; // 56 字节,与原版包长一致
+_Static_assert(sizeof(MM5IBeamPacket) == 56, "beam packet size");
+
+static NSString *MM5IBeamChannelPath(void) {
+    // 原版:jbroot 下用 /var/tmp/f18b/c,否则长路径。
+    Dl_info info;
+    if (dladdr((void *)MMInstallBatch5I, &info) && info.dli_fname &&
+        strstr(info.dli_fname, "/.jbroot-"))
+        return @"/var/tmp/f18b/c";
+    return @"/var/tmp/iya.banana.flashlight18/channel";
+}
+static int MM5IBeamOpenChannel(BOOL create) {
+    NSString *path = MM5IBeamChannelPath();
+    NSString *dir = [path stringByDeletingLastPathComponent];
+    if (create) mkdir(dir.fileSystemRepresentation, 0700);
+    struct stat st;
+    if (lstat(dir.fileSystemRepresentation, &st) != 0 ||
+        !S_ISDIR(st.st_mode) || st.st_uid != geteuid())
+        return -1;
+    int fd = open(path.fileSystemRepresentation,
+                  O_RDWR | (create ? O_CREAT : 0) | O_NOFOLLOW, 0600);
+    if (fd < 0) return -1;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_uid != geteuid()) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+// 同步交换(须在后台队列调用):写请求@0x40,notify wake,等 reply
+// 通知后读回复@0x80 并校验 magic/version/sequence。
+static BOOL MM5IBeamExchange(MM5IBeamPacket *packet) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    if (pthread_mutex_trylock(&lock) != 0) return NO;
+    BOOL ok = NO;
+    int fd = MM5IBeamOpenChannel(YES);
+    int token = 0;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    if (fd >= 0) {
+        notify_register_dispatch(
+            "iya.banana.flashlight18/beam-reply", &token,
+            dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
+            ^(int t) { dispatch_semaphore_signal(sem); });
+        if (pwrite(fd, packet, sizeof(*packet), 0x40) ==
+            (ssize_t)sizeof(*packet)) {
+            notify_post("iya.banana.flashlight18/beam-wake");
+            if (dispatch_semaphore_wait(
+                    sem, dispatch_time(DISPATCH_TIME_NOW,
+                                       (int64_t)(0.35 * NSEC_PER_SEC))) == 0) {
+                MM5IBeamPacket reply;
+                memset(&reply, 0, sizeof(reply));
+                if (pread(fd, &reply, sizeof(reply), 0x80) ==
+                        (ssize_t)sizeof(reply) &&
+                    reply.magic == packet->magic &&
+                    reply.version == packet->version &&
+                    reply.sequence == packet->sequence &&
+                    reply.widthMilli <= 1000) {
+                    *packet = reply;
+                    ok = YES;
+                }
+            }
+        }
+    }
+    if (token) notify_cancel(token);
+    if (fd >= 0) close(fd);
+    pthread_mutex_unlock(&lock);
+    return ok;
+}
+
+static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
+
+@interface MM5IBeamClient : NSObject
+@property (nonatomic) BOOL available;
+@property (nonatomic) float width;
+@property (nonatomic) int status; // 0 不可用 1 可用未确认 2 已确认
+@property (nonatomic, strong) MM5ITorchBackend *backend;
++ (instancetype)shared;
+- (void)reloadSettings;
+- (void)refresh;
+- (void)requestWidth:(float)width;
+- (void)restore;
+@end
+
+@implementation MM5IBeamClient {
+    dispatch_queue_t _queue;
+    uint32_t _sequence;
+    BOOL _active;
+    BOOL _restoreNeeded;
+    BOOL _widthPending;
+    float _pendingWidth;
+    NSTimeInterval _lastWidthSent;
+    int _refreshRetries;
+}
++ (instancetype)shared {
+    static MM5IBeamClient *shared;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ shared = [MM5IBeamClient new]; });
+    return shared;
+}
+- (instancetype)init {
+    if ((self = [super init])) {
+        _queue = dispatch_queue_create("iya.banana.flashlight18.client",
+                                       DISPATCH_QUEUE_SERIAL);
+        _width = 0.5f;
+        __weak __typeof(self) weakSelf = self;
+        int token = 0;
+        notify_register_dispatch(
+            "iya.banana.flashlight18/preferences-changed", &token,
+            dispatch_get_main_queue(),
+            ^(int t) { [weakSelf reloadSettings]; });
+    }
+    return self;
+}
+- (void)publish {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter]
+            postNotificationName:MM5IBeamStateChanged
+                          object:self];
+    });
+}
+- (void)reloadSettings {
+    BOOL active = MM5IBeamTrial() && MM5IBeamEligibleHardware();
+    if (_active == active && _backend) {
+        if (active) [self refresh];
+        return;
+    }
+    _active = active;
+    if (!active) {
+        if (_restoreNeeded) [self restore];
+        _available = NO;
+        _status = 0;
+        [self publish];
+        return;
+    }
+    if (!_backend) {
+        _backend = [[MM5ITorchBackend alloc]
+            initWithController:MM5IFlashlightController()];
+        __weak __typeof(self) weakSelf = self;
+        _backend.stateChanged = ^{ [weakSelf nativeStateChanged]; };
+    }
+    _refreshRetries = 0;
+    [self refresh];
+}
+- (void)nativeStateChanged {
+    if (!_active) return;
+    [_backend refresh];
+    if (_backend.level <= 0) {
+        if (_restoreNeeded) [self restore];
+    } else {
+        [self refresh];
+    }
+}
+- (void)exchangeOp:(uint32_t)op
+             width:(float)width
+        completion:(void (^)(BOOL ok, MM5IBeamPacket reply))completion {
+    uint32_t sequence = ++_sequence;
+    dispatch_async(_queue, ^{
+        MM5IBeamPacket packet;
+        memset(&packet, 0, sizeof(packet));
+        packet.magic = 0x42383146; // 'F18B'
+        packet.version = 1;
+        packet.sequence = sequence;
+        packet.op = op;
+        packet.widthMilli =
+            (uint32_t)lroundf(MM5IClampF(width, 0, 1) * 1000.0f);
+        BOOL ok = MM5IBeamExchange(&packet);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(ok, packet);
+        });
+    });
+}
+- (void)refresh {
+    if (!_active) return;
+    __weak __typeof(self) weakSelf = self;
+    [self exchangeOp:1
+               width:_width
+          completion:^(BOOL ok, MM5IBeamPacket reply) {
+              __strong __typeof(weakSelf) self = weakSelf;
+              if (!self || !self->_active) return;
+              if (ok && reply.status > 0) {
+                  self->_refreshRetries = 0;
+                  self.available = YES;
+                  self.status = (int)reply.status;
+                  self.width = reply.widthMilli / 1000.0f;
+              } else {
+                  self.available = NO;
+                  self.status = 0;
+                  if (self->_refreshRetries < 5) {
+                      self->_refreshRetries++;
+                      dispatch_after(
+                          dispatch_time(DISPATCH_TIME_NOW,
+                                        (int64_t)(0.4 * NSEC_PER_SEC)),
+                          dispatch_get_main_queue(),
+                          ^{ [self refresh]; });
+                  }
+              }
+              [self publish];
+          }];
+}
+- (void)requestWidth:(float)width {
+    if (!_active || !_available) return;
+    [_backend refresh];
+    if (_backend.level <= 0 || !_backend.available || _backend.overheated)
+        return;
+    _pendingWidth = MM5IClampF(width, 0, 1);
+    _widthPending = YES;
+    _restoreNeeded = YES;
+    [self scheduleWidth];
+}
+- (void)scheduleWidth {
+    if (!_widthPending) return;
+    NSTimeInterval now = CFAbsoluteTimeGetCurrent();
+    NSTimeInterval delay = 0.03 - (now - _lastWidthSent);
+    if (delay > 0) {
+        __weak __typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                     (int64_t)(delay * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(),
+                       ^{ [weakSelf scheduleWidth]; });
+        return;
+    }
+    _widthPending = NO;
+    _lastWidthSent = now;
+    float width = _pendingWidth;
+    __weak __typeof(self) weakSelf = self;
+    [self exchangeOp:2
+               width:width
+          completion:^(BOOL ok, MM5IBeamPacket reply) {
+              __strong __typeof(weakSelf) self = weakSelf;
+              if (!self) return;
+              if (ok && reply.status > 0) {
+                  self.available = YES;
+                  self.status = (int)reply.status;
+                  self.width = reply.widthMilli / 1000.0f;
+                  // 宽度改了 LED 分段后重申亮度,防被 ISP 复位。
+                  [self.backend reapplyBrightness];
+              } else {
+                  self.available = NO;
+                  self.status = 0;
+              }
+              [self publish];
+              if (self->_widthPending) [self scheduleWidth];
+          }];
+}
+- (void)restore {
+    _restoreNeeded = NO;
+    [self exchangeOp:3 width:0.5f completion:nil];
+}
+@end
+
+#pragma mark - 美术层(原 F18ArtworkView / F18BeamView)
+
+@interface MM5IArtworkView : UIView
+@property (nonatomic, readonly) BOOL ready;
+- (void)setExpanded:(BOOL)expanded;
+- (void)updateBrightness:(float)brightness
+                   width:(float)width
+                touching:(BOOL)touching
+          widthAvailable:(BOOL)widthAvailable;
+@end
+
+@implementation MM5IArtworkView {
+    UIView *_packageView;
+    NSDictionary<NSString *, CALayer *> *_layers;
+    BOOL _ready;
+    BOOL _presenting;
+    NSString *_rootState;
+    NSString *_touchState;
+    NSString *_maximumState;
+    float _displayedBrightness;
+    float _displayedWidth;
+    float _targetBrightness;
+    float _targetWidth;
+    BOOL _widthAvailable;
+    CADisplayLink *_returnLink;
+    NSTimeInterval _returnStart;
+    float _returnBrightness;
+    float _returnWidth;
+}
+- (BOOL)ready { return _ready; }
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.userInteractionEnabled = NO;
+        @try { [self loadPackage]; }
+        @catch (__unused NSException *e) { _ready = NO; }
+    }
+    return self;
+}
+- (NSURL *)packageURL {
+    NSMutableArray<NSString *> *roots = [NSMutableArray array];
+    Dl_info info;
+    if (dladdr((void *)MMInstallBatch5I, &info) && info.dli_fname) {
+        NSString *image = @(info.dli_fname);
+        NSRange marker = [image rangeOfString:@"/.jbroot-"];
+        if (marker.location != NSNotFound) {
+            NSRange rest = NSMakeRange(marker.location + 1,
+                                       image.length - marker.location - 1);
+            NSRange slash = [image rangeOfString:@"/" options:0 range:rest];
+            if (slash.location != NSNotFound)
+                [roots addObject:[image substringToIndex:slash.location]];
+        }
+    }
+    [roots addObject:@"/var/jb"];
+    [roots addObject:@""];
+    NSString *rel = @"Library/PreferenceBundles/Flashlight18Prefs.bundle/"
+                    @"Flashlight27.bundle/Flashlight-Dynamic.ca";
+    for (NSString *root in roots) {
+        NSString *path = [root stringByAppendingPathComponent:rel];
+        if ([[NSFileManager defaultManager] fileExistsAtPath:path])
+            return [NSURL fileURLWithPath:path isDirectory:YES];
+    }
+    NSURL *bundled = [[NSBundle mainBundle] URLForResource:@"Flashlight27"
+                                             withExtension:@"bundle"];
+    if (bundled) {
+        NSURL *url = [bundled URLByAppendingPathComponent:
+                                  @"Flashlight-Dynamic.ca" isDirectory:YES];
+        if ([[NSFileManager defaultManager] fileExistsAtPath:url.path])
+            return url;
+    }
+    return nil;
+}
+- (void)loadPackage {
+    dlopen("/System/Library/PrivateFrameworks/BaseBoardUI.framework/"
+           "BaseBoardUI",
+           RTLD_LAZY);
+    Class cls = objc_getClass("BSUICAPackageView");
+    NSURL *url = [self packageURL];
+    SEL initSel = NSSelectorFromString(@"initWithURL:");
+    SEL publishedSel = NSSelectorFromString(@"publishedObjectWithName:");
+    SEL setStateSel = NSSelectorFromString(@"setState:animated:");
+    SEL setStateLayerSel = NSSelectorFromString(
+        @"setState:onLayer:animated:transitionSpeed:completion:");
+    if (!cls || !url ||
+        !MM5ISignatureMatches(cls, initSel, @[@"@", @"@"]) ||
+        !MM5ISignatureMatches(cls, publishedSel, @[@"@", @"@"]) ||
+        !MM5ISignatureMatches(cls, setStateSel, @[@"v", @"@", @"B"]) ||
+        !MM5ISignatureMatches(cls, setStateLayerSel,
+                              @[@"v", @"@", @"@", @"B", @"d", @"@?"])) {
+        NSLog(@"[Flashlight18] Artwork unavailable: package");
+        return;
+    }
+    UIView *packageView =
+        ((id (*)(id, SEL, id))objc_msgSend)([cls alloc], initSel, url);
+    if (![packageView isKindOfClass:[UIView class]]) return;
+    NSArray<NSString *> *names = @[
+        @"indicator", @"circle", @"arc_crop_left", @"arc_crop_right",
+        @"tick", @"ticksring", @"glyph_holder", @"glyph", @"contents",
+        @"wide rainbow", @"rainL", @"rainR", @"spreadBeamImage",
+        @"straightBeamImage", @"spreadBeamDimmer", @"straightBeamDimmer",
+        @"rainLdimmer", @"rainRdimmer", @"flashlightImage",
+        @"widerainbowdimmer", @"middleglowDimmer"
+    ];
+    NSMutableDictionary *layers = [NSMutableDictionary dictionary];
+    for (NSString *name in names) {
+        id layer = ((id (*)(id, SEL, id))objc_msgSend)(packageView,
+                                                       publishedSel, name);
+        if ([layer isKindOfClass:[CALayer class]]) layers[name] = layer;
+    }
+    if (!layers[@"glyph"] || !layers[@"indicator"]) {
+        NSLog(@"[Flashlight18] Artwork unavailable: layers");
+        return;
+    }
+    _packageView = packageView;
+    _layers = layers;
+    _packageView.userInteractionEnabled = NO;
+    [self addSubview:_packageView];
+    _ready = YES;
+    [self updateBrightness:0 width:0.5f touching:NO widthAvailable:NO];
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (!_packageView) return;
+    CGSize size = MM5IPanelSize();
+    _packageView.bounds = CGRectMake(0, 0, size.width, size.height);
+    CGFloat scale = MIN(CGRectGetWidth(self.bounds) / size.width,
+                        CGRectGetHeight(self.bounds) / size.height);
+    if (scale <= 0) scale = 1;
+    _packageView.transform = CGAffineTransformMakeScale(scale, scale);
+    _packageView.center = CGPointMake(CGRectGetMidX(self.bounds),
+                                      CGRectGetMidY(self.bounds));
+}
+- (void)applyState:(NSString *)state onLayer:(NSString *)layerName {
+    CALayer *layer = _layers[layerName];
+    if (!_packageView || !layer || !state) return;
+    SEL sel = NSSelectorFromString(
+        @"setState:onLayer:animated:transitionSpeed:completion:");
+    ((void (*)(id, SEL, id, id, BOOL, double, id))objc_msgSend)(
+        _packageView, sel, state, layer, !UIAccessibilityIsReduceMotionEnabled(),
+        1.0, nil);
+}
+- (void)setExpanded:(BOOL)expanded {
+    if (!_ready) return;
+    _presenting = expanded;
+    NSString *state = expanded ? @"State 1" : @"State 0";
+    if (![_rootState isEqualToString:state]) {
+        _rootState = state;
+        SEL sel = NSSelectorFromString(@"setState:animated:");
+        ((void (*)(id, SEL, id, BOOL))objc_msgSend)(
+            _packageView, sel, state,
+            !UIAccessibilityIsReduceMotionEnabled());
+        [_packageView layoutIfNeeded];
+    }
+    if (!expanded) [self stopReturn];
+}
+- (void)updateBrightness:(float)brightness
+                   width:(float)width
+                touching:(BOOL)touching
+          widthAvailable:(BOOL)widthAvailable {
+    if (!_ready) return;
+    _targetBrightness = MM5IClampF(brightness, 0, 1);
+    _targetWidth = MM5IClampF(width, 0, 1);
+    _widthAvailable = widthAvailable;
+    if (touching || UIAccessibilityIsReduceMotionEnabled() ||
+        !_presenting || !self.window || self.window.hidden) {
+        [self stopReturn];
+        [self drawBrightness:_targetBrightness
+                       width:_targetWidth
+                    touching:touching
+                   available:widthAvailable];
+        return;
+    }
+    if (fabsf(_displayedBrightness - _targetBrightness) < 0.001f &&
+        fabsf(_displayedWidth - _targetWidth) < 0.001f)
+        return;
+    _returnBrightness = _displayedBrightness;
+    _returnWidth = _displayedWidth;
+    _returnStart = CACurrentMediaTime();
+    if (!_returnLink) {
+        _returnLink = [CADisplayLink displayLinkWithTarget:self
+                                                  selector:@selector(returnFrame:)];
+        NSInteger fps = [UIScreen mainScreen].maximumFramesPerSecond;
+        if (fps > 0 && @available(iOS 15.0, *))
+            _returnLink.preferredFrameRateRange =
+                CAFrameRateRangeMake(fps, fps, fps);
+        [_returnLink addToRunLoop:[NSRunLoop mainRunLoop]
+                          forMode:NSRunLoopCommonModes];
+    }
+}
+- (void)stopReturn {
+    [_returnLink invalidate];
+    _returnLink = nil;
+}
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (!self.window) [self stopReturn];
+}
+- (void)returnFrame:(CADisplayLink *)link {
+    NSTimeInterval elapsed = CACurrentMediaTime() - _returnStart;
+    double t = 1.0 - exp(-elapsed * 14.0);
+    float brightness = _returnBrightness +
+                       (_targetBrightness - _returnBrightness) * (float)t;
+    float width = _returnWidth + (_targetWidth - _returnWidth) * (float)t;
+    [self drawBrightness:brightness
+                   width:width
+                touching:NO
+               available:_widthAvailable];
+    if (fabsf(brightness - _targetBrightness) < 0.002f &&
+        fabsf(width - _targetWidth) < 0.002f) {
+        [self drawBrightness:_targetBrightness
+                       width:_targetWidth
+                    touching:NO
+                   available:_widthAvailable];
+        [self stopReturn];
+    }
+}
+- (void)drawBrightness:(float)brightness
+                 width:(float)width
+              touching:(BOOL)touching
+             available:(BOOL)available {
+    _displayedBrightness = brightness;
+    _displayedWidth = width;
+    NSString *root = brightness <= 0 ? @"Off"
+                     : (available && width <= 0.001f
+                            ? @"State 1 - narrowest"
+                            : @"State 1");
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (![_rootState isEqualToString:root] && _presenting) {
+        _rootState = root;
+        SEL sel = NSSelectorFromString(@"setState:animated:");
+        ((void (*)(id, SEL, id, BOOL))objc_msgSend)(_packageView, sel, root,
+                                                    NO);
+    }
+    // 指示器沿弧旋转:亮度 0..1 映射 -135..135 度(近似原版)。
+    CGFloat angle = (-135.0 + 270.0 * brightness) * M_PI / 180.0;
+    _layers[@"indicator"].affineTransform =
+        CGAffineTransformMakeRotation(angle);
+    _layers[@"circle"].opacity = brightness > 0 ? 1.0f : 0.35f;
+    _layers[@"glyph"].opacity = brightness > 0 ? 1.0f : 0.5f;
+    _layers[@"ticksring"].opacity = touching ? 1.0f : 0.55f;
+    float spread = available ? width : 0.5f;
+    _layers[@"spreadBeamImage"].opacity = brightness * spread;
+    _layers[@"straightBeamImage"].opacity = brightness * (1.0f - spread);
+    _layers[@"wide rainbow"].opacity = brightness * spread * 0.8f;
+    for (NSString *name in @[@"spreadBeamDimmer", @"straightBeamDimmer",
+                             @"widerainbowdimmer"])
+        _layers[name].opacity = 1.0f - brightness * 0.85f;
+    for (NSString *name in @[@"rainLdimmer", @"rainRdimmer"])
+        _layers[name].opacity = 1.0f - brightness * spread * 0.85f;
+    _layers[@"rainL"].opacity = brightness * spread;
+    _layers[@"rainR"].opacity = brightness * spread;
+    _layers[@"flashlightImage"].opacity = brightness > 0 ? 1.0f : 0.6f;
+    _layers[@"middleglowDimmer"].opacity = 1.0f - brightness * 0.9f;
+    [CATransaction commit];
+    NSString *maximum = brightness >= 0.999f ? @"showing_max" : @"normal";
+    if (![_maximumState isEqualToString:maximum]) {
+        _maximumState = maximum;
+        [self applyState:maximum onLayer:@"indicator"];
+    }
+    NSString *touch = touching ? @"touching" : @"normal";
+    if (![_touchState isEqualToString:touch]) {
+        _touchState = touch;
+        [self applyState:touch onLayer:@"ticksring"];
+    }
+}
+@end
+
+// 无 .ca 资源时的自绘光束(原 F18BeamView:径向+线性渐变)。
+@interface MM5IBeamView : UIView
+@property (nonatomic) float intensity;
+@property (nonatomic) float width;
+@end
+@implementation MM5IBeamView
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = [UIColor clearColor];
+        self.opaque = NO;
+        self.userInteractionEnabled = NO;
+        _width = 0.5f;
+    }
+    return self;
+}
+- (void)setIntensity:(float)intensity {
+    _intensity = MM5IClampF(intensity, 0, 1);
+    [self setNeedsDisplay];
+}
+- (void)setWidth:(float)width {
+    _width = MM5IClampF(width, 0, 1);
+    [self setNeedsDisplay];
+}
+- (void)drawRect:(CGRect)rect {
+    if (_intensity <= 0) return;
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) return;
+    CGFloat cx = CGRectGetMidX(rect);
+    CGFloat top = CGRectGetMinY(rect);
+    CGFloat bottom = CGRectGetMaxY(rect);
+    CGFloat half = CGRectGetWidth(rect) * (0.08 + 0.42 * _width);
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGFloat components[] = {1.0, 0.85, 0.55, 0.85f * _intensity,
+                            1.0, 0.75, 0.40, 0.0};
+    CGFloat locations[] = {0, 1};
+    CGGradientRef gradient = CGGradientCreateWithColorComponents(
+        space, components, locations, 2);
+    CGContextSaveGState(ctx);
+    CGContextSetBlendMode(ctx, kCGBlendModeScreen);
+    CGMutablePathRef path = CGPathCreateMutable();
+    CGPathMoveToPoint(path, NULL, cx, top);
+    CGPathAddLineToPoint(path, NULL, cx - half, bottom);
+    CGPathAddLineToPoint(path, NULL, cx + half, bottom);
+    CGPathCloseSubpath(path);
+    CGContextAddPath(ctx, path);
+    CGContextClip(ctx);
+    CGContextDrawLinearGradient(ctx, gradient, CGPointMake(cx, top),
+                                CGPointMake(cx, bottom), 0);
+    CGContextDrawRadialGradient(
+        ctx, gradient, CGPointMake(cx, top), 0,
+        CGPointMake(cx, top), CGRectGetHeight(rect),
+        kCGGradientDrawsAfterEndLocation);
+    CGContextRestoreGState(ctx);
+    CGPathRelease(path);
+    CGGradientRelease(gradient);
+    CGColorSpaceRelease(space);
+}
+@end
+
+#pragma mark - 宽度指示器(原 F18WidthIndicator)
+
+@interface MM5IWidthIndicator : UIControl
+@property (nonatomic) float value;
+@property (nonatomic) float requestedValue;
+@property (nonatomic) BOOL confirmed;
+@property (nonatomic) BOOL previewing;
+@end
+@implementation MM5IWidthIndicator
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = [UIColor clearColor];
+        self.isAccessibilityElement = YES;
+        [self setEnabled:NO];
+    }
+    return self;
+}
+- (void)setEnabled:(BOOL)enabled {
+    [super setEnabled:enabled];
+    self.accessibilityTraits = enabled ? UIAccessibilityTraitAdjustable
+                                       : UIAccessibilityTraitNotEnabled;
+    self.accessibilityLabel =
+        enabled ? MM5IText(@"光束宽度", @"Beam width")
+                : MM5IText(@"光束宽度，当前不可调节",
+                           @"Beam width, adjustment unavailable");
+    self.accessibilityIdentifier =
+        enabled ? @"flashlight18.width" : @"flashlight18.width.unavailable";
+    [self setNeedsDisplay];
+}
+- (void)setValue:(float)value {
+    _value = MM5IClampF(value, 0, 1);
+    self.accessibilityValue =
+        [NSString stringWithFormat:@"%.0f%%", _value * 100.0f];
+    [self setNeedsDisplay];
+}
+- (void)setConfirmed:(BOOL)confirmed {
+    _confirmed = confirmed;
+    [self setNeedsDisplay];
+}
+- (void)setPreviewing:(BOOL)previewing {
+    _previewing = previewing;
+    [self setNeedsDisplay];
+}
+- (void)requestAtTouch:(UITouch *)touch {
+    CGFloat x = [touch locationInView:self].x;
+    CGFloat w = CGRectGetWidth(self.bounds);
+    _requestedValue = w > 0 ? MM5IClampF((float)(x / w), 0, 1) : 0;
+    [self sendActionsForControlEvents:UIControlEventValueChanged];
+}
+- (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
+    BOOL ok = [super beginTrackingWithTouch:touch withEvent:event];
+    if (ok && self.isEnabled) [self requestAtTouch:touch];
+    return ok;
+}
+- (BOOL)continueTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
+    if (self.isEnabled) [self requestAtTouch:touch];
+    return YES;
+}
+- (void)accessibilityIncrement {
+    _requestedValue = MM5IClampF(_value + 0.1f, 0, 1);
+    [self sendActionsForControlEvents:UIControlEventValueChanged];
+}
+- (void)accessibilityDecrement {
+    _requestedValue = MM5IClampF(_value - 0.1f, 0, 1);
+    [self sendActionsForControlEvents:UIControlEventValueChanged];
+}
+- (void)drawRect:(CGRect)rect {
+    CGFloat w = CGRectGetWidth(rect);
+    CGFloat h = CGRectGetHeight(rect);
+    CGFloat trackY = h / 2.0 - 2.0;
+    [[UIColor colorWithWhite:1 alpha:self.isEnabled ? 0.25 : 0.12] setFill];
+    [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, trackY, w, 4)
+                                cornerRadius:2] fill];
+    UIColor *fill = _previewing && !_confirmed
+                        ? [UIColor colorWithRed:1 green:0.75 blue:0.35 alpha:1]
+                        : [UIColor colorWithRed:1 green:0.85 blue:0.45 alpha:1];
+    if (!self.isEnabled)
+        fill = [UIColor colorWithWhite:1 alpha:0.2];
+    [fill setFill];
+    [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, trackY,
+                                                        w * _value, 4)
+                                cornerRadius:2] fill];
+    for (NSNumber *mark in @[@0.0, @0.25, @0.5, @0.75, @1.0]) {
+        CGFloat x = w * mark.doubleValue;
+        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(x - 1.5,
+                                                            trackY - 4, 3, 12)
+                                    cornerRadius:1.5] fill];
+    }
+}
+@end
+
+#pragma mark - 手电筒按钮(原 F18TorchButton / F18ImmediatePan)
+
+@interface MM5IImmediatePan : UIPanGestureRecognizer
+@end
+@implementation MM5IImmediatePan
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesBegan:touches withEvent:event];
+    if (self.state == UIGestureRecognizerStatePossible)
+        self.state = UIGestureRecognizerStateBegan;
+}
+@end
+
+@interface MM5ITorchButton : UIControl <UIGestureRecognizerDelegate>
+@property (nonatomic) BOOL lit;
+@property (nonatomic) BOOL nativeArtwork;
+@property (nonatomic, readonly) BOOL panActive;
+@property (nonatomic, copy) void (^touchBegan)(void);
+@property (nonatomic, copy) void (^dragChanged)(CGFloat deltaY);
+@property (nonatomic, copy) void (^widthDragged)(CGFloat deltaX);
+@property (nonatomic, copy) void (^touchEnded)(BOOL cancelled, BOOL moved);
+@property (nonatomic, copy) void (^tapRequested)(void);
+@property (nonatomic, copy) void (^holdRequested)(void);
+@end
+
+@implementation MM5ITorchButton {
+    MM5IImmediatePan *_panRecognizer;
+    UILongPressGestureRecognizer *_holdRecognizer;
+    CGPoint _startPoint;
+    BOOL _moved;
+    BOOL _vertical;
+    BOOL _horizontal;
+    BOOL _cancelled;
+    BOOL _holdTriggered;
+    BOOL _panActive;
+}
+- (BOOL)panActive { return _panActive; }
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = [UIColor clearColor];
+        _panRecognizer = [[MM5IImmediatePan alloc]
+            initWithTarget:self action:@selector(panned:)];
+        _panRecognizer.maximumNumberOfTouches = 1;
+        _panRecognizer.delegate = self;
+        [self addGestureRecognizer:_panRecognizer];
+        _holdRecognizer = [[UILongPressGestureRecognizer alloc]
+            initWithTarget:self action:@selector(held:)];
+        _holdRecognizer.minimumPressDuration = 0.55;
+        _holdRecognizer.allowableMovement = 12;
+        _holdRecognizer.delegate = self;
+        [self addGestureRecognizer:_holdRecognizer];
+    }
+    return self;
+}
+- (void)setNativeArtwork:(BOOL)nativeArtwork {
+    _nativeArtwork = nativeArtwork;
+    _holdRecognizer.enabled = !nativeArtwork;
+    [self setNeedsDisplay];
+}
+- (void)setLit:(BOOL)lit {
+    _lit = lit;
+    [self setNeedsDisplay];
+}
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    [self setNeedsDisplay];
+}
+- (void)setEnabled:(BOOL)enabled {
+    [super setEnabled:enabled];
+    [self setNeedsDisplay];
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:
+        (UIGestureRecognizer *)other {
+    return (gestureRecognizer == _panRecognizer &&
+            other == _holdRecognizer) ||
+           (gestureRecognizer == _holdRecognizer &&
+            other == _panRecognizer);
+}
+- (void)held:(UILongPressGestureRecognizer *)recognizer {
+    if (recognizer.state == UIGestureRecognizerStateBegan && !_moved) {
+        _holdTriggered = YES;
+        if (_holdRequested) _holdRequested();
+    }
+}
+- (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
+    return NO; // 手势全权处理,同原版
+}
+- (void)applyPan:(UIPanGestureRecognizer *)recognizer {
+    CGPoint point = [recognizer locationInView:self.window];
+    CGFloat dx = point.x - _startPoint.x;
+    CGFloat dy = point.y - _startPoint.y;
+    if (!_moved && hypot(dx, dy) > 8) {
+        _moved = YES;
+        _vertical = fabs(dy) >= fabs(dx);
+        _horizontal = !_vertical;
+    }
+    if (!_moved) return;
+    self.highlighted = YES;
+    if (_vertical && _dragChanged) _dragChanged(dy);
+    if (_horizontal && _widthDragged) _widthDragged(dx);
+}
+- (void)panned:(MM5IImmediatePan *)recognizer {
+    switch (recognizer.state) {
+        case UIGestureRecognizerStateBegan: {
+            if (!self.isEnabled) return;
+            _panActive = YES;
+            _cancelled = NO;
+            _holdTriggered = NO;
+            _moved = NO;
+            _vertical = _horizontal = NO;
+            _startPoint = [recognizer locationInView:self.window];
+            if (_touchBegan) _touchBegan();
+            break;
+        }
+        case UIGestureRecognizerStateChanged:
+            if (_panActive) [self applyPan:recognizer];
+            break;
+        case UIGestureRecognizerStateEnded:
+        case UIGestureRecognizerStateCancelled:
+        case UIGestureRecognizerStateFailed: {
+            BOOL wasActive = _panActive;
+            _panActive = NO;
+            self.highlighted = NO;
+            if (!wasActive) return;
+            BOOL cancelled = recognizer.state != UIGestureRecognizerStateEnded;
+            if (_touchEnded) _touchEnded(cancelled, _moved);
+            if (!cancelled && !_moved && !_holdTriggered && self.isEnabled &&
+                _tapRequested)
+                _tapRequested();
+            break;
+        }
+        default:
+            break;
+    }
+}
+- (BOOL)accessibilityActivate {
+    if (!self.isEnabled) return NO;
+    _moved = NO;
+    _cancelled = NO;
+    if (_tapRequested) _tapRequested();
+    return YES;
+}
+- (void)drawRect:(CGRect)rect {
+    if (_nativeArtwork) return; // .ca 图层已画手电筒本体
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) return;
+    CGRect body = CGRectInset(rect, CGRectGetWidth(rect) * 0.30,
+                              CGRectGetHeight(rect) * 0.10);
+    UIBezierPath *path = [UIBezierPath bezierPath];
+    CGFloat w = CGRectGetWidth(body), h = CGRectGetHeight(body);
+    CGFloat x = CGRectGetMinX(body), y = CGRectGetMinY(body);
+    [path moveToPoint:CGPointMake(x + w * 0.18, y)];
+    [path addLineToPoint:CGPointMake(x + w * 0.82, y)];
+    [path addCurveToPoint:CGPointMake(x + w * 0.72, y + h * 0.30)
+            controlPoint1:CGPointMake(x + w * 0.88, y + h * 0.16)
+            controlPoint2:CGPointMake(x + w * 0.78, y + h * 0.22)];
+    [path addLineToPoint:CGPointMake(x + w * 0.72, y + h * 0.92)];
+    [path addQuadCurveToPoint:CGPointMake(x + w * 0.60, y + h)
+                 controlPoint:CGPointMake(x + w * 0.72, y + h)];
+    [path addLineToPoint:CGPointMake(x + w * 0.40, y + h)];
+    [path addQuadCurveToPoint:CGPointMake(x + w * 0.28, y + h * 0.92)
+                 controlPoint:CGPointMake(x + w * 0.28, y + h)];
+    [path addLineToPoint:CGPointMake(x + w * 0.28, y + h * 0.30)];
+    [path addCurveToPoint:CGPointMake(x + w * 0.18, y)
+            controlPoint1:CGPointMake(x + w * 0.22, y + h * 0.22)
+            controlPoint2:CGPointMake(x + w * 0.12, y + h * 0.16)];
+    [path closePath];
+    CGContextSaveGState(ctx);
+    if (_lit && self.isEnabled) {
+        CGContextSetShadowWithColor(
+            ctx, CGSizeZero, 18,
+            [UIColor colorWithRed:1 green:0.8 blue:0.4 alpha:0.9].CGColor);
+    }
+    UIColor *fill = !self.isEnabled
+                        ? [UIColor colorWithWhite:0.35 alpha:1]
+                        : (_lit ? [UIColor colorWithRed:1 green:0.82
+                                                   blue:0.42 alpha:1]
+                                : [UIColor colorWithWhite:0.92 alpha:1]);
+    if (self.isHighlighted)
+        fill = [fill colorWithAlphaComponent:0.75];
+    [fill setFill];
+    [path fill];
+    [path addClip];
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGFloat components[] = {1, 1, 1, 0.35, 0, 0, 0, 0.18};
+    CGFloat locations[] = {0, 1};
+    CGGradientRef gradient = CGGradientCreateWithColorComponents(
+        space, components, locations, 2);
+    CGContextDrawLinearGradient(ctx, gradient, CGPointMake(x, y),
+                                CGPointMake(x, y + h), 0);
+    CGGradientRelease(gradient);
+    CGColorSpaceRelease(space);
+    CGContextRestoreGState(ctx);
+}
+@end
+
+#pragma mark - 面板(原 F18Panel)
+
+@interface MM5IPanel : UIView <UIGestureRecognizerDelegate>
+@property (nonatomic, copy) void (^brightnessChanged)(float brightness);
+@property (nonatomic, copy) void (^widthChanged)(float width);
+@property (nonatomic, copy) void (^toggleRequested)(void);
+@property (nonatomic, copy) void (^collapseRequested)(void);
+@property (nonatomic, copy) void (^editRequested)(void);
+@property (nonatomic, copy) void (^interactionChanged)(BOOL interacting);
+@property (nonatomic, readonly) BOOL tracking;
+- (void)updateLevel:(float)level
+          available:(BOOL)available
+         overheated:(BOOL)overheated
+         continuous:(BOOL)continuous;
+- (void)updateBeamWidth:(float)width
+              available:(BOOL)available
+              confirmed:(BOOL)confirmed;
+- (void)setExpandedAppearance:(BOOL)expanded;
+- (void)showMessage:(NSString *)message;
+@end
+
+@implementation MM5IPanel {
+    MM5IArtworkView *_artwork;
+    MM5IBeamView *_beam;
+    MM5IWidthIndicator *_widthIndicator;
+    UISlider *_slider;
+    UILabel *_percent;
+    UILabel *_message;
+    MM5ITorchButton *_power;
+    NSTimer *_messageTimer;
+    NSTimer *_holdTimer;
+    float _holdStartValue;
+    float _level;
+    float _iconStartLevel;
+    float _iconStartWidth;
+    BOOL _beamAvailable;
+    BOOL _torchAvailable;
+    BOOL _widthPreviewing;
+    float _previewWidth;
+    float _visualBrightness;
+    float _visualWidth;
+}
+- (BOOL)tracking {
+    return _slider.isTracking || _power.panActive ||
+           _widthIndicator.isTracking;
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = [UIColor colorWithWhite:0 alpha:0.92];
+        self.layer.cornerRadius = 44;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        self.clipsToBounds = YES;
+        self.accessibilityIdentifier = @"flashlight18.panel";
+
+        _artwork = [[MM5IArtworkView alloc] initWithFrame:self.bounds];
+        [self addSubview:_artwork];
+
+        _beam = [[MM5IBeamView alloc] initWithFrame:CGRectZero];
+        [self addSubview:_beam];
+
+        _widthIndicator = [[MM5IWidthIndicator alloc] initWithFrame:CGRectZero];
+        [_widthIndicator addTarget:self
+                            action:@selector(widthRequested:)
+                  forControlEvents:UIControlEventValueChanged];
+        [self addSubview:_widthIndicator];
+
+        _slider = [UISlider new];
+        _slider.minimumValue = 0;
+        _slider.maximumValue = 1;
+        _slider.transform = CGAffineTransformMakeRotation(-M_PI_2);
+        _slider.minimumTrackTintColor =
+            [UIColor colorWithRed:1 green:0.82 blue:0.42 alpha:1];
+        _slider.maximumTrackTintColor =
+            [UIColor colorWithWhite:1 alpha:0.25];
+        _slider.accessibilityLabel =
+            MM5IText(@"手电筒亮度，长按可输入百分比",
+                     @"Flashlight brightness. Hold to enter a percentage.");
+        _slider.accessibilityIdentifier = @"flashlight18.brightness";
+        [_slider addTarget:self
+                    action:@selector(sliderChanged:)
+          forControlEvents:UIControlEventValueChanged];
+        [_slider addTarget:self
+                    action:@selector(began)
+          forControlEvents:UIControlEventTouchDown];
+        [_slider addTarget:self
+                    action:@selector(ended)
+          forControlEvents:UIControlEventTouchUpInside |
+                           UIControlEventTouchUpOutside |
+                           UIControlEventTouchCancel];
+        _slider.accessibilityCustomActions = @[
+            [[UIAccessibilityCustomAction alloc]
+                initWithName:MM5IText(@"输入亮度百分比",
+                                      @"Enter brightness percentage")
+                      target:self
+                    selector:@selector(accessibilityEdit)],
+        ];
+        [self addSubview:_slider];
+
+        _percent = [UILabel new];
+        _percent.textAlignment = NSTextAlignmentCenter;
+        _percent.textColor =
+            [UIColor colorWithRed:1 green:0.87 blue:0.55 alpha:1];
+        _percent.font = [UIFont monospacedDigitSystemFontOfSize:20
+                                                         weight:UIFontWeightMedium];
+        _percent.alpha = 0;
+        [self addSubview:_percent];
+
+        _power = [[MM5ITorchButton alloc] initWithFrame:CGRectZero];
+        _power.isAccessibilityElement = YES;
+        _power.accessibilityTraits = UIAccessibilityTraitButton;
+        _power.accessibilityHint =
+            MM5IText(@"轻点开关手电筒，上下拖动调节亮度",
+                     @"Tap to turn off or on. Drag vertically to adjust "
+                     @"brightness.");
+        _power.accessibilityIdentifier = @"flashlight18.power";
+        __weak __typeof(self) weakSelf = self;
+        _power.touchBegan = ^{
+            __strong __typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            self->_iconStartLevel = self->_level;
+            self->_iconStartWidth = [MM5IBeamClient shared].width;
+            self->_visualBrightness = self->_level;
+            self->_visualWidth = self->_iconStartWidth;
+            [self updateArtwork];
+            if (self.interactionChanged) self.interactionChanged(YES);
+        };
+        _power.dragChanged = ^(CGFloat deltaY) {
+            __strong __typeof(weakSelf) self = weakSelf;
+            if (!self || !self->_slider.isEnabled) return;
+            self->_percent.alpha = 1;
+            float start = MM5IClampF(self->_iconStartLevel, 0.001f, 0.999f);
+            float value = (float)tanh(atanh(start) - deltaY / 133.333);
+            value = MM5IClampF(value, 0, 1);
+            self->_visualBrightness = value;
+            if (self.brightnessChanged) self.brightnessChanged(value);
+            [self updateArtwork];
+        };
+        _power.widthDragged = ^(CGFloat deltaX) {
+            __strong __typeof(weakSelf) self = weakSelf;
+            if (!self || !self->_widthIndicator.isEnabled) return;
+            float start = MM5IClampF(self->_iconStartWidth, 0.001f, 0.999f);
+            float value = (float)tanh(atanh(start) + deltaX / 66.667);
+            value = MM5IClampF(value, 0, 1);
+            self->_visualWidth = value;
+            [self requestPreviewWidth:value];
+        };
+        _power.touchEnded = ^(BOOL cancelled, BOOL moved) {
+            __strong __typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            [UIView animateWithDuration:0.25
+                             animations:^{ self->_percent.alpha = 0; }];
+            if (self.interactionChanged) self.interactionChanged(NO);
+            [self updateArtwork];
+        };
+        _power.holdRequested = ^{
+            __strong __typeof(weakSelf) self = weakSelf;
+            if (self && self.editRequested) self.editRequested();
+        };
+        _power.tapRequested = ^{ [weakSelf toggle]; };
+        [_power setNativeArtwork:_artwork.ready];
+        _beam.hidden = _artwork.ready;
+        _power.accessibilityCustomActions = @[
+            [[UIAccessibilityCustomAction alloc]
+                initWithName:MM5IText(@"增加亮度", @"Increase brightness")
+                      target:self
+                    selector:@selector(increaseBrightness)],
+            [[UIAccessibilityCustomAction alloc]
+                initWithName:MM5IText(@"降低亮度", @"Decrease brightness")
+                      target:self
+                    selector:@selector(decreaseBrightness)],
+            [[UIAccessibilityCustomAction alloc]
+                initWithName:MM5IText(@"加宽光束", @"Widen beam")
+                      target:self
+                    selector:@selector(increaseWidth)],
+            [[UIAccessibilityCustomAction alloc]
+                initWithName:MM5IText(@"收窄光束", @"Narrow beam")
+                      target:self
+                    selector:@selector(decreaseWidth)],
+            [[UIAccessibilityCustomAction alloc]
+                initWithName:MM5IText(@"输入亮度百分比",
+                                      @"Enter brightness percentage")
+                      target:self
+                    selector:@selector(accessibilityEdit)],
+        ];
+        self.accessibilityElements = @[_power, _slider, _widthIndicator];
+        [self addSubview:_power];
+
+        _message = [UILabel new];
+        _message.textAlignment = NSTextAlignmentCenter;
+        _message.textColor = [UIColor colorWithWhite:1 alpha:0.85];
+        _message.font = [UIFont systemFontOfSize:14];
+        _message.numberOfLines = 2;
+        [self addSubview:_message];
+
+        UISwipeGestureRecognizer *swipe = [[UISwipeGestureRecognizer alloc]
+            initWithTarget:self action:@selector(close)];
+        swipe.direction = UISwipeGestureRecognizerDirectionDown;
+        swipe.delegate = self;
+        [self addGestureRecognizer:swipe];
+
+        [self updateLevel:0 available:NO overheated:NO continuous:NO];
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect bounds = self.bounds;
+    CGFloat w = CGRectGetWidth(bounds), h = CGRectGetHeight(bounds);
+    _artwork.frame = bounds;
+    _widthIndicator.frame = CGRectMake((w - 212) / 2, 70, 212, 28);
+    _beam.frame = CGRectMake((w - 180) / 2, h - 211, 180, 93);
+    _slider.bounds = CGRectMake(0, 0, 190, 32);
+    _slider.center = CGPointMake(w / 2, 170);
+    _percent.frame = CGRectMake((w - 120) / 2, 231, 120, 22);
+    CGFloat powerSize = _artwork.ready ? 120 : 92;
+    _power.frame = CGRectMake((w - powerSize) / 2, h - powerSize - 18,
+                              powerSize, powerSize);
+    _message.frame = CGRectMake(26, 37, w - 52, 30);
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldReceiveTouch:(UITouch *)touch {
+    UIView *view = touch.view;
+    return ![view isDescendantOfView:_power] &&
+           ![view isDescendantOfView:_slider] &&
+           ![view isDescendantOfView:_widthIndicator];
+}
+- (void)updateLevel:(float)level
+          available:(BOOL)available
+         overheated:(BOOL)overheated
+         continuous:(BOOL)continuous {
+    _level = MM5IClampF(level, 0, 1);
+    _torchAvailable = available && !overheated;
+    if (!_slider.isTracking) _slider.value = _level;
+    _percent.text = [NSString stringWithFormat:@"%.0f%%", _level * 100];
+    _slider.accessibilityValue = _percent.text;
+    _beam.intensity = _level;
+    _slider.enabled = _torchAvailable || _level > 0;
+    _power.enabled = _torchAvailable || _level > 0;
+    _power.lit = _level > 0;
+    _widthIndicator.enabled = _beamAvailable && _torchAvailable && _level > 0;
+    _power.accessibilityLabel =
+        _level > 0 ? MM5IText(@"关闭手电筒", @"Turn flashlight off")
+                   : MM5IText(@"打开手电筒", @"Turn flashlight on");
+    if (!_messageTimer) {
+        _message.text = overheated
+                            ? MM5IText(@"温度过高，请稍后再试",
+                                       @"Too warm. Try again later.")
+                            : (!available
+                                   ? MM5IText(@"手电筒暂不可用",
+                                              @"Flashlight unavailable")
+                                   : nil);
+    }
+    [self updateArtwork];
+}
+- (void)updateBeamWidth:(float)width
+              available:(BOOL)available
+              confirmed:(BOOL)confirmed {
+    _beamAvailable = available;
+    _widthIndicator.enabled = available && _torchAvailable && _level > 0;
+    if (!_widthPreviewing && !_power.panActive &&
+        !_widthIndicator.isTracking) {
+        _widthIndicator.previewing = NO;
+        _widthIndicator.confirmed = confirmed;
+        _widthIndicator.value = width;
+        _beam.width = width;
+    } else if (_widthPreviewing) {
+        _widthIndicator.value = _previewWidth;
+        _beam.width = _previewWidth;
+    }
+    if (available && !confirmed)
+        _widthIndicator.accessibilityValue =
+            MM5IText(@"尚未确认", @"Unconfirmed");
+    _power.accessibilityHint =
+        available
+            ? MM5IText(@"轻点开关；上下拖动调亮度，左右拖动调宽度",
+                       @"Tap to switch. Drag vertically for brightness, "
+                       @"horizontally for width.")
+            : MM5IText(@"轻点开关手电筒，上下拖动调节亮度",
+                       @"Tap to turn off or on. Drag vertically to adjust "
+                       @"brightness.");
+    [self updateArtwork];
+}
+- (void)updateArtwork {
+    BOOL touching = _power.panActive || _slider.isTracking;
+    float brightness = touching ? _visualBrightness : _level;
+    float width = _power.panActive ? _visualWidth : _beam.width;
+    [_artwork updateBrightness:brightness
+                         width:width
+                      touching:touching
+                widthAvailable:_beamAvailable];
+}
+- (void)setExpandedAppearance:(BOOL)expanded {
+    [_artwork setExpanded:expanded];
+}
+- (void)requestPreviewWidth:(float)width {
+    _widthPreviewing = YES;
+    _previewWidth = MM5IClampF(width, 0, 1);
+    _widthIndicator.previewing = YES;
+    _widthIndicator.confirmed = NO;
+    _widthIndicator.value = _previewWidth;
+    _beam.width = _previewWidth;
+    _widthIndicator.accessibilityValue = [NSString
+        stringWithFormat:MM5IText(@"%.0f%%，正在调节", @"%.0f%%, adjusting"),
+                         _previewWidth * 100];
+    if (_widthChanged) _widthChanged(_previewWidth);
+    [self updateArtwork];
+    __weak __typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+                       __strong __typeof(weakSelf) self = weakSelf;
+                       if (self && self->_widthPreviewing &&
+                           !self->_power.panActive &&
+                           !self->_widthIndicator.isTracking)
+                           self->_widthPreviewing = NO;
+                   });
+}
+- (void)widthRequested:(MM5IWidthIndicator *)sender {
+    if (sender.isEnabled) [self requestPreviewWidth:sender.requestedValue];
+}
+- (void)showMessage:(NSString *)message {
+    [_messageTimer invalidate];
+    _message.text = message;
+    __weak __typeof(self) weakSelf = self;
+    _messageTimer = [NSTimer
+        scheduledTimerWithTimeInterval:2.5
+                               repeats:NO
+                                 block:^(NSTimer *timer) {
+                                     __strong __typeof(weakSelf) self =
+                                         weakSelf;
+                                     if (!self) return;
+                                     self->_message.text = nil;
+                                     self->_messageTimer = nil;
+                                 }];
+}
+- (void)sliderChanged:(UISlider *)slider {
+    if (fabsf(slider.value - _holdStartValue) > 0.02f) {
+        [_holdTimer invalidate];
+        _holdTimer = nil;
+    }
+    _visualBrightness = slider.value;
+    _percent.text =
+        [NSString stringWithFormat:@"%.0f%%", slider.value * 100];
+    if (_brightnessChanged) _brightnessChanged(slider.value);
+    [self updateArtwork];
+}
+- (void)toggle {
+    if (_toggleRequested) _toggleRequested();
+}
+- (BOOL)accessibilityEdit {
+    if (_editRequested) _editRequested();
+    return _editRequested != nil;
+}
+- (BOOL)increaseBrightness {
+    if (_brightnessChanged)
+        _brightnessChanged(MM5IClampF(_level + 0.1f, 0, 1));
+    return YES;
+}
+- (BOOL)decreaseBrightness {
+    if (_brightnessChanged)
+        _brightnessChanged(MM5IClampF(_level - 0.1f, 0, 1));
+    return YES;
+}
+- (BOOL)increaseWidth {
+    if (!_widthIndicator.isEnabled) return NO;
+    [self requestPreviewWidth:_beam.width + 0.1f];
+    return YES;
+}
+- (BOOL)decreaseWidth {
+    if (!_widthIndicator.isEnabled) return NO;
+    [self requestPreviewWidth:_beam.width - 0.1f];
+    return YES;
+}
+- (void)close {
+    if (_collapseRequested) _collapseRequested();
+}
+- (void)began {
+    _percent.alpha = 1;
+    _holdStartValue = _slider.value;
+    _visualBrightness = _slider.value;
+    if (_interactionChanged) _interactionChanged(YES);
+    [_holdTimer invalidate];
+    __weak __typeof(self) weakSelf = self;
+    _holdTimer = [NSTimer timerWithTimeInterval:0.55
+                                        repeats:NO
+                                          block:^(NSTimer *timer) {
+                                              __strong __typeof(weakSelf) self =
+                                                  weakSelf;
+                                              if (self && self->_slider.isTracking &&
+                                                  self.editRequested)
+                                                  self.editRequested();
+                                          }];
+    [[NSRunLoop mainRunLoop] addTimer:_holdTimer
+                              forMode:NSRunLoopCommonModes];
+}
+- (void)ended {
+    [_holdTimer invalidate];
+    _holdTimer = nil;
+    [UIView animateWithDuration:0.25
+                     animations:^{ self->_percent.alpha = 0; }];
+    if (_interactionChanged) _interactionChanged(NO);
+    [self updateArtwork];
+}
+@end
+
+#pragma mark - 百分比输入(原 editBrightness / parsePercentage)
+
+static BOOL MM5IParsePercentage(NSString *text, float *out) {
+    if (!text) return NO;
+    NSString *trimmed = [text
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    trimmed = [trimmed
+        stringByFoldingWithOptions:NSDiacriticInsensitiveSearch
+                            locale:[NSLocale
+                                       localeWithLocaleIdentifier:@"en_US_POSIX"]];
+    trimmed = [trimmed stringByReplacingOccurrencesOfString:@","
+                                                 withString:@"."];
+    trimmed = [trimmed stringByReplacingOccurrencesOfString:@"。"
+                                                 withString:@"."];
+    if (!trimmed.length) return NO;
+    NSScanner *scanner = [NSScanner scannerWithString:trimmed];
+    scanner.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    double value = 0;
+    if (![scanner scanDouble:&value] || !scanner.isAtEnd) return NO;
+    if (!(value >= 0 && value <= 100)) return NO;
+    *out = (float)(value / 100.0);
+    return YES;
+}
+
+#pragma mark - 浮窗呈现(原 F18Overlay / F18PassthroughWindow /
+// F18RootController / F18PillButton)
+
+@interface MM5IPillButton : UIButton
+@property (nonatomic) BOOL nativeIconOnly;
+@end
+@implementation MM5IPillButton
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    CGRect bounds = self.bounds;
+    if (_nativeIconOnly) {
+        // 岛占用时只让图标区可点,其余透传给系统岛。
+        CGFloat side = CGRectGetHeight(bounds);
+        bounds = CGRectMake(CGRectGetWidth(bounds) - side, 0, side, side);
+    }
+    return CGRectContainsPoint(CGRectInset(bounds, -6, -6), point);
+}
+@end
+
+@interface MM5IRootController : UIViewController
+@property (nonatomic, copy) void (^geometryChanged)(void);
+@end
+@implementation MM5IRootController
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (_geometryChanged) _geometryChanged();
+}
+- (void)viewSafeAreaInsetsDidChange {
+    [super viewSafeAreaInsetsDidChange];
+    if (_geometryChanged) _geometryChanged();
+}
+- (void)viewWillTransitionToSize:(CGSize)size
+       withTransitionCoordinator:
+           (id<UIViewControllerTransitionCoordinator>)coordinator {
+    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+    __weak __typeof(self) weakSelf = self;
+    [coordinator animateAlongsideTransition:nil
+                                 completion:^(
+                                     id<UIViewControllerTransitionCoordinatorContext>
+                                         context) {
+                                     if (weakSelf.geometryChanged)
+                                         weakSelf.geometryChanged();
+                                 }];
+}
+- (BOOL)prefersStatusBarHidden { return NO; }
+- (BOOL)shouldAutorotate { return YES; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return UIInterfaceOrientationMaskAll;
+}
+@end
+
+@interface MM5IPassthroughWindow : UIWindow
+@end
+@implementation MM5IPassthroughWindow
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    return hit == self.rootViewController.view ? nil : hit;
+}
+@end
+
+@interface MM5IOverlay : NSObject
+@property (nonatomic, readonly) BOOL started;
+@property (nonatomic, readonly) BOOL nativePresentation;
++ (instancetype)shared;
+- (void)start;
+- (void)reloadSettings;
+- (void)nativeStateChanged;
+- (void)updateNativeAnchor:(UIView *)anchor;
+- (void)setNativeIslandOccupied:(BOOL)occupied;
+- (void)teardown;
+@end
+
+@implementation MM5IOverlay {
+    MM5ITorchBackend *_backend;
+    MM5IPassthroughWindow *_window;
+    MM5IRootController *_root;
+    MM5IPanel *_panel;
+    MM5IPillButton *_pill;
+    UIButton *_backdrop;
+    NSTimer *_pollTimer;
+    NSTimer *_collapseTimer;
+    __weak UIWindow *_previousKeyWindow;
+    __weak UIView *_nativeAnchor;
+    UIAlertController *_editor;
+    BOOL _started;
+    BOOL _enabled;
+    BOOL _autoExpand;
+    BOOL _nativePresentation;
+    BOOL _expanded;
+    BOOL _screenBlanked;
+    BOOL _islandHardware;
+    BOOL _islandOccupied;
+    BOOL _wasOn;
+    BOOL _writing;
+    BOOL _refreshPending;
+    BOOL _geometryPending;
+    NSUInteger _transition;
+    BOOL _observing;
+}
++ (instancetype)shared {
+    static MM5IOverlay *shared;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ shared = [MM5IOverlay new]; });
+    return shared;
+}
+- (BOOL)started { return _started; }
+- (BOOL)nativePresentation { return _nativePresentation; }
+
+- (void)start {
+    if (_started) {
+        [self reloadSettings];
+        return;
+    }
+    _started = YES;
+    _enabled = MM5IOn();
+    _autoExpand = MM5IAutoExpand();
+    _islandHardware = MM5IIslandHardware();
+    _nativePresentation = MM5IUsesNativeIsland();
+    id controller = MM5IFlashlightController();
+    if (!controller) {
+        NSLog(@"[Flashlight18] Native flashlight controller missing; "
+              @"overlay disabled.");
+        _started = NO;
+        return;
+    }
+    _backend = [[MM5ITorchBackend alloc] initWithController:controller];
+    __weak __typeof(self) weakSelf = self;
+    _backend.stateChanged = ^{ [weakSelf syncState]; };
+    _backend.operationFailed = ^(NSString *reason) {
+        __strong __typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        NSString *message =
+            [reason isEqualToString:@"overheated"]
+                ? MM5IText(@"温度过高，请稍后再试",
+                           @"Too warm. Try again later.")
+                : MM5IText(@"手电筒暂不可用", @"Flashlight unavailable");
+        [self->_panel showMessage:message];
+        [self syncState];
+    };
+    if (_nativePresentation) {
+        NSLog(@"[Flashlight18] Native aperture presentation selected; "
+              @"no floating window created.");
+        [self observeSettingsAndScreen];
+        [self syncState];
+        return;
+    }
+    _root = [MM5IRootController new];
+    _root.view.backgroundColor = [UIColor clearColor];
+    _root.geometryChanged = ^{ [weakSelf scheduleGeometry]; };
+    _window = [[MM5IPassthroughWindow alloc]
+        initWithFrame:[UIScreen mainScreen].bounds];
+    // 找 SpringBoard 主 scene(排除 Aperture/Curtain/Keyboard 窗口)。
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        BOOL usable = YES;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            NSString *name = NSStringFromClass([window class]);
+            if ([name containsString:@"Aperture"] ||
+                [name containsString:@"Curtain"] ||
+                [name containsString:@"Keyboard"]) {
+                usable = NO;
+                break;
+            }
+        }
+        if (usable) {
+            _window.windowScene = (UIWindowScene *)scene;
+            break;
+        }
+    }
+    _window.rootViewController = _root;
+    _window.backgroundColor = [UIColor clearColor];
+    _window.windowLevel = UIWindowLevelStatusBar + 75;
+    _window.accessibilityIdentifier = @"flashlight18.window";
+    _window.hidden = YES;
+
+    _backdrop = [UIButton buttonWithType:UIButtonTypeCustom];
+    _backdrop.backgroundColor = [UIColor colorWithWhite:0 alpha:0.35];
+    _backdrop.hidden = YES;
+    _backdrop.accessibilityLabel =
+        MM5IText(@"收起手电筒面板", @"Dismiss flashlight controls");
+    [_backdrop addTarget:self
+                  action:@selector(collapse)
+        forControlEvents:UIControlEventTouchUpInside];
+    [_root.view addSubview:_backdrop];
+
+    _pill = [MM5IPillButton buttonWithType:UIButtonTypeCustom];
+    _pill.backgroundColor = [UIColor blackColor];
+    _pill.layer.cornerCurve = kCACornerCurveContinuous;
+    _pill.tintColor = [UIColor colorWithRed:1 green:0.82 blue:0.42 alpha:1];
+    _pill.accessibilityLabel =
+        MM5IText(@"展开手电筒控制", @"Expand flashlight controls");
+    _pill.accessibilityIdentifier = @"flashlight18.pill";
+    [_pill setImage:[UIImage systemImageNamed:@"flashlight.on.fill"]
+           forState:UIControlStateNormal];
+    [_pill addTarget:self
+              action:@selector(expand)
+    forControlEvents:UIControlEventTouchUpInside];
+    UILongPressGestureRecognizer *longPress =
+        [[UILongPressGestureRecognizer alloc]
+            initWithTarget:self action:@selector(longPress:)];
+    [_pill addGestureRecognizer:longPress];
+    [_root.view addSubview:_pill];
+
+    _panel = [[MM5IPanel alloc] initWithFrame:CGRectZero];
+    _panel.hidden = YES;
+    _panel.brightnessChanged = ^(float brightness) {
+        __strong __typeof(weakSelf) self = weakSelf;
+        if (!self || !self->_enabled) return;
+        self->_writing = YES;
+        [self->_backend setBrightness:brightness];
+        self->_writing = NO;
+        [self syncState];
+        [self resetCollapseTimer];
+    };
+    _panel.toggleRequested = ^{
+        __strong __typeof(weakSelf) self = weakSelf;
+        if (!self || !self->_enabled) return;
+        [self->_backend toggle];
+        [self resetCollapseTimer];
+    };
+    _panel.widthChanged = ^(float width) {
+        if (MM5IBeamTrial())
+            [[MM5IBeamClient shared] requestWidth:width];
+    };
+    _panel.collapseRequested = ^{ [weakSelf collapse]; };
+    _panel.editRequested = ^{ [weakSelf editBrightness]; };
+    _panel.interactionChanged = ^(BOOL interacting) {
+        __strong __typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        if (interacting) {
+            [self->_collapseTimer invalidate];
+            self->_collapseTimer = nil;
+        } else {
+            [self resetCollapseTimer];
+        }
+    };
+    [_root.view addSubview:_panel];
+    [[NSNotificationCenter defaultCenter]
+        addObserver:self
+           selector:@selector(beamStateChanged:)
+               name:MM5IBeamStateChanged
+             object:nil];
+    [self observeSettingsAndScreen];
+    [self syncState];
+}
+- (void)observeSettingsAndScreen {
+    if (_observing) return;
+    _observing = YES;
+    __weak __typeof(self) weakSelf = self;
+    int token = 0;
+    notify_register_dispatch(
+        "com.apple.springboard.hasBlankedScreen", &token,
+        dispatch_get_main_queue(), ^(int t) {
+            uint64_t state = 0;
+            notify_get_state(t, &state);
+            __strong __typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            self->_screenBlanked = state != 0;
+            if (self->_screenBlanked) [self collapse];
+            [self->_backend refresh];
+            [self syncState];
+        });
+    uint64_t state = 0;
+    if (token) notify_get_state(token, &state);
+    _screenBlanked = state != 0;
+    int prefsToken = 0;
+    notify_register_dispatch(
+        "iya.banana.flashlight18/preferences-changed", &prefsToken,
+        dispatch_get_main_queue(),
+        ^(int t) { [weakSelf reloadSettings]; });
+}
+- (void)beamStateChanged:(NSNotification *)notification {
+    [self syncState];
+}
+- (void)reloadSettings {
+    _enabled = MM5IOn();
+    _autoExpand = MM5IAutoExpand();
+    if (!_enabled) [self collapse];
+    [_backend refresh];
+    [self syncState];
+}
+- (void)nativeStateChanged {
+    if (_refreshPending) return;
+    _refreshPending = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self->_refreshPending = NO;
+        if (!self->_started) return;
+        [self->_backend refresh];
+        [self syncState];
+    });
+}
+- (void)syncState {
+    if (!_started || !_backend) return;
+    BOOL on = _backend.level > 0;
+    BOOL turnedOn = on && !_wasOn;
+    _wasOn = on;
+    if (_nativePresentation) {
+        if (turnedOn && _autoExpand) MM5IRequestNativeExpansion();
+        return;
+    }
+    [_panel updateLevel:_backend.level
+              available:_backend.available
+             overheated:_backend.overheated
+             continuous:_backend.continuous];
+    MM5IBeamClient *beam = [MM5IBeamClient shared];
+    [_panel updateBeamWidth:beam.width
+                  available:beam.available && MM5IBeamTrial()
+                  confirmed:beam.status == 2];
+    _pill.accessibilityValue =
+        [NSString stringWithFormat:@"%.0f%%", _backend.level * 100];
+    [self layoutOverlay];
+    if (!_enabled || _screenBlanked) {
+        [_pollTimer invalidate];
+        _pollTimer = nil;
+        [_collapseTimer invalidate];
+        _collapseTimer = nil;
+        if (_expanded) [self collapse];
+        _window.hidden = YES;
+        return;
+    }
+    if (!on && !_expanded) {
+        _window.hidden = YES;
+        [_pollTimer invalidate];
+        _pollTimer = nil;
+        return;
+    }
+    _window.hidden = NO;
+    if (turnedOn && _autoExpand && !_writing && !_expanded)
+        [self expand];
+    if (!_pollTimer) {
+        __weak __typeof(self) weakSelf = self;
+        _pollTimer = [NSTimer
+            scheduledTimerWithTimeInterval:0.4
+                                   repeats:YES
+                                     block:^(NSTimer *timer) {
+                                         __strong __typeof(weakSelf) self =
+                                             weakSelf;
+                                         [self->_backend refresh];
+                                         [self syncState];
+                                     }];
+        _pollTimer.tolerance = 0.15;
+    }
+}
+- (void)scheduleGeometry {
+    if (_geometryPending || _nativePresentation) return;
+    _geometryPending = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self->_geometryPending = NO;
+        [self layoutOverlay];
+    });
+}
+- (BOOL)landscape {
+    UIInterfaceOrientation orientation =
+        _window.windowScene.interfaceOrientation;
+    if (orientation != UIInterfaceOrientationUnknown)
+        return UIInterfaceOrientationIsLandscape(orientation);
+    CGRect bounds = _root.view.bounds;
+    return CGRectGetWidth(bounds) > CGRectGetHeight(bounds);
+}
+- (CGRect)collapsedFrame {
+    CGRect bounds = _root.view.bounds;
+    if (_islandHardware && _islandOccupied && _nativeAnchor &&
+        _nativeAnchor.window) {
+        CGRect anchor = [_root.view convertRect:_nativeAnchor.bounds
+                                       fromView:_nativeAnchor];
+        if (!CGRectIsEmpty(anchor)) return anchor;
+    }
+    if ([self landscape]) {
+        UIEdgeInsets safe = _root.view.safeAreaInsets;
+        CGFloat height = 110;
+        return CGRectMake(CGRectGetWidth(bounds) - safe.right - 64,
+                          (CGRectGetHeight(bounds) - height) / 2, 44, height);
+    }
+    CGFloat width = _islandHardware ? 196 : 110;
+    CGFloat height = _islandHardware ? 37 : 44;
+    CGFloat top = _islandHardware
+                      ? MAX(11, _root.view.safeAreaInsets.top - 26)
+                      : MAX(12, _root.view.safeAreaInsets.top + 8);
+    return CGRectMake((CGRectGetWidth(bounds) - width) / 2, top, width,
+                      height);
+}
+- (CGRect)expandedFrame {
+    CGRect bounds = _root.view.bounds;
+    CGSize size = MM5IPanelSize();
+    size.width = MIN(size.width, CGRectGetWidth(bounds) - 24);
+    size.height = MIN(size.height, CGRectGetHeight(bounds) - 24);
+    if ([self landscape]) {
+        UIEdgeInsets safe = _root.view.safeAreaInsets;
+        return CGRectMake(CGRectGetWidth(bounds) - safe.right - size.width - 12,
+                          (CGRectGetHeight(bounds) - size.height) / 2,
+                          size.width, size.height);
+    }
+    CGRect collapsed = [self collapsedFrame];
+    CGFloat y = CGRectGetMaxY(collapsed) + 10;
+    if (y + size.height > CGRectGetHeight(bounds) - 12)
+        y = CGRectGetHeight(bounds) - size.height - 12;
+    return CGRectMake((CGRectGetWidth(bounds) - size.width) / 2, MAX(12, y),
+                      size.width, size.height);
+}
+- (void)layoutOverlay {
+    if (_nativePresentation || !_window) return;
+    _backdrop.frame = _root.view.bounds;
+    _window.hidden = !_enabled || _screenBlanked ||
+                     (_backend.level <= 0 && !_expanded);
+    CGRect collapsed = [self collapsedFrame];
+    _pill.frame = collapsed;
+    _pill.layer.cornerRadius = CGRectGetHeight(collapsed) / 2;
+    BOOL iconOnly = _islandHardware && _islandOccupied && !_expanded &&
+                    ![self landscape];
+    _pill.nativeIconOnly = iconOnly;
+    _pill.contentHorizontalAlignment =
+        iconOnly ? UIControlContentHorizontalAlignmentRight
+                 : UIControlContentHorizontalAlignmentCenter;
+    if (CGAffineTransformIsIdentity(_panel.transform))
+        _panel.frame = [self expandedFrame];
+}
+- (void)expand {
+    [[MM5IBeamClient shared] refresh];
+    if (!_started || !_enabled || _screenBlanked || _nativePresentation)
+        return;
+    [self resetCollapseTimer];
+    if (_expanded) return;
+    _expanded = YES;
+    NSUInteger transition = ++_transition;
+    _window.hidden = NO;
+    CGRect expanded = [self expandedFrame];
+    CGRect collapsed = [self collapsedFrame];
+    _panel.hidden = NO;
+    _panel.transform = CGAffineTransformIdentity;
+    _panel.frame = expanded;
+    [_panel setExpandedAppearance:YES];
+    _panel.layer.anchorPoint = CGPointMake(0.5, 0);
+    _panel.center = CGPointMake(CGRectGetMidX(expanded),
+                                CGRectGetMinY(expanded));
+    CGFloat scale = MAX(0.2, CGRectGetWidth(collapsed) /
+                                 CGRectGetWidth(expanded));
+    _panel.transform = CGAffineTransformMakeScale(scale, scale);
+    _panel.alpha = 0;
+    _pill.hidden = YES;
+    _backdrop.hidden = NO;
+    _backdrop.alpha = 0;
+    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
+    [UIView animateWithDuration:reduceMotion ? 0.15 : 0.42
+                          delay:0
+         usingSpringWithDamping:0.82
+          initialSpringVelocity:0
+                        options:UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+                         self->_panel.transform = CGAffineTransformIdentity;
+                         self->_panel.center =
+                             CGPointMake(CGRectGetMidX(expanded),
+                                         CGRectGetMinY(expanded));
+                         self->_panel.alpha = 1;
+                         self->_backdrop.alpha = 1;
+                     }
+                     completion:^(BOOL finished) {
+                         if (transition == self->_transition)
+                             UIAccessibilityPostNotification(
+                                 UIAccessibilityLayoutChangedNotification,
+                                 self->_panel);
+                     }];
+}
+- (void)collapse {
+    if (_editor) [self finishEditing];
+    [_root dismissViewControllerAnimated:YES completion:nil];
+    [_collapseTimer invalidate];
+    _collapseTimer = nil;
+    if (!_expanded) {
+        _panel.hidden = YES;
+        _backdrop.hidden = YES;
+        _pill.hidden = NO;
+        [self layoutOverlay];
+        return;
+    }
+    _expanded = NO;
+    [_panel setExpandedAppearance:NO];
+    NSUInteger transition = ++_transition;
+    _pill.hidden = NO;
+    _pill.alpha = 0;
+    CGRect collapsed = [self collapsedFrame];
+    CGRect expanded = [self expandedFrame];
+    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
+    [UIView animateWithDuration:reduceMotion ? 0.15 : 0.32
+                          delay:0
+         usingSpringWithDamping:0.9
+          initialSpringVelocity:0
+                        options:UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+                         CGFloat scale =
+                             MAX(0.2, CGRectGetWidth(collapsed) /
+                                          CGRectGetWidth(expanded));
+                         self->_panel.transform =
+                             CGAffineTransformMakeScale(scale, scale);
+                         self->_panel.center =
+                             CGPointMake(CGRectGetMidX(collapsed),
+                                         CGRectGetMinY(collapsed));
+                         self->_panel.alpha = 0;
+                         self->_backdrop.alpha = 0;
+                         self->_pill.alpha = 1;
+                     }
+                     completion:^(BOOL finished) {
+                         if (transition != self->_transition) return;
+                         self->_panel.hidden = YES;
+                         self->_panel.transform = CGAffineTransformIdentity;
+                         self->_backdrop.hidden = YES;
+                         [self layoutOverlay];
+                     }];
+}
+- (void)resetCollapseTimer {
+    [_collapseTimer invalidate];
+    _collapseTimer = nil;
+    if (!_enabled || _editor || _nativePresentation) return;
+    __weak __typeof(self) weakSelf = self;
+    _collapseTimer = [NSTimer
+        scheduledTimerWithTimeInterval:8.0
+                               repeats:NO
+                                 block:^(NSTimer *timer) {
+                                     __strong __typeof(weakSelf) self =
+                                         weakSelf;
+                                     if (!self) return;
+                                     if (self->_panel.tracking) {
+                                         [self resetCollapseTimer];
+                                     } else {
+                                         [self collapse];
+                                     }
+                                 }];
+}
+- (void)longPress:(UILongPressGestureRecognizer *)recognizer {
+    if (recognizer.state == UIGestureRecognizerStateBegan) [self expand];
+}
+- (void)editBrightness {
+    if (!_enabled || _editor) return;
+    [_collapseTimer invalidate];
+    _collapseTimer = nil;
+    UIAlertController *editor = [UIAlertController
+        alertControllerWithTitle:MM5IText(@"亮度", @"Brightness")
+                         message:MM5IText(
+                                     @"输入 0–100，可含小数；0 为关闭。",
+                                     @"Enter 0–100. Decimals allowed; 0 "
+                                     @"turns off.")
+                  preferredStyle:UIAlertControllerStyleAlert];
+    _editor = editor;
+    __weak __typeof(self) weakSelf = self;
+    [editor addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.keyboardType = UIKeyboardTypeDecimalPad;
+        field.text = [NSString
+            stringWithFormat:@"%.1f", weakSelf->_backend.level * 100];
+        field.accessibilityLabel =
+            MM5IText(@"亮度百分比", @"Brightness percentage");
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+        [field addTarget:weakSelf
+                  action:@selector(percentageChanged:)
+        forControlEvents:UIControlEventEditingChanged];
+    }];
+    [editor addAction:[UIAlertAction
+                          actionWithTitle:MM5IText(@"取消", @"Cancel")
+                                    style:UIAlertActionStyleCancel
+                                  handler:^(UIAlertAction *action) {
+                                      [weakSelf finishEditing];
+                                  }]];
+    [editor addAction:[UIAlertAction
+                          actionWithTitle:MM5IText(@"完成", @"Done")
+                                    style:UIAlertActionStyleDefault
+                                  handler:^(UIAlertAction *action) {
+                                      __strong __typeof(weakSelf) self =
+                                          weakSelf;
+                                      float value = 0;
+                                      if (MM5IParsePercentage(
+                                              editor.textFields.firstObject.text,
+                                              &value))
+                                          [self->_backend
+                                              setBrightness:value];
+                                      [self finishEditing];
+                                  }]];
+    for (UIScene *scene in
+         [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (window.isKeyWindow) _previousKeyWindow = window;
+        }
+    }
+    [_window makeKeyWindow];
+    [_root presentViewController:editor animated:YES completion:nil];
+}
+- (void)percentageChanged:(UITextField *)field {
+    float value = 0;
+    BOOL valid = MM5IParsePercentage(field.text, &value);
+    _editor.actions.lastObject.enabled = valid;
+    _editor.message =
+        valid ? MM5IText(@"输入 0–100，可含小数；0 为关闭。",
+                         @"Enter 0–100. Decimals allowed; 0 turns off.")
+              : MM5IText(@"范围为 0–100，请输入有效数字。",
+                         @"Enter a valid number between 0 and 100.");
+}
+- (void)finishEditing {
+    _editor = nil;
+    [_window endEditing:YES];
+    if (_previousKeyWindow) [_previousKeyWindow makeKeyWindow];
+    else [_window resignKeyWindow];
+    _previousKeyWindow = nil;
+    [self resetCollapseTimer];
+}
+- (void)updateNativeAnchor:(UIView *)anchor {
+    if (_nativePresentation || !_islandHardware) return;
+    _nativeAnchor = anchor;
+    [self scheduleGeometry];
+}
+- (void)setNativeIslandOccupied:(BOOL)occupied {
+    if (_nativePresentation) return;
+    if (_islandOccupied == occupied) return;
+    _islandOccupied = occupied;
+    if (occupied && _expanded) [self collapse];
+    [self scheduleGeometry];
+}
+- (void)teardown {
+    [self collapse];
+    [_pollTimer invalidate];
+    _pollTimer = nil;
+    _window.hidden = YES;
+    if (_previousKeyWindow) [_previousKeyWindow makeKeyWindow];
+    _previousKeyWindow = nil;
+}
+@end
+
+#pragma mark - 原生岛 coordinator(原 F18NativeCoordinator)
+
+@interface MM5INativeCoordinator : NSObject
+@property (nonatomic, weak) id element;
+@property (nonatomic, readonly) MM5IPanel *panel;
+@property (nonatomic, readonly) BOOL interacting;
+- (instancetype)initWithElement:(id)element;
+- (void)attachToHost:(UIView *)host;
+- (void)detach;
+- (void)invalidateLayout;
+- (UIViewController *)hostController;
+- (void)collapse;
+- (void)refreshInteractionLease;
+@end
+
+@implementation MM5INativeCoordinator {
+    MM5IPanel *_panel;
+    MM5ITorchBackend *_backend;
+    NSMapTable<UIView *, NSNumber *> *_hiddenViews;
+    UIAlertController *_editor;
+    __weak UIViewController *_presenter;
+    __weak UIWindow *_previousKeyWindow;
+    BOOL _interacting;
+    NSTimer *_alertKeepAlive;
+}
+- (MM5IPanel *)panel { return _panel; }
+- (BOOL)interacting { return _interacting; }
+- (instancetype)initWithElement:(id)element {
+    if ((self = [super init])) {
+        _element = element;
+        _hiddenViews = [NSMapTable weakToStrongObjectsMapTable];
+        _backend = [[MM5ITorchBackend alloc]
+            initWithController:MM5IFlashlightController()];
+        _panel = [[MM5IPanel alloc]
+            initWithFrame:CGRectMake(0, 0, MM5IPanelSize().width,
+                                     MM5IPanelSize().height)];
+        _panel.layer.cornerRadius = 44;
+        __weak __typeof(self) weakSelf = self;
+        _backend.stateChanged = ^{ [weakSelf updatePanel]; };
+        _backend.operationFailed = ^(NSString *reason) {
+            __strong __typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            [self->_panel
+                showMessage:[reason isEqualToString:@"overheated"]
+                                ? MM5IText(@"温度过高，请稍后再试",
+                                           @"Too warm. Try again later.")
+                                : MM5IText(@"手电筒暂不可用",
+                                           @"Flashlight unavailable")];
+            [self updatePanel];
+        };
+        _panel.brightnessChanged = ^(float brightness) {
+            __strong __typeof(weakSelf) self = weakSelf;
+            if (!self || !MM5IOn()) return;
+            [self->_backend setBrightness:brightness];
+            [self updatePanel];
+        };
+        _panel.widthChanged = ^(float width) {
+            if (MM5IBeamTrial())
+                [[MM5IBeamClient shared] requestWidth:width];
+        };
+        _panel.toggleRequested = ^{
+            __strong __typeof(weakSelf) self = weakSelf;
+            if (self && MM5IOn()) [self->_backend toggle];
+        };
+        _panel.collapseRequested = ^{ [weakSelf collapse]; };
+        _panel.editRequested = ^{ [weakSelf editBrightness]; };
+        _panel.interactionChanged = ^(BOOL interacting) {
+            [weakSelf interactionChanged:interacting];
+        };
+        [[NSNotificationCenter defaultCenter]
+            addObserver:self
+               selector:@selector(beamStateChanged:)
+                   name:MM5IBeamStateChanged
+                 object:nil];
+        [self updatePanel];
+    }
+    return self;
+}
+- (void)dealloc {
+    [_alertKeepAlive invalidate];
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+- (void)beamStateChanged:(NSNotification *)notification {
+    [self updatePanel];
+}
+- (void)updatePanel {
+    [_panel updateLevel:_backend.level
+              available:_backend.available
+             overheated:_backend.overheated
+             continuous:_backend.continuous];
+    MM5IBeamClient *beam = [MM5IBeamClient shared];
+    [_panel updateBeamWidth:beam.width
+                  available:beam.available && MM5IBeamTrial()
+                  confirmed:beam.status == 2];
+}
+- (void)interactionChanged:(BOOL)interacting {
+    _interacting = interacting;
+    [self refreshInteractionLease];
+    [self updatePanel];
+}
+- (void)refreshInteractionLease {
+    // 交互中续期系统自动收起计时,防拖动一半岛收起。
+    id host = MM5IProp(_element, @"activityHost");
+    SEL resetSel = NSSelectorFromString(@"resetAutomaticInvalidationTimer");
+    if (host && MM5ISignatureMatches([host class], resetSel, @[@"v"])) {
+        @try {
+            ((void (*)(id, SEL))objc_msgSend)(host, resetSel);
+        } @catch (__unused NSException *e) {}
+    }
+    [_alertKeepAlive invalidate];
+    _alertKeepAlive = nil;
+    if (!_interacting && !_panel.tracking && !_editor) return;
+    __weak __typeof(self) weakSelf = self;
+    _alertKeepAlive = [NSTimer timerWithTimeInterval:1.0
+                                             repeats:YES
+                                               block:^(NSTimer *timer) {
+                                                   __strong __typeof(weakSelf)
+                                                       self = weakSelf;
+                                                   if (!self ||
+                                                       (!self->_interacting &&
+                                                        !self->_panel.tracking &&
+                                                        !self->_editor)) {
+                                                       [timer invalidate];
+                                                       return;
+                                                   }
+                                                   [self refreshInteractionLease];
+                                               }];
+    [[NSRunLoop mainRunLoop] addTimer:_alertKeepAlive
+                              forMode:NSRunLoopCommonModes];
+}
+- (void)attachToHost:(UIView *)host {
+    if (!host || !MM5IOn()) {
+        [self detach];
+        return;
+    }
+    if (_panel.superview != host) {
+        [self detach];
+        for (UIView *subview in host.subviews) {
+            if (subview == _panel) continue;
+            if (![_hiddenViews objectForKey:subview])
+                [_hiddenViews setObject:@(subview.hidden) forKey:subview];
+            subview.hidden = YES;
+        }
+        [host addSubview:_panel];
+    }
+    [[MM5IBeamClient shared] refresh];
+    _panel.frame = host.bounds;
+    _panel.hidden = NO;
+    [host bringSubviewToFront:_panel];
+    [_backend refresh];
+    [self updatePanel];
+    [_panel setExpandedAppearance:YES];
+}
+- (void)detach {
+    _interacting = NO;
+    if (_editor && _presenter.presentedViewController == _editor)
+        [_presenter dismissViewControllerAnimated:YES completion:nil];
+    if (_editor) [self finishEditing];
+    [_panel setExpandedAppearance:NO];
+    [_panel removeFromSuperview];
+    for (UIView *view in _hiddenViews.keyEnumerator.allObjects) {
+        NSNumber *hidden = [_hiddenViews objectForKey:view];
+        if (hidden) view.hidden = hidden.boolValue;
+    }
+    [_hiddenViews removeAllObjects];
+    [_alertKeepAlive invalidate];
+    _alertKeepAlive = nil;
+}
+- (void)invalidateLayout {
+    SEL sel = NSSelectorFromString(
+        @"preferredContentSizeDidInvalidateForContentViewProvider:");
+    id host = MM5IProp(_element, @"layoutHost");
+    if (host && MM5ISignatureMatches([host class], sel, @[@"v", @"@"])) {
+        @try {
+            ((void (*)(id, SEL, id))objc_msgSend)(host, sel, _element);
+        } @catch (__unused NSException *e) {}
+    }
+}
+- (UIViewController *)hostController {
+    id host = MM5IProp(_element, @"layoutHost");
+    if ([host isKindOfClass:[UIViewController class]]) return host;
+    UIView *view = _panel.window.rootViewController.view;
+    (void)view;
+    return _panel.window.rootViewController;
+}
+- (void)collapse {
+    UIViewController *host = [self hostController];
+    while (host.parentViewController) host = host.parentViewController;
+    SEL sel = NSSelectorFromString(@"_collapseExpandedElementIfPossible");
+    if (host && MM5ISignatureMatches([host class], sel, @[@"B"])) {
+        @try {
+            ((BOOL (*)(id, SEL))objc_msgSend)(host, sel);
+            return;
+        } @catch (__unused NSException *e) {}
+    }
+    if (host && MM5ISignatureMatches([host class], sel, @[@"v"])) {
+        @try {
+            ((void (*)(id, SEL))objc_msgSend)(host, sel);
+            return;
+        } @catch (__unused NSException *e) {}
+    }
+    [self detach];
+    [self invalidateLayout];
+}
+- (void)editBrightness {
+    if (_editor || !MM5IOn()) return;
+    UIViewController *presenter = [self hostController];
+    while (presenter.presentedViewController)
+        presenter = presenter.presentedViewController;
+    if (!presenter) return;
+    _presenter = presenter;
+    UIAlertController *editor = [UIAlertController
+        alertControllerWithTitle:MM5IText(@"亮度", @"Brightness")
+                         message:MM5IText(
+                                     @"输入 0–100，可含小数；0 为关闭。",
+                                     @"Enter 0–100. Decimals allowed; 0 "
+                                     @"turns off.")
+                  preferredStyle:UIAlertControllerStyleAlert];
+    _editor = editor;
+    __weak __typeof(self) weakSelf = self;
+    [editor addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.keyboardType = UIKeyboardTypeDecimalPad;
+        field.text = [NSString
+            stringWithFormat:@"%.1f", weakSelf->_backend.level * 100];
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+        [field addTarget:weakSelf
+                  action:@selector(inputChanged:)
+        forControlEvents:UIControlEventEditingChanged];
+    }];
+    [editor addAction:[UIAlertAction
+                          actionWithTitle:MM5IText(@"取消", @"Cancel")
+                                    style:UIAlertActionStyleCancel
+                                  handler:^(UIAlertAction *action) {
+                                      [weakSelf finishEditing];
+                                  }]];
+    [editor addAction:[UIAlertAction
+                          actionWithTitle:MM5IText(@"完成", @"Done")
+                                    style:UIAlertActionStyleDefault
+                                  handler:^(UIAlertAction *action) {
+                                      __strong __typeof(weakSelf) self =
+                                          weakSelf;
+                                      float value = 0;
+                                      if (MM5IParsePercentage(
+                                              editor.textFields.firstObject.text,
+                                              &value))
+                                          [self->_backend
+                                              setBrightness:value];
+                                      [self finishEditing];
+                                  }]];
+    [self refreshInteractionLease];
+    for (UIScene *scene in
+         [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (window.isKeyWindow) _previousKeyWindow = window;
+        }
+    }
+    [_panel.window makeKeyWindow];
+    [presenter presentViewController:editor animated:YES completion:nil];
+}
+- (void)inputChanged:(UITextField *)field {
+    float value = 0;
+    BOOL valid = MM5IParsePercentage(field.text, &value);
+    _editor.actions.lastObject.enabled = valid;
+    _editor.message =
+        valid ? MM5IText(@"输入 0–100，可含小数；0 为关闭。",
+                         @"Enter 0–100. Decimals allowed; 0 turns off.")
+              : MM5IText(@"范围为 0–100，请输入有效数字。",
+                         @"Enter a valid number between 0 and 100.");
+}
+- (void)finishEditing {
+    [_panel.window endEditing:YES];
+    if (_previousKeyWindow) [_previousKeyWindow makeKeyWindow];
+    else [_panel.window resignKeyWindow];
+    _previousKeyWindow = nil;
+    _presenter = nil;
+    _editor = nil;
+    [self refreshInteractionLease];
+}
+@end
+
+static char kMM5ICoordinatorKey;
+static NSHashTable<MM5INativeCoordinator *> *MM5ICoordinators(void) {
+    static NSHashTable *table;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        table = [NSHashTable weakObjectsHashTable];
+    });
+    return table;
+}
+static MM5INativeCoordinator *MM5ICoordinatorForElement(id element,
+                                                          BOOL create) {
+    if (!element) return nil;
+    MM5INativeCoordinator *coordinator =
+        objc_getAssociatedObject(element, &kMM5ICoordinatorKey);
+    if (!coordinator && create) {
+        coordinator = [[MM5INativeCoordinator alloc] initWithElement:element];
+        objc_setAssociatedObject(element, &kMM5ICoordinatorKey, coordinator,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [MM5ICoordinators() addObject:coordinator];
+    }
+    return coordinator;
+}
+static void MM5IDetachAllCoordinators(void) {
+    for (MM5INativeCoordinator *coordinator in
+         MM5ICoordinators().allObjects) {
+        [coordinator detach];
+        [coordinator invalidateLayout];
+    }
+}
+
+#pragma mark - 原生岛 hook
+
+static IMP origPreferredEdgeOutsets;
+static IMP origLayoutHostContainer;
+static IMP origSetLayoutMode;
+static IMP origSetActivityHost;
+static IMP origSetLayoutHost;
+static IMP origSetFlashlightOn;
+static IMP origPreferredLayoutMode;
+static IMP origGestureShouldBegin;
+static IMP origCollapseExpanded; // B 或 v,返回类型见下
+static BOOL collapseReturnsBool;
+static IMP origPostLevel;
+static IMP origPostAvailability;
+static IMP origPostOverheated;
+static IMP origContainerLayout;
+static IMP origContainsAnyContent;
+
+static NSInteger MM5ILayoutMode(id element) {
+    SEL sel = NSSelectorFromString(@"layoutMode");
+    if (!MM5ISignatureMatches([element class], sel, @[@"q"]))
+        return -1;
+    @try {
+        return ((NSInteger (*)(id, SEL))objc_msgSend)(element, sel);
+    } @catch (__unused NSException *e) { return -1; }
+}
+static BOOL MM5INativeActive(id element) {
+    return MM5IOn() && MM5IUsesNativeIsland() &&
+           [element isKindOfClass:objc_getClass(
+                                      @"SBFlashlightActivityElement")];
+}
+
+// NSDirectionalEdgeInsets{top,leading,bottom,trailing};原版在
+// mode=3 时返回负 outset 把岛撑到面板尺寸,受 maximum 约束。
+typedef struct {
+    double top, leading, bottom, trailing;
+} MM5IDirectionalInsets;
+
+static MM5IDirectionalInsets MM5IPreferredEdgeOutsets(
+    id self, SEL _cmd, NSInteger mode, MM5IDirectionalInsets suggested,
+    MM5IDirectionalInsets maximum) {
+    MM5IDirectionalInsets result =
+        ((MM5IDirectionalInsets (*)(id, SEL, NSInteger,
+                                    MM5IDirectionalInsets,
+                                    MM5IDirectionalInsets))
+             origPreferredEdgeOutsets)(self, _cmd, mode, suggested, maximum);
+    if (!MM5INativeActive(self) || mode != 3) return result;
+    double sensorWidth =
+        MM5IIvarDouble(self, "_sensorObstructionWidth", 125);
+    double sensorHeight =
+        MM5IIvarDouble(self, "_sensorObstructionHeight", 37);
+    CGSize panel = MM5IPanelSize();
+    double leading = -(panel.width - sensorWidth) / 2.0;
+    double bottom = -(panel.height - sensorHeight);
+    // maximum 为最负允许值(负数);取不小于 maximum 的值。
+    if (maximum.leading < 0) leading = MAX(leading, maximum.leading);
+    if (maximum.trailing < 0) leading = MAX(leading, maximum.trailing);
+    if (maximum.bottom < 0) bottom = MAX(bottom, maximum.bottom);
+    if (!(leading <= -20 && leading >= -200)) return result;
+    if (!(bottom <= -100 && bottom >= -400)) return result;
+    result.leading = leading;
+    result.trailing = leading;
+    result.bottom = bottom;
+    return result;
+}
+static void MM5ILayoutHostContainer(id self, SEL _cmd, UIView *container) {
+    ((void (*)(id, SEL, UIView *))origLayoutHostContainer)(self, _cmd,
+                                                           container);
+    MM5INativeCoordinator *coordinator =
+        MM5ICoordinatorForElement(self, NO);
+    if (!MM5INativeActive(self) || MM5ILayoutMode(self) != 3 ||
+        ![container isKindOfClass:[UIView class]] ||
+        CGRectGetHeight(container.bounds) < 240) {
+        [coordinator detach];
+        return;
+    }
+    if (!coordinator) coordinator = MM5ICoordinatorForElement(self, YES);
+    [coordinator attachToHost:container];
+}
+static void MM5ISetLayoutMode(id self, SEL _cmd, NSInteger mode, id reason) {
+    ((void (*)(id, SEL, NSInteger, id))origSetLayoutMode)(self, _cmd, mode,
+                                                          reason);
+    if (mode != 3)
+        [MM5ICoordinatorForElement(self, NO) detach];
+}
+static void MM5ISetActivityHost(id self, SEL _cmd, id host) {
+    ((void (*)(id, SEL, id))origSetActivityHost)(self, _cmd, host);
+    if (!host) [MM5ICoordinatorForElement(self, NO) detach];
+}
+static void MM5ISetLayoutHost(id self, SEL _cmd, id host) {
+    id oldHost = MM5IProp(self, @"layoutHost");
+    ((void (*)(id, SEL, id))origSetLayoutHost)(self, _cmd, host);
+    if (oldHost && oldHost != host)
+        [MM5ICoordinatorForElement(self, NO) detach];
+}
+static void MM5ISetFlashlightOn(id self, SEL _cmd, BOOL on) {
+    ((void (*)(id, SEL, BOOL))origSetFlashlightOn)(self, _cmd, on);
+    if (on && MM5IAutoExpand())
+        dispatch_async(dispatch_get_main_queue(),
+                       ^{ MM5IRequestNativeExpansion(); });
+    if (!on) [MM5ICoordinatorForElement(self, NO) detach];
+}
+static NSInteger MM5IPreferredLayoutMode(id self, SEL _cmd) {
+    NSInteger mode =
+        ((NSInteger (*)(id, SEL))origPreferredLayoutMode)(self, _cmd);
+    if (MM5IAutoExpand() && MM5INativeActive(self)) {
+        // 手电筒开着时偏好展开(mode=3),同原版自动展开。
+        id controller = MM5IFlashlightController();
+        SEL levelSel = NSSelectorFromString(@"level");
+        BOOL on = NO;
+        if (MM5ISignatureMatches([controller class], levelSel, @[@"Q"])) {
+            @try {
+                on = ((NSUInteger (*)(id, SEL))objc_msgSend)(controller,
+                                                             levelSel) > 0;
+            } @catch (__unused NSException *e) {}
+        }
+        if (!on) {
+            MM5ITorchBackend *backend = [[MM5ITorchBackend alloc]
+                initWithController:controller];
+            on = backend.level > 0;
+        }
+        if (on) return 3;
+    }
+    return mode;
+}
+static BOOL MM5IInhibitPan(id self, SEL _cmd) {
+    return MM5INativeActive(self) && MM5ILayoutMode(self) == 3;
+}
+static BOOL MM5IInhibitLongPress(id self, SEL _cmd) {
+    return MM5INativeActive(self) && MM5ILayoutMode(self) == 3;
+}
+static BOOL MM5IInteractiveDismissal(id self, SEL _cmd) {
+    // 展开且面板在时允许交互收起(下滑),关开关恢复原行为:
+    // 本方法是新增的,关时返回 NO 与无此方法时系统默认一致。
+    return MM5INativeActive(self) && MM5ILayoutMode(self) == 3;
+}
+static BOOL MM5IGestureShouldBegin(id self, SEL _cmd,
+                                   UIGestureRecognizer *recognizer) {
+    BOOL result = ((BOOL (*)(id, SEL, id))origGestureShouldBegin)(
+        self, _cmd, recognizer);
+    if (!result || !MM5IOn()) return result;
+    for (MM5INativeCoordinator *coordinator in
+         MM5ICoordinators().allObjects) {
+        if (!coordinator.interacting && !coordinator.panel.tracking)
+            continue;
+        UIView *panel = coordinator.panel;
+        if (panel.window &&
+            CGRectContainsPoint(panel.bounds,
+                                [recognizer locationInView:panel]))
+            return NO;
+    }
+    return result;
+}
+static BOOL MM5ICollapseExpandedBool(id self, SEL _cmd) {
+    if (MM5IOn()) {
+        for (MM5INativeCoordinator *coordinator in
+             MM5ICoordinators().allObjects) {
+            if (coordinator.interacting || coordinator.panel.tracking ||
+                coordinator.panel.window) {
+                [coordinator refreshInteractionLease];
+                if (coordinator.interacting || coordinator.panel.tracking)
+                    return NO;
+            }
+        }
+    }
+    return ((BOOL (*)(id, SEL))origCollapseExpanded)(self, _cmd);
+}
+static void MM5ICollapseExpandedVoid(id self, SEL _cmd) {
+    if (MM5IOn()) {
+        for (MM5INativeCoordinator *coordinator in
+             MM5ICoordinators().allObjects) {
+            if (coordinator.interacting || coordinator.panel.tracking) {
+                [coordinator refreshInteractionLease];
+                return;
+            }
+        }
+    }
+    ((void (*)(id, SEL))origCollapseExpanded)(self, _cmd);
+}
+
+// 自动展开:经 activityHost 请求 alert(原版路径),失败则靠
+// preferredLayoutMode=3 兜底。防重复:0.1 秒内只发一次。
+void MM5IRequestNativeExpansion(void) {
+    if (!MM5IAutoExpand() || !MM5IUsesNativeIsland()) return;
+    static NSTimeInterval lastRequest;
+    NSTimeInterval now = CFAbsoluteTimeGetCurrent();
+    if (now - lastRequest < 0.1) return;
+    lastRequest = now;
+    // 找当前 flashlight element:经协调器表或系统岛控制器。
+    NSMutableArray *elements = [NSMutableArray array];
+    for (MM5INativeCoordinator *coordinator in
+         MM5ICoordinators().allObjects) {
+        if (coordinator.element) [elements addObject:coordinator.element];
+    }
+    if (!elements.count) {
+        Class apertureClass = objc_getClass("SBSystemApertureController");
+        id aperture = MM5IProp(apertureClass, @"sharedInstance");
+        if (!aperture) aperture = MM5IProp(apertureClass, @"sharedController");
+        id element = MM5IProp(aperture, @"_currentFirstElement");
+        if (!element) {
+            SEL sel = NSSelectorFromString(@"_currentFirstElement");
+            if (aperture &&
+                MM5ISignatureMatches([aperture class], sel, @[@"@"])) {
+                @try {
+                    element = ((id (*)(id, SEL))objc_msgSend)(aperture, sel);
+                } @catch (__unused NSException *e) {}
+            }
+        }
+        Class elementClass = objc_getClass("SBFlashlightActivityElement");
+        if (elementClass && [element isKindOfClass:elementClass])
+            [elements addObject:element];
+    }
+    for (id element in elements) {
+        if (MM5ILayoutMode(element) == 3) continue;
+        id host = MM5IProp(element, @"activityHost");
+        if (!host) continue;
+        SEL alertSel =
+            NSSelectorFromString(@"alertWithReason:implicitlyDismissable:");
+        SEL alertSel2 = NSSelectorFromString(@"alertWithReason:");
+        id alert = nil;
+        @try {
+            if (MM5ISignatureMatches([host class], alertSel,
+                                     @[@"@", @"@", @"B"])) {
+                alert = ((id (*)(id, SEL, id, BOOL))objc_msgSend)(
+                    host, alertSel, @"Flashlight18 automatic expansion", YES);
+            } else if (MM5ISignatureMatches([host class], alertSel2,
+                                            @[@"@", @"@"])) {
+                alert = ((id (*)(id, SEL, id))objc_msgSend)(
+                    host, alertSel2, @"Flashlight18 automatic expansion");
+            }
+        } @catch (__unused NSException *e) {}
+        if (alert) {
+            SEL addBlockSel = NSSelectorFromString(@"addInvalidationBlock:");
+            if (MM5ISignatureMatches([alert class], addBlockSel,
+                                     @[@"v", @"@?"])) {
+                __weak id weakElement = element;
+                @try {
+                    ((void (*)(id, SEL, id))objc_msgSend)(
+                        alert, addBlockSel, ^{
+                            MM5INativeCoordinator *coordinator =
+                                MM5ICoordinatorForElement(weakElement, NO);
+                            if (coordinator && !coordinator.interacting &&
+                                !coordinator.panel.tracking)
+                                [coordinator detach];
+                        });
+                } @catch (__unused NSException *e) {}
+            }
+        }
+        MM5INativeCoordinator *coordinator =
+            MM5ICoordinatorForElement(element, NO);
+        [coordinator invalidateLayout];
+    }
+}
+
+#pragma mark - 状态同步 hook
+
+static void MM5IPostLevel(id self, SEL _cmd, NSUInteger level) {
+    ((void (*)(id, SEL, NSUInteger))origPostLevel)(self, _cmd, level);
+    if (MM5IOn()) [[MM5IOverlay shared] nativeStateChanged];
+}
+static void MM5IPostAvailability(id self, SEL _cmd, BOOL available) {
+    ((void (*)(id, SEL, BOOL))origPostAvailability)(self, _cmd, available);
+    if (MM5IOn()) [[MM5IOverlay shared] nativeStateChanged];
+}
+static void MM5IPostOverheated(id self, SEL _cmd, BOOL overheated) {
+    ((void (*)(id, SEL, BOOL))origPostOverheated)(self, _cmd, overheated);
+    if (MM5IOn()) [[MM5IOverlay shared] nativeStateChanged];
+}
+static void MM5IContainerLayout(id self, SEL _cmd) {
+    ((void (*)(id, SEL))origContainerLayout)(self, _cmd);
+    if (MM5IOn() && [self isKindOfClass:[UIView class]])
+        [[MM5IOverlay shared] updateNativeAnchor:(UIView *)self];
+}
+static BOOL MM5IContainsAnyContent(id self, SEL _cmd, id viewController) {
+    BOOL result =
+        ((BOOL (*)(id, SEL, id))origContainsAnyContent)(self, _cmd,
+                                                        viewController);
+    if (MM5IOn()) {
+        // 判断当前第一元素是否为手电筒活动(岛被占用)。
+        BOOL occupied = NO;
+        SEL sel = NSSelectorFromString(@"_currentFirstElement");
+        id element = nil;
+        if (MM5ISignatureMatches([self class], sel, @[@"@"])) {
+            @try {
+                element = ((id (*)(id, SEL))objc_msgSend)(self, sel);
+            } @catch (__unused NSException *e) {}
+        }
+        Class elementClass = objc_getClass("SBFlashlightActivityElement");
+        if (element && elementClass &&
+            [element isKindOfClass:elementClass]) {
+            occupied = YES;
+            id elementVC = MM5IProp(element, @"elementViewController");
+            UIView *view = MM5IProp(elementVC, @"viewIfLoaded");
+            if ([view isKindOfClass:[UIView class]])
+                [[MM5IOverlay shared] updateNativeAnchor:view];
+        }
+        [[MM5IOverlay shared] setNativeIslandOccupied:occupied];
+    }
+    return result;
+}
+
+static void MM5IInstallNativeIslandHooks(void) {
+    static BOOL installed;
+    if (installed) return;
+    Class element = objc_getClass("SBFlashlightActivityElement");
+    if (!element) return; // 晚加载靠宿主重复调用补装
+    installed = YES;
+    BOOL insetsOK = NO, layoutOK = NO, modeOK = NO;
+    struct {
+        const char *selector;
+        NSArray<NSString *> *types;
+        IMP imp;
+        IMP *orig;
+        BOOL *flag;
+    } hooks[] = {
+        {"preferredEdgeOutsetsForLayoutMode:suggestedOutsets:maximumOutsets:",
+         @[@"{NSDirectionalEdgeInsets=dddd}", @"q",
+           @"{NSDirectionalEdgeInsets=dddd}",
+           @"{NSDirectionalEdgeInsets=dddd}"],
+         (IMP)MM5IPreferredEdgeOutsets, &origPreferredEdgeOutsets, &insetsOK},
+        {"layoutHostContainerViewDidLayoutSubviews:", @[@"v", @"@"],
+         (IMP)MM5ILayoutHostContainer, &origLayoutHostContainer, &layoutOK},
+        {"setLayoutMode:reason:", @[@"v", @"q", @"@"],
+         (IMP)MM5ISetLayoutMode, &origSetLayoutMode, NULL},
+        {"setActivityHost:", @[@"v", @"@"],
+         (IMP)MM5ISetActivityHost, &origSetActivityHost, NULL},
+        {"setLayoutHost:", @[@"v", @"@"],
+         (IMP)MM5ISetLayoutHost, &origSetLayoutHost, NULL},
+        {"setFlashlightOn:", @[@"v", @"B"],
+         (IMP)MM5ISetFlashlightOn, &origSetFlashlightOn, NULL},
+        {"preferredLayoutMode", @[@"q"],
+         (IMP)MM5IPreferredLayoutMode, &origPreferredLayoutMode, &modeOK},
+    };
+    for (size_t i = 0; i < sizeof(hooks) / sizeof(hooks[0]); i++) {
+        SEL sel = NSSelectorFromString(@(hooks[i].selector));
+        BOOL done = NO;
+        if (MM5ISignatureMatches(element, sel, hooks[i].types))
+            done = MMSwizzle(element, sel, hooks[i].imp, hooks[i].orig);
+        if (hooks[i].flag) *hooks[i].flag = done;
+    }
+    // 新增手势定制方法(原版 class_addMethod + addProtocol)。
+    struct {
+        const char *selector;
+        IMP imp;
+    } additions[] = {
+        {"inhibitSystemPanGesture", (IMP)MM5IInhibitPan},
+        {"inhibitSystemLongPressGesture", (IMP)MM5IInhibitLongPress},
+        {"interactiveDismissalEnabled", (IMP)MM5IInteractiveDismissal},
+        {"isInteractiveDismissalEnabled", (IMP)MM5IInteractiveDismissal},
+    };
+    for (size_t i = 0; i < sizeof(additions) / sizeof(additions[0]); i++) {
+        SEL sel = NSSelectorFromString(@(additions[i].selector));
+        if (!class_getInstanceMethod(element, sel))
+            MMAddMethod(element, sel, additions[i].imp, "B@:");
+    }
+    Protocol *protocol =
+        objc_getProtocol("SBSystemApertureGestureCustomizing");
+    if (protocol) class_addProtocol(element, protocol);
+
+    Class apertureVC = objc_getClass("SBSystemApertureViewController");
+    if (apertureVC) {
+        SEL gestureSel = NSSelectorFromString(@"gestureRecognizerShouldBegin:");
+        if (MM5ISignatureMatches(apertureVC, gestureSel, @[@"B", @"@"]))
+            MMSwizzle(apertureVC, gestureSel, (IMP)MM5IGestureShouldBegin,
+                      &origGestureShouldBegin);
+        SEL collapseSel =
+            NSSelectorFromString(@"_collapseExpandedElementIfPossible");
+        if (MM5ISignatureMatches(apertureVC, collapseSel, @[@"B"])) {
+            collapseReturnsBool = YES;
+            MMSwizzle(apertureVC, collapseSel,
+                      (IMP)MM5ICollapseExpandedBool, &origCollapseExpanded);
+        } else if (MM5ISignatureMatches(apertureVC, collapseSel, @[@"v"])) {
+            collapseReturnsBool = NO;
+            MMSwizzle(apertureVC, collapseSel,
+                      (IMP)MM5ICollapseExpandedVoid, &origCollapseExpanded);
+        }
+    }
+    NSLog(@"[Flashlight18] Native aperture hooks: insets=%d layout=%d "
+          @"mode=%d",
+          insetsOK, layoutOK, modeOK);
+}
+
+static void MM5IInstallStateHooks(void) {
+    static BOOL installed;
+    if (installed) return;
+    Class controller = objc_getClass("SBUIFlashlightController");
+    if (!controller) return;
+    installed = YES;
+    struct {
+        const char *selector;
+        NSArray<NSString *> *types;
+        IMP imp;
+        IMP *orig;
+    } hooks[] = {
+        {"_postLevelChangeNotification:", @[@"v", @"Q"],
+         (IMP)MM5IPostLevel, &origPostLevel},
+        {"_postAvailabilityChangeNotification:", @[@"v", @"B"],
+         (IMP)MM5IPostAvailability, &origPostAvailability},
+        {"_postOverheatedChangeNotification:", @[@"v", @"B"],
+         (IMP)MM5IPostOverheated, &origPostOverheated},
+    };
+    for (size_t i = 0; i < sizeof(hooks) / sizeof(hooks[0]); i++) {
+        SEL sel = NSSelectorFromString(@(hooks[i].selector));
+        if (MM5ISignatureMatches(controller, sel, hooks[i].types))
+            MMSwizzle(controller, sel, hooks[i].imp, hooks[i].orig);
+    }
+    Class container = objc_getClass("SBSystemApertureContainerView");
+    SEL layoutSel = NSSelectorFromString(@"layoutSubviews");
+    if (container &&
+        MM5ISignatureMatches(container, layoutSel, @[@"v"]))
+        MMSwizzle(container, layoutSel, (IMP)MM5IContainerLayout,
+                  &origContainerLayout);
+    Class aperture = objc_getClass("SBSystemApertureController");
+    SEL containsSel = NSSelectorFromString(
+        @"systemApertureViewController:containsAnyContent:");
+    if (aperture &&
+        MM5ISignatureMatches(aperture, containsSel, @[@"B", @"@"]))
+        MMSwizzle(aperture, containsSel, (IMP)MM5IContainsAnyContent,
+                  &origContainsAnyContent);
+    NSLog(@"[Flashlight18] Native level hook=%d. Beam trial off by "
+          @"default; media readiness checked separately.",
+          origPostLevel != NULL);
+}
+
+#pragma mark - mediaserverd 光束段(原 Flashlight18BeamMedia)
+// 仅进程名为 mediaserverd 时运行;宿主主 dylib 不应注入该进程,
+// 见文件头前提 3。此段不碰 UIKit 对象(类虽已链接但不实例化)。
+
+typedef int (*MM5ISetIndividualFn)(void *self, unsigned int a,
+                                   unsigned int b);
+typedef int (*MM5ISetSegmentFn)(void *self, unsigned int a,
+                                unsigned char b, unsigned char c,
+                                unsigned char d, const unsigned short *levels,
+                                const unsigned long long *extra);
+typedef int (*MM5IDisableTorchFn)(void *self, unsigned int a);
+typedef int (*MM5ICloseFn)(void *self);
+
+static MM5ISetIndividualFn origSetIndividual;
+static MM5ISetSegmentFn origSetSegment;
+static MM5IDisableTorchFn origDisableTorch;
+static MM5ICloseFn origISPClose;
+static volatile float mm5iBeamWidth = 0.5f;
+static volatile int mm5iBeamActive = 0;
+static volatile int mm5iBeamConfirmed = 0;
+static pthread_mutex_t mm5iBeamLock = PTHREAD_MUTEX_INITIALIZER;
+
+// 宽度 -> 分段电平缩放:窄=中心段亮、边缘段暗;宽=均匀。
+// levels 为 9 段(原版 segment 数组长度未实锤,按调用方传入
+// 的前 9 个处理并保留其余;缩放只降不升,防过流)。
+static void MM5IScaleSegmentLevels(unsigned short *levels, float width) {
+    if (!levels || !mm5iBeamActive) return;
+    float w = MM5IClampF(width, 0, 1);
+    for (int i = 0; i < 9; i++) {
+        float distance = fabsf((float)i - 4.0f) / 4.0f; // 0 中心 1 边缘
+        float factor = 1.0f - (1.0f - w) * distance * 0.85f;
+        levels[i] = (unsigned short)lroundf(levels[i] * factor);
+    }
+}
+static int MM5IHookSetIndividual(void *self, unsigned int a,
+                                 unsigned int b) {
+    // 单 LED 电平无法表达宽度,原样透传(原版在此记录状态)。
+    return origSetIndividual ? origSetIndividual(self, a, b) : 0;
+}
+static int MM5IHookSetSegment(void *self, unsigned int a, unsigned char b,
+                              unsigned char c, unsigned char d,
+                              const unsigned short *levels,
+                              const unsigned long long *extra) {
+    if (!origSetSegment) return 0;
+    if (!mm5iBeamActive || !levels)
+        return origSetSegment(self, a, b, c, d, levels, extra);
+    unsigned short scaled[16];
+    memcpy(scaled, levels, sizeof(scaled));
+    MM5IScaleSegmentLevels(scaled, mm5iBeamWidth);
+    int result = origSetSegment(self, a, b, c, d, scaled, extra);
+    if (result == 0) mm5iBeamConfirmed = 1;
+    return result;
+}
+static int MM5IHookDisableTorch(void *self, unsigned int a) {
+    mm5iBeamConfirmed = 0;
+    return origDisableTorch ? origDisableTorch(self, a) : 0;
+}
+static int MM5IHookISPClose(void *self) {
+    mm5iBeamConfirmed = 0;
+    return origISPClose ? origISPClose(self) : 0;
+}
+
+static void MM5IBeamMediaHandleRequest(void) {
+    int fd = MM5IBeamOpenChannel(YES);
+    if (fd < 0) return;
+    MM5IBeamPacket packet;
+    memset(&packet, 0, sizeof(packet));
+    if (pread(fd, &packet, sizeof(packet), 0x40) ==
+            (ssize_t)sizeof(packet) &&
+        packet.magic == 0x42383146 && packet.version == 1 &&
+        packet.widthMilli <= 1000) {
+        pthread_mutex_lock(&mm5iBeamLock);
+        switch (packet.op) {
+            case 2: // 设宽度
+                mm5iBeamWidth = packet.widthMilli / 1000.0f;
+                mm5iBeamActive = 1;
+                break;
+            case 3: // 恢复
+                mm5iBeamActive = 0;
+                mm5iBeamWidth = 0.5f;
+                mm5iBeamConfirmed = 0;
+                break;
+            default:
+                break;
+        }
+        packet.widthMilli =
+            (uint32_t)lroundf(mm5iBeamWidth * 1000.0f);
+        packet.status = mm5iBeamConfirmed ? 2 : 1;
+        pthread_mutex_unlock(&mm5iBeamLock);
+        if (pwrite(fd, &packet, sizeof(packet), 0x80) ==
+            (ssize_t)sizeof(packet))
+            notify_post("iya.banana.flashlight18/beam-reply");
+    }
+    close(fd);
+}
+
+static void MM5IInstallBeamMedia(void) {
+    static BOOL installed;
+    if (installed) return;
+    installed = YES;
+    if (!MM5IBeamEligibleHardware()) return;
+    char build[64] = {0};
+    size_t buildSize = sizeof(build);
+    sysctlbyname("kern.osversion", build, &buildSize, NULL, 0);
+    NSLog(@"[Flashlight18Beam] candidate=%s build=%s; awaiting active "
+          @"beam client",
+          MM5IMachine().UTF8String, build[0] ? build : "unknown");
+    dispatch_queue_t queue =
+        dispatch_queue_create("iya.banana.flashlight18.media",
+                              DISPATCH_QUEUE_SERIAL);
+    int token = 0;
+    notify_register_dispatch("iya.banana.flashlight18/beam-wake", &token,
+                             queue, ^(int t) {
+                                 MM5IBeamMediaHandleRequest();
+                             });
+    // ISP 镜像可能晚加载:dlopen 两个候选,符号存在才 hook。
+    void (*hookFunction)(void *, void *, void **) =
+        (void (*)(void *, void *, void **))dlsym(RTLD_DEFAULT,
+                                                 "MSHookFunction");
+    if (!hookFunction) return;
+    const char *paths[] = {"/System/Library/MediaCapture/"
+                           "H13ISP.mediacapture",
+                           "/System/Library/MediaCapture/"
+                           "H16ISP.mediacapture"};
+    for (int i = 0; i < 2; i++) {
+        void *handle = dlopen(paths[i], RTLD_LAZY);
+        if (!handle) continue;
+        int generation = (i == 0) ? 13 : 16;
+        char symbol[160];
+        snprintf(symbol, sizeof(symbol),
+                 "_ZN6H%dISP12H%dISPDevice27SetIndividualTorchLEDLevelsEjj",
+                 generation, generation);
+        void *fn = dlsym(handle, symbol);
+        if (fn && !origSetIndividual)
+            hookFunction(fn, (void *)MM5IHookSetIndividual,
+                         (void **)&origSetIndividual);
+        snprintf(symbol, sizeof(symbol),
+                 "_ZN6H%dISP12H%dISPDevice24SetSegmentTorchLEDLevelsEjhhhPKtPKy",
+                 generation, generation);
+        fn = dlsym(handle, symbol);
+        if (fn && !origSetSegment)
+            hookFunction(fn, (void *)MM5IHookSetSegment,
+                         (void **)&origSetSegment);
+        snprintf(symbol, sizeof(symbol),
+                 "_ZN6H%dISP12H%dISPDevice12DisableTorchEj", generation,
+                 generation);
+        fn = dlsym(handle, symbol);
+        if (fn && !origDisableTorch)
+            hookFunction(fn, (void *)MM5IHookDisableTorch,
+                         (void **)&origDisableTorch);
+        snprintf(symbol, sizeof(symbol),
+                 "_ZN6H%dISP12H%dISPDevice17ISPDeviceCloseEv", generation,
+                 generation);
+        fn = dlsym(handle, symbol);
+        if (fn && !origISPClose)
+            hookFunction(fn, (void *)MM5IHookISPClose,
+                         (void **)&origISPClose);
+    }
+}
+
+#pragma mark - 安装入口
+
+void MMInstallBatch5I(void) {
+    if (MM5IIsMediaServer()) {
+        MM5IInstallBeamMedia();
+        return;
+    }
+    if (!MM5IIsSpringBoard()) return;
+    // hook 只装一次且关时走原 IMP;开关变化靠每次调用本函数
+    // (宿主 prefschanged)刷新呈现与光束客户端。
+    MM5IInstallStateHooks();
+    MM5IInstallNativeIslandHooks();
+    if (MM5IOn()) {
+        [[MM5IOverlay shared] start];
+        [[MM5IBeamClient shared] reloadSettings];
+    } else {
+        // 关时恢复:拆协调器面板(恢复原生子视图)、收浮窗、
+        // 光束发恢复请求。
+        MM5IDetachAllCoordinators();
+        if ([MM5IOverlay shared].started)
+            [[MM5IOverlay shared] teardown];
+        [[MM5IOverlay shared] reloadSettings];
+        [[MM5IBeamClient shared] reloadSettings];
+    }
+}

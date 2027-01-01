@@ -1,0 +1,1095 @@
+// Batch5H 并入实现:Indicators / CowbellX(SimpleCowbell)。
+// 接口:#import "MergedMore.h",导出 void MMInstallBatch5H(void),
+// 幂等、无 ctor —— 须由宿主在 ctor/prefschanged/延迟重试时调用
+// (同 Batch1-5G 模式);私有类一律 objc_getClass 动态查找,禁止
+// 直接引用私有类符号;BluetoothManager 私有框架 dlopen 后取类。
+// 签名按真实类型声明(标量/BOOL/double/CGRect 禁止写 id)。
+// 两插件原 Filter 均为 com.apple.springboard,本文件亦只在
+// SpringBoard 安装。关时:Indicators 停动画/移除 8 个圆点与观察者,
+// CowbellX 移除自绘电池视图并恢复被隐藏子视图与背景色。
+//
+// 开关(默认关,MMOnDefaultOff,缺键=关):
+//   indicatorsEnabled   (原 showIndicatorEnable)
+//   cowbellXEnabled     (原包无偏好,恒开;此处由宿主开关门控)
+// Indicators 子项(indicators 前缀;布尔缺键=固化值 true,故用
+// MMOn 默认开读,显式 false 才关;数值 MMNumber 缺键/显式 0 时用
+// 固化值,故数值子项无法显式设 0,设置页应种子写固化值):
+//   indicatorsShowFlashlight / indicatorsShowRecording /
+//   indicatorsShowVPN / indicatorsShowMute /
+//   indicatorsShowOrientationLock / indicatorsShowBluetooth /
+//   indicatorsShowLowPower / indicatorsShowDND   (均 true)
+//   indicatorsShowCustomOrder                    (true)
+//   indicatorsCustomOrder  字符串数组,缺键/非法时用固化顺序
+//     [Mute, OrientationLock, DND, VPN, Flashlight, Bluetooth,
+//      Recording, LowPower](读 com.systembox 域,无数组门控 API)
+//   indicatorsSize=3 / indicatorsSpacing=9 /
+//   indicatorsOffsetX=-350 / indicatorsOffsetY=-25
+// 颜色固化包未写,固定原版代码默认值(浅/深各一,见下方表),
+// 不提供颜色子项键。
+//
+// 宿主接入前提(本文件不改其它文件,见交付报告):
+//  1. 构建文件列表加入 MergedBatch5H.m;MergedMore.h 声明
+//     MMInstallBatch5H,MMCallOptionalInstalls 调用之。
+//  2. 设置页提供上述开关/子项,数值种子写固化值。
+//
+// 逆向结论摘要(只读):
+//  - Indicators 1.2-23(com.sini921.indicators,SpringBoard):
+//    postinst 固化偏好 com.sini921.indicatorsprefs(见上子项);
+//    原版缺键时布尔全 false、数值全 0、CustomOrder 默认
+//    [Flashlight,Recording,VPN,Mute,OrientationLock,Bluetooth,
+//    LowPower,DND],showIndicatorEnable=false 时不装任何 hook。
+//    hook SBRecordingIndicatorViewController
+//    calculateInitialIndicatorPositionAndSize(原方法后建 8 个
+//    SBRecordingIndicatorView 圆点 alpha=0 并注册通知观察者,
+//    仅建一次)与 viewDidAppear:(原方法后查 DND 初始态);
+//    圆点中心约束 = VC _center 相对 view bounds 中心的偏移 +
+//    offsetX/offsetY + spacing*倍数,宽高约束初始 0,动画改
+//    宽高约束常数(size 为 VC 原生 _size,另加 indicatorSize)。
+//    状态源:FlashlightLevel 通知 userInfo FlashlightValue>0、
+//    UIScreenCapturedDidChange+isCaptured、
+//    SBVPNConnectionChanged+SBTelephonyManager
+//    isUsingVPNConnection、MuteStateChanged(自发,SBRingerControl
+//    init/setRingerMuted 两法/SpringBoard 启动时发)、
+//    OrientationLockChanged(自发,SBOrientationLockManager
+//    lock/unlock/启动时发,isUserLocked)、BluetoothChanged
+//    (自发,BluetoothManager bluetoothState 变化时发,_state==3)、
+//    NSProcessInfoPowerStateDidChange+isLowPowerModeEnabled、
+//    DNDRemoteServiceConnection addEventListener +
+//    viewDidAppear 时 queryState 初始查询。
+//    显示动画三段 UIViewPropertyAnimator:over 0.7s alpha=1
+//    尺寸 _size*1.2+indicatorSize -> normal 0.7s alpha=1
+//    _size+indicatorSize -> rest 2.0s alpha=0.8
+//    _size*0.8+indicatorSize;隐藏 zero 1.0s alpha=0 尺寸 0;
+//    每次 show/hide 前 stopAll(state==1 的 animator
+//    stopAnimation:YES),均 dispatch_async 主队列。
+//  - CowbellX 1.0.0(com.yaowell.cowbellx,SpringBoard,无偏好):
+//    hook CCUICAPackageView layoutSubviews,packageName 含
+//    LowPower/Battery,或 responder 链类名含 LowPower(链中先
+//    遇 Brightness/Display 则否)判定为低电量模块,判定结果
+//    associated object 缓存;命中则隐藏全部非 tag=9999 子视图、
+//    背景 clear,叠加 CBCustomBatteryView(tag=9999,frame=bounds):
+//    电池外框+端帽描边/填充、填充条宽随电量、百分比文字在
+//    图标下方;低电量模式填充黄(1,0.8,0)字黑框黑,否则全白;
+//    电量未知(<0)按 100%;UIDevice 电池监听恒开,电量/低电量
+//    通知触发 updateBatteryData(变化才 setNeedsLayout/Display)。
+// 与原版差异(宿主开关需要):hook 恒装、内部判开关(原版
+// Indicators 关时不装 hook、CowbellX 无开关);开启/子项变更时
+// 主动刷新当前状态与约束(原版改偏好须注销);关时拆除/恢复
+// (原版卸载语义);圆点 animator 存 associated object 而非给
+// SBRecordingIndicatorView 加属性方法;通知观察者为本文件
+// handler 对象而非 VC 本身新增 ir_* 方法。
+#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#import <dlfcn.h>
+#import <math.h>
+#import "MergedMore.h"
+
+void MMInstallBatch5H(void);
+
+#pragma mark - 开关 / 子项键
+
+static NSString *const kHIndicators = @"indicatorsEnabled";
+static NSString *const kHCowbell = @"cowbellXEnabled";
+
+static BOOL HIsSpringBoard(void) {
+    return [MMBundleID() isEqualToString:@"com.apple.springboard"];
+}
+static BOOL HIndicatorsOn(void) { return MMOnDefaultOff(kHIndicators); }
+static BOOL HCowbellOn(void) { return MMOnDefaultOff(kHCowbell); }
+// 数值子项:MMNumber 缺键与显式 0 不可区分,0 时用固化值。
+static double HNum(NSString *key, double solidified) {
+    double v = MMNumber(key);
+    return v == 0 ? solidified : v;
+}
+static id HMsg(id obj, SEL sel) {
+    return (obj && [obj respondsToSelector:sel])
+        ? ((id (*)(id, SEL))objc_msgSend)(obj, sel) : nil;
+}
+static BOOL HMsgBool(id obj, SEL sel) {
+    return (obj && [obj respondsToSelector:sel])
+        ? ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel) : NO;
+}
+
+#pragma mark - Indicators:类型表
+
+// 类型序同原版创建/约束序(默认顺序亦同此序)。
+enum {
+    HIndFlashlight = 0, HIndRecording, HIndVPN, HIndMute,
+    HIndOrientationLock, HIndBluetooth, HIndLowPower, HIndDND,
+    HIndCount
+};
+static NSString *HIndName(NSInteger type) {
+    return @[@"Flashlight", @"Recording", @"VPN", @"Mute",
+             @"OrientationLock", @"Bluetooth", @"LowPower",
+             @"DND"][type];
+}
+static NSString *HIndShowKey(NSInteger type) {
+    return @[@"indicatorsShowFlashlight", @"indicatorsShowRecording",
+             @"indicatorsShowVPN", @"indicatorsShowMute",
+             @"indicatorsShowOrientationLock",
+             @"indicatorsShowBluetooth", @"indicatorsShowLowPower",
+             @"indicatorsShowDND"][type];
+}
+// 布尔子项固化值全 true:MMOn 缺键=开、显式 false=关。
+static BOOL HIndShow(NSInteger type) { return MMOn(HIndShowKey(type)); }
+// 原版代码颜色默认值(浅,深),固化包未覆盖。
+static NSArray<NSString *> *HIndColors(NSInteger type) {
+    return @[@[@"#285FF4FF", @"#4E85F5FF"],   // Flashlight
+             @[@"#85B952FF", @"#A3D16EFF"],   // Recording
+             @[@"#D6246EFF", @"#ED5393FF"],   // VPN
+             @[@"#00B4D0FF", @"#59C4D0FF"],   // Mute
+             @[@"#5A5AADFF", @"#7373B9FF"],   // OrientationLock
+             @[@"#00C784FF", @"#00DA84FF"],   // Bluetooth
+             @[@"#FFA500FF", @"#FFB733FF"],   // LowPower
+             @[@"#7D3CBDFF", @"#AE74E8FF"]][type]; // DND
+}
+// SNUIColorUtils colorFromHex:useAlpha:YES 的等价实现:
+// 去 #、大写、scanHexInt,RGBA 各字节/255。
+static UIColor *HColorFromHex(NSString *hex) {
+    NSString *s = [[hex stringByReplacingOccurrencesOfString:@"#"
+                                                  withString:@""]
+                      uppercaseString];
+    unsigned int value = 0;
+    [[NSScanner scannerWithString:s] scanHexInt:&value];
+    return [UIColor colorWithRed:((value >> 24) & 0xFF) / 255.0
+                           green:((value >> 16) & 0xFF) / 255.0
+                            blue:((value >> 8) & 0xFF) / 255.0
+                           alpha:(value & 0xFF) / 255.0];
+}
+static UIColor *HIndDynamicColor(NSInteger type) {
+    NSArray<NSString *> *pair = HIndColors(type);
+    UIColor *light = HColorFromHex(pair[0]);
+    UIColor *dark = HColorFromHex(pair[1]);
+    SEL sel = NSSelectorFromString(@"dynamicColorWithLightColor:darkColor:");
+    if ([UIColor respondsToSelector:sel])
+        return ((id (*)(id, SEL, id, id))objc_msgSend)(
+            [UIColor class], sel, light, dark);
+    return light;
+}
+static double HIndSize(void) { return HNum(@"indicatorsSize", 3.0); }
+static double HIndSpacing(void) {
+    return HNum(@"indicatorsSpacing", 9.0);
+}
+static double HIndOffsetX(void) {
+    return HNum(@"indicatorsOffsetX", -350.0);
+}
+static double HIndOffsetY(void) {
+    return HNum(@"indicatorsOffsetY", -25.0);
+}
+// 自定义顺序:com.systembox 域 indicatorsCustomOrder 数组优先,
+// 缺键/非法用固化顺序。
+static NSArray<NSString *> *HIndCustomOrder(void) {
+    CFPreferencesAppSynchronize(CFSTR("com.systembox"));
+    id v = CFBridgingRelease(CFPreferencesCopyAppValue(
+        CFSTR("indicatorsCustomOrder"), CFSTR("com.systembox")));
+    if ([v isKindOfClass:[NSArray class]] && [(NSArray *)v count]) {
+        NSMutableArray<NSString *> *out = [NSMutableArray array];
+        for (id item in (NSArray *)v)
+            if ([item isKindOfClass:[NSString class]])
+                [out addObject:item];
+        if (out.count) return out;
+    }
+    return @[@"Mute", @"OrientationLock", @"DND", @"VPN",
+             @"Flashlight", @"Bluetooth", @"Recording", @"LowPower"];
+}
+// 间距倍数,照原版 ir_spacingMultiplierForIndicatorType:
+// 自定义顺序时按顺序累计已启用类型数(含目标本身,目标未启用
+// 不计、未出现在顺序中则为启用总数);否则 1+默认序中排在
+// 目标之前且已启用的类型数。
+static NSInteger HIndSpacingMultiplier(NSInteger type) {
+    if (MMOn(@"indicatorsShowCustomOrder")) {
+        NSInteger count = 0;
+        NSString *target = HIndName(type);
+        for (NSString *name in HIndCustomOrder()) {
+            NSInteger idx = -1;
+            for (NSInteger i = 0; i < HIndCount; i++)
+                if ([HIndName(i) isEqualToString:name]) { idx = i; break; }
+            if (idx >= 0 && HIndShow(idx)) count++;
+            if ([name isEqualToString:target]) break;
+        }
+        return count;
+    }
+    NSInteger count = 1;
+    for (NSInteger i = 0; i < type; i++)
+        if (HIndShow(i)) count++;
+    return count;
+}
+
+#pragma mark - Indicators:状态与圆点
+
+static __weak id hIndVC;                 // SBRecordingIndicatorViewController
+static __weak id hIndRinger;             // 捕获的 SBRingerControl
+static UIView *hIndDots[HIndCount];
+static BOOL hIndActive[HIndCount];
+static BOOL hIndObserversAdded;
+static BOOL hIndDNDListenerAdded;
+static BOOL hIndWasOn;
+static int hIndBluetoothState;           // 原版变化检测缓存,初值 0
+
+static const void *kHAnimOver = &kHAnimOver;
+static const void *kHAnimNormal = &kHAnimNormal;
+static const void *kHAnimRest = &kHAnimRest;
+static const void *kHAnimZero = &kHAnimZero;
+static const void *kHCenterX = &kHCenterX;
+static const void *kHCenterY = &kHCenterY;
+
+// VC 原生 _size/_center(valueForKey,原版同法);取不到为 0。
+static double HIndNativeSize(void) {
+    id vc = hIndVC;
+    if (!vc) return 0;
+    @try {
+        id v = [vc valueForKey:@"_size"];
+        return [v respondsToSelector:@selector(floatValue)]
+            ? (double)[v floatValue] : 0;
+    } @catch (__unused NSException *e) { return 0; }
+}
+static CGPoint HIndNativeCenter(void) {
+    id vc = hIndVC;
+    if (!vc) return CGPointZero;
+    @try {
+        id v = [vc valueForKey:@"_center"];
+        return [v respondsToSelector:@selector(CGPointValue)]
+            ? [v CGPointValue] : CGPointZero;
+    } @catch (__unused NSException *e) { return CGPointZero; }
+}
+
+static void HIndStopAnimations(UIView *dot) {
+    if (!dot) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        const void *keys[] = {kHAnimOver, kHAnimNormal, kHAnimRest,
+                              kHAnimZero};
+        for (int i = 0; i < 4; i++) {
+            UIViewPropertyAnimator *anim =
+                objc_getAssociatedObject(dot, keys[i]);
+            if (anim && anim.state == UIViewAnimatingStateActive)
+                [anim stopAnimation:YES];
+        }
+    });
+}
+// 动画段内改 alpha 与全部宽高约束常数(圆点自身 constraints
+// 只有宽/高两条,中心约束归 superview),照原版三段/隐藏段。
+static void HIndApplyDot(UIView *dot, double alpha, double constant) {
+    [dot setNeedsLayout];
+    dot.alpha = (CGFloat)alpha;
+    for (NSLayoutConstraint *c in dot.constraints)
+        c.constant = (CGFloat)constant;
+    [dot layoutIfNeeded];
+}
+static UIViewPropertyAnimator *HIndAnimator(UIView *dot,
+                                            const void *key,
+                                            NSTimeInterval duration) {
+    UIViewPropertyAnimator *anim = objc_getAssociatedObject(dot, key);
+    if (!anim) {
+        anim = [[UIViewPropertyAnimator alloc]
+            initWithDuration:duration
+                       curve:UIViewAnimationCurveLinear
+                  animations:nil];
+        objc_setAssociatedObject(dot, key, anim,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return anim;
+}
+static void HIndShowDot(NSInteger type) {
+    UIView *dot = hIndDots[type];
+    if (!dot) return;
+    HIndStopAnimations(dot);
+    double size = HIndNativeSize();
+    double extra = HIndSize();
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!hIndDots[type]) return;
+        UIViewPropertyAnimator *over =
+            HIndAnimator(dot, kHAnimOver, 0.7);
+        [over addAnimations:^{
+            HIndApplyDot(dot, 1.0, size * 1.2 + extra);
+        }];
+        [over addCompletion:^(__unused UIViewAnimatingPosition pos) {
+            UIViewPropertyAnimator *normal =
+                objc_getAssociatedObject(dot, kHAnimNormal);
+            [normal startAnimation];
+        }];
+        UIViewPropertyAnimator *normal =
+            HIndAnimator(dot, kHAnimNormal, 0.7);
+        [normal addAnimations:^{
+            HIndApplyDot(dot, 1.0, size + extra);
+        }];
+        [normal addCompletion:^(__unused UIViewAnimatingPosition pos) {
+            UIViewPropertyAnimator *rest =
+                objc_getAssociatedObject(dot, kHAnimRest);
+            [rest startAnimation];
+        }];
+        UIViewPropertyAnimator *rest =
+            HIndAnimator(dot, kHAnimRest, 2.0);
+        [rest addAnimations:^{
+            HIndApplyDot(dot, 0.8, size * 0.8 + extra);
+        }];
+        [over startAnimation];
+    });
+}
+static void HIndHideDot(NSInteger type) {
+    UIView *dot = hIndDots[type];
+    if (!dot) return;
+    HIndStopAnimations(dot);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!hIndDots[type]) return;
+        UIViewPropertyAnimator *zero =
+            HIndAnimator(dot, kHAnimZero, 1.0);
+        [zero addAnimations:^{ HIndApplyDot(dot, 0.0, 0.0); }];
+        [zero startAnimation];
+    });
+}
+// 状态入口:缓存 active,主开关/子项关时只缓存不显示(原版
+// update 以 showX 门控);圆点未建时等建好后按缓存补显。
+static void HIndSetActive(NSInteger type, BOOL active) {
+    hIndActive[type] = active;
+    if (!HIndicatorsOn() || !HIndShow(type)) return;
+    if (!hIndDots[type]) return;
+    if (active) HIndShowDot(type);
+    else HIndHideDot(type);
+}
+
+#pragma mark - Indicators:状态查询(照原版各 update)
+
+static void HIndQueryRecording(void) {
+    HIndSetActive(HIndRecording, [UIScreen mainScreen].isCaptured);
+}
+static void HIndQueryVPN(void) {
+    Class cls = objc_getClass("SBTelephonyManager");
+    id mgr = HMsg(cls, @selector(sharedTelephonyManager));
+    HIndSetActive(HIndVPN, HMsgBool(mgr, @selector(isUsingVPNConnection)));
+}
+static void HIndQueryMute(void) {
+    HIndSetActive(HIndMute,
+                  HMsgBool(hIndRinger, @selector(isRingerMuted)));
+}
+static void HIndQueryOrientationLock(void) {
+    Class cls = objc_getClass("SBOrientationLockManager");
+    id mgr = HMsg(cls, @selector(sharedInstance));
+    HIndSetActive(HIndOrientationLock,
+                  HMsgBool(mgr, @selector(isUserLocked)));
+}
+static void HIndQueryBluetooth(void) {
+    Class cls = objc_getClass("BluetoothManager");
+    id mgr = HMsg(cls, @selector(sharedInstance));
+    NSInteger state = 0;
+    @try {
+        id v = mgr ? [mgr valueForKey:@"_state"] : nil;
+        state = [v respondsToSelector:@selector(intValue)]
+            ? [v intValue] : 0;
+    } @catch (__unused NSException *e) { state = 0; }
+    HIndSetActive(HIndBluetooth, state == 3);
+}
+static void HIndQueryLowPower(void) {
+    HIndSetActive(HIndLowPower,
+                  [NSProcessInfo processInfo].isLowPowerModeEnabled);
+}
+// DND 初始查询(原版 viewDidAppear):无 error 且 isActive 才显,
+// 否则不动(初始 alpha=0);此处另缓存 active 供刷新补显。
+static void HIndQueryDND(void) {
+    if (!HIndShow(HIndDND)) return;
+    Class detailsCls = objc_getClass("DNDRequestDetails");
+    Class connCls = objc_getClass("DNDRemoteServiceConnection");
+    if (!detailsCls || !connCls) return;
+    SEL detailsSel =
+        @selector(detailsRepresentingNowWithClientIdentifier:);
+    if (![detailsCls respondsToSelector:detailsSel]) return;
+    id details = ((id (*)(id, SEL, id))objc_msgSend)(
+        detailsCls, detailsSel,
+        @"com.apple.donotdisturb.control-center.module");
+    id conn = HMsg(connCls, @selector(sharedInstance));
+    SEL querySel = @selector(queryStateWithRequestDetails:completionHandler:);
+    if (!conn || ![conn respondsToSelector:querySel]) return;
+    void (^completion)(id, NSError *) = ^(id state, NSError *error) {
+        if (error) return;
+        if (HMsgBool(state, @selector(isActive)))
+            HIndSetActive(HIndDND, YES);
+        else
+            hIndActive[HIndDND] = NO;
+    };
+    ((void (*)(id, SEL, id, id))objc_msgSend)(conn, querySel, details,
+                                              completion);
+}
+
+#pragma mark - Indicators:通知 handler
+
+@interface MM5HIndicatorHandler : NSObject
+@end
+@implementation MM5HIndicatorHandler
+- (void)hFlashlight:(NSNotification *)note {
+    if (!HIndShow(HIndFlashlight)) return;
+    id v = note.userInfo[@"FlashlightValue"];
+    float level = [v respondsToSelector:@selector(floatValue)]
+        ? [v floatValue] : 0;
+    HIndSetActive(HIndFlashlight, level > 0);
+}
+- (void)hRecording:(__unused NSNotification *)note {
+    if (HIndShow(HIndRecording)) HIndQueryRecording();
+}
+- (void)hVPN:(__unused NSNotification *)note {
+    if (HIndShow(HIndVPN)) HIndQueryVPN();
+}
+- (void)hMute:(__unused NSNotification *)note {
+    if (HIndShow(HIndMute)) HIndQueryMute();
+}
+- (void)hOrientationLock:(__unused NSNotification *)note {
+    if (HIndShow(HIndOrientationLock)) HIndQueryOrientationLock();
+}
+- (void)hBluetooth:(__unused NSNotification *)note {
+    if (HIndShow(HIndBluetooth)) HIndQueryBluetooth();
+}
+- (void)hLowPower:(__unused NSNotification *)note {
+    if (HIndShow(HIndLowPower)) HIndQueryLowPower();
+}
+// DNDRemoteServiceConnection 事件监听(原版加在 VC 上)。
+- (void)remoteService:(__unused id)service
+    didReceiveDoNotDisturbStateUpdate:(id)update {
+    if (!HIndShow(HIndDND)) return;
+    id state = HMsg(update, @selector(state));
+    HIndSetActive(HIndDND, HMsgBool(state, @selector(isActive)));
+}
+@end
+static MM5HIndicatorHandler *HIndHandler(void) {
+    static MM5HIndicatorHandler *handler;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ handler = [[MM5HIndicatorHandler alloc] init]; });
+    return handler;
+}
+static void HIndAddObservers(void) {
+    if (hIndObserversAdded) return;
+    hIndObserversAdded = YES;
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    MM5HIndicatorHandler *handler = HIndHandler();
+    // 通知名/object 照原版(Mute/Orientation/Bluetooth 为自发
+    // 通知,object=com.sini921.indicatorsprefs)。
+    [center addObserver:handler selector:@selector(hFlashlight:)
+                   name:@"FlashlightLevel" object:nil];
+    [center addObserver:handler selector:@selector(hVPN:)
+                   name:@"SBVPNConnectionChangedNotification" object:nil];
+    [center addObserver:handler selector:@selector(hRecording:)
+                   name:UIScreenCapturedDidChangeNotification object:nil];
+    [center addObserver:handler selector:@selector(hMute:)
+                   name:@"MuteStateChanged"
+                 object:@"com.sini921.indicatorsprefs"];
+    [center addObserver:handler selector:@selector(hLowPower:)
+                   name:NSProcessInfoPowerStateDidChangeNotification
+                 object:nil];
+    [center addObserver:handler selector:@selector(hOrientationLock:)
+                   name:@"OrientationLockChanged"
+                 object:@"com.sini921.indicatorsprefs"];
+    [center addObserver:handler selector:@selector(hBluetooth:)
+                   name:@"BluetoothChanged"
+                 object:@"com.sini921.indicatorsprefs"];
+    if (!hIndDNDListenerAdded) {
+        Class connCls = objc_getClass("DNDRemoteServiceConnection");
+        id conn = HMsg(connCls, @selector(sharedInstance));
+        if (conn && [conn respondsToSelector:@selector(addEventListener:)]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(
+                conn, @selector(addEventListener:), handler);
+            hIndDNDListenerAdded = YES;
+        }
+    }
+}
+static void HIndRemoveObservers(void) {
+    if (!hIndObserversAdded) return;
+    hIndObserversAdded = NO;
+    // DND addEventListener 无已知移除 API,handler 保留注册,
+    // 回调内以主开关/子项门控,关时不显示。
+    [[NSNotificationCenter defaultCenter] removeObserver:HIndHandler()];
+}
+
+#pragma mark - Indicators:建点 / 刷新 / 拆除
+
+static void HIndUpdateCenterConstants(void) {
+    id vc = hIndVC;
+    UIView *view = HMsg(vc, @selector(view));
+    if (![view isKindOfClass:[UIView class]]) return;
+    CGPoint center = HIndNativeCenter();
+    CGRect bounds = view.bounds;
+    for (NSInteger i = 0; i < HIndCount; i++) {
+        UIView *dot = hIndDots[i];
+        if (!dot) continue;
+        NSLayoutConstraint *cx = objc_getAssociatedObject(dot, kHCenterX);
+        NSLayoutConstraint *cy = objc_getAssociatedObject(dot, kHCenterY);
+        // 原版公式:centerX 常数 = offsetX + (center.x - 宽/2)
+        //   + spacing*倍数;centerY 常数 = offsetY - (高/2 - center.y)
+        cx.constant = (CGFloat)(HIndOffsetX() +
+            (center.x - bounds.size.width / 2.0) +
+            HIndSpacing() * HIndSpacingMultiplier(i));
+        cy.constant = (CGFloat)(HIndOffsetY() -
+            (bounds.size.height / 2.0 - center.y));
+    }
+}
+static BOOL HIndEnsureDots(void) {
+    if (!HIndicatorsOn()) return NO;
+    id vc = hIndVC;
+    UIView *view = HMsg(vc, @selector(view));
+    if (![view isKindOfClass:[UIView class]]) return NO;
+    HIndAddObservers();
+    Class dotCls = objc_getClass("SBRecordingIndicatorView");
+    if (!dotCls) dotCls = [UIView class];
+    BOOL created = NO;
+    for (NSInteger i = 0; i < HIndCount; i++) {
+        UIView *dot = hIndDots[i];
+        if (dot && dot.superview == view) {
+            dot.backgroundColor = HIndDynamicColor(i);
+            continue;
+        }
+        if (dot) [dot removeFromSuperview];
+        dot = [[dotCls alloc] init];
+        dot.alpha = 0;
+        dot.backgroundColor = HIndDynamicColor(i);
+        dot.translatesAutoresizingMaskIntoConstraints = NO;
+        [view addSubview:dot];
+        NSLayoutConstraint *cx = [dot.centerXAnchor
+            constraintEqualToAnchor:view.centerXAnchor constant:0];
+        NSLayoutConstraint *cy = [dot.centerYAnchor
+            constraintEqualToAnchor:view.centerYAnchor constant:0];
+        [NSLayoutConstraint activateConstraints:@[
+            cx, cy,
+            [dot.widthAnchor constraintEqualToConstant:0],
+            [dot.heightAnchor constraintEqualToConstant:0]]];
+        objc_setAssociatedObject(dot, kHCenterX, cx,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(dot, kHCenterY, cy,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        hIndDots[i] = dot;
+        created = YES;
+    }
+    HIndUpdateCenterConstants();
+    if (created) {
+        // 建点后按当前状态补显(手电筒无查询 API,用缓存;
+        // DND 由 viewDidAppear/开启刷新查询)。
+        if (hIndActive[HIndFlashlight]) HIndSetActive(HIndFlashlight, YES);
+        HIndQueryRecording();
+        HIndQueryVPN();
+        HIndQueryMute();
+        HIndQueryOrientationLock();
+        HIndQueryBluetooth();
+        HIndQueryLowPower();
+        if (hIndActive[HIndDND]) HIndSetActive(HIndDND, YES);
+    }
+    return created;
+}
+static void HIndTeardown(void) {
+    HIndRemoveObservers();
+    for (NSInteger i = 0; i < HIndCount; i++) {
+        UIView *dot = hIndDots[i];
+        if (!dot) continue;
+        HIndStopAnimations(dot);
+        [dot removeFromSuperview];
+        hIndDots[i] = nil;
+    }
+}
+// 偏好变更刷新:中心常数/颜色即时更新;子项关的圆点立即隐藏,
+// 子项开且当前 active 的补显。
+static void HIndRefresh(void) {
+    if (!HIndicatorsOn()) {
+        if (hIndWasOn) HIndTeardown();
+        hIndWasOn = NO;
+        return;
+    }
+    BOOL turnedOn = !hIndWasOn;
+    hIndWasOn = YES;
+    if (!hIndVC) return; // VC 未出现,等 calculateInitial/viewDidAppear
+    BOOL created = HIndEnsureDots();
+    for (NSInteger i = 0; i < HIndCount; i++) {
+        UIView *dot = hIndDots[i];
+        if (!dot) continue;
+        dot.backgroundColor = HIndDynamicColor(i);
+        if (!HIndShow(i)) {
+            if (dot.alpha > 0) HIndHideDot(i);
+        } else if (hIndActive[i] && dot.alpha == 0) {
+            HIndShowDot(i);
+        }
+    }
+    if (turnedOn && !created) {
+        HIndQueryRecording();
+        HIndQueryVPN();
+        HIndQueryMute();
+        HIndQueryOrientationLock();
+        HIndQueryBluetooth();
+        HIndQueryLowPower();
+        HIndQueryDND();
+    } else if (turnedOn) {
+        HIndQueryDND();
+    }
+}
+
+#pragma mark - Indicators:hook
+
+static IMP hOrigCalculateInitial;
+static void HCalculateInitial(id self, SEL _cmd) {
+    if (hOrigCalculateInitial)
+        ((void (*)(id, SEL))hOrigCalculateInitial)(self, _cmd);
+    hIndVC = self;
+    if (HIndicatorsOn()) {
+        hIndWasOn = YES;
+        HIndEnsureDots();
+    } else if (hIndWasOn) {
+        hIndWasOn = NO;
+        HIndTeardown();
+    }
+}
+static IMP hOrigViewDidAppear;
+static void HViewDidAppear(id self, SEL _cmd, BOOL animated) {
+    if (hOrigViewDidAppear)
+        ((void (*)(id, SEL, BOOL))hOrigViewDidAppear)(self, _cmd, animated);
+    hIndVC = self;
+    if (!HIndicatorsOn()) return;
+    hIndWasOn = YES;
+    HIndEnsureDots();
+    HIndQueryDND(); // 原版 viewDidAppear 只查 DND 初始态
+}
+static void HPostIndicatorNotification(NSString *name) {
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:name
+                      object:@"com.sini921.indicatorsprefs"];
+}
+static IMP hOrigRingerInitHUD, hOrigRingerInitBanner;
+static id HRingerInitHUD(id self, SEL _cmd, id hud, id sound) {
+    id result = hOrigRingerInitHUD
+        ? ((id (*)(id, SEL, id, id))hOrigRingerInitHUD)(self, _cmd, hud, sound)
+        : self;
+    hIndRinger = result ?: self;
+    return result;
+}
+static id HRingerInitBanner(id self, SEL _cmd, id banner, id sound) {
+    id result = hOrigRingerInitBanner
+        ? ((id (*)(id, SEL, id, id))hOrigRingerInitBanner)(self, _cmd,
+                                                           banner, sound)
+        : self;
+    hIndRinger = result ?: self;
+    return result;
+}
+static IMP hOrigSetRingerMuted, hOrigSetRingerMutedFull;
+static void HSetRingerMuted(id self, SEL _cmd, BOOL muted) {
+    hIndRinger = self;
+    if (hOrigSetRingerMuted)
+        ((void (*)(id, SEL, BOOL))hOrigSetRingerMuted)(self, _cmd, muted);
+    if (HIndicatorsOn() && HIndShow(HIndMute))
+        HPostIndicatorNotification(@"MuteStateChanged");
+}
+static void HSetRingerMutedFull(id self, SEL _cmd, BOOL muted,
+                                BOOL feedback, NSInteger reason,
+                                NSInteger clientType) {
+    hIndRinger = self;
+    if (hOrigSetRingerMutedFull)
+        ((void (*)(id, SEL, BOOL, BOOL, NSInteger, NSInteger))
+             hOrigSetRingerMutedFull)(self, _cmd, muted, feedback,
+                                      reason, clientType);
+    if (HIndicatorsOn() && HIndShow(HIndMute))
+        HPostIndicatorNotification(@"MuteStateChanged");
+}
+static IMP hOrigOrientationLock, hOrigOrientationUnlock;
+static void HOrientationLock(id self, SEL _cmd) {
+    if (hOrigOrientationLock)
+        ((void (*)(id, SEL))hOrigOrientationLock)(self, _cmd);
+    if (HIndicatorsOn() && HIndShow(HIndOrientationLock))
+        HPostIndicatorNotification(@"OrientationLockChanged");
+}
+static void HOrientationUnlock(id self, SEL _cmd) {
+    if (hOrigOrientationUnlock)
+        ((void (*)(id, SEL))hOrigOrientationUnlock)(self, _cmd);
+    if (HIndicatorsOn() && HIndShow(HIndOrientationLock))
+        HPostIndicatorNotification(@"OrientationLockChanged");
+}
+static IMP hOrigBluetoothState;
+static int HBluetoothState(id self, SEL _cmd) {
+    int state = hOrigBluetoothState
+        ? ((int (*)(id, SEL))hOrigBluetoothState)(self, _cmd) : 0;
+    if (state != hIndBluetoothState) {
+        hIndBluetoothState = state;
+        if (HIndicatorsOn() && HIndShow(HIndBluetooth))
+            HPostIndicatorNotification(@"BluetoothChanged");
+    }
+    return state;
+}
+static IMP hOrigAppDidFinishLaunching;
+static void HAppDidFinishLaunching(id self, SEL _cmd, id application) {
+    if (hOrigAppDidFinishLaunching)
+        ((void (*)(id, SEL, id))hOrigAppDidFinishLaunching)(self, _cmd,
+                                                            application);
+    if (!HIndicatorsOn()) return;
+    // 原版两个独立 SpringBoard hook:静音/方向锁初始态才发通知。
+    if (HIndShow(HIndMute) &&
+        HMsgBool(hIndRinger, @selector(isRingerMuted)))
+        HPostIndicatorNotification(@"MuteStateChanged");
+    if (HIndShow(HIndOrientationLock)) {
+        Class cls = objc_getClass("SBOrientationLockManager");
+        id mgr = HMsg(cls, @selector(sharedInstance));
+        if (HMsgBool(mgr, @selector(isUserLocked)))
+            HPostIndicatorNotification(@"OrientationLockChanged");
+    }
+}
+static int hIndRetries;
+static void HInstallIndicators(void) {
+    BOOL missing = NO;
+    Class vcCls = objc_getClass("SBRecordingIndicatorViewController");
+    if (vcCls) {
+        MMSwizzle(vcCls,
+                  NSSelectorFromString(
+                      @"calculateInitialIndicatorPositionAndSize"),
+                  (IMP)HCalculateInitial, &hOrigCalculateInitial);
+        MMSwizzle(vcCls, @selector(viewDidAppear:),
+                  (IMP)HViewDidAppear, &hOrigViewDidAppear);
+    } else missing = YES;
+    Class ringerCls = objc_getClass("SBRingerControl");
+    if (ringerCls) {
+        MMSwizzle(ringerCls,
+                  NSSelectorFromString(@"initWithHUDController:soundController:"),
+                  (IMP)HRingerInitHUD, &hOrigRingerInitHUD);
+        MMSwizzle(ringerCls,
+                  NSSelectorFromString(@"initWithBannerManager:soundController:"),
+                  (IMP)HRingerInitBanner, &hOrigRingerInitBanner);
+        MMSwizzle(ringerCls, @selector(setRingerMuted:),
+                  (IMP)HSetRingerMuted, &hOrigSetRingerMuted);
+        MMSwizzle(ringerCls,
+                  NSSelectorFromString(
+                      @"setRingerMuted:withFeedback:reason:clientType:"),
+                  (IMP)HSetRingerMutedFull, &hOrigSetRingerMutedFull);
+    } else missing = YES;
+    Class orientationCls = objc_getClass("SBOrientationLockManager");
+    if (orientationCls) {
+        MMSwizzle(orientationCls, @selector(lock),
+                  (IMP)HOrientationLock, &hOrigOrientationLock);
+        MMSwizzle(orientationCls, @selector(unlock),
+                  (IMP)HOrientationUnlock, &hOrigOrientationUnlock);
+    } else missing = YES;
+    // 原版仅 showBluetooth 时 dlopen 并 hook;此处开启时才加载,
+    // 关时不碰私有框架,开启后 install 会补装。
+    if (HIndicatorsOn() && HIndShow(HIndBluetooth)) {
+        dlopen("/System/Library/PrivateFrameworks/"
+               "BluetoothManager.framework/BluetoothManager", RTLD_LAZY);
+        Class btCls = objc_getClass("BluetoothManager");
+        if (btCls)
+            MMSwizzle(btCls, NSSelectorFromString(@"bluetoothState"),
+                      (IMP)HBluetoothState, &hOrigBluetoothState);
+        else missing = YES;
+    }
+    Class sbCls = objc_getClass("SpringBoard");
+    if (sbCls)
+        MMSwizzle(sbCls, @selector(applicationDidFinishLaunching:),
+                  (IMP)HAppDidFinishLaunching,
+                  &hOrigAppDidFinishLaunching);
+    else missing = YES;
+    if (missing && hIndRetries < 10) {
+        hIndRetries++;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                     2 * NSEC_PER_SEC),
+                       dispatch_get_main_queue(),
+                       ^{ HInstallIndicators(); });
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{ HIndRefresh(); });
+}
+
+#pragma mark - CowbellX:自绘电池视图
+
+// 原 CBCustomBatteryView 的等价实现(几何/颜色常量照逆向)。
+@interface MM5HCowbellView : UIView
+@property (nonatomic, strong) UIView *fillView;
+@property (nonatomic, strong) UILabel *percentLabel;
+@property (nonatomic, assign) int lastPercent;
+@property (nonatomic, assign) BOOL lastLowPowerState;
+- (void)updateBatteryData;
+@end
+@implementation MM5HCowbellView
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.userInteractionEnabled = NO;
+        self.backgroundColor = [UIColor clearColor];
+        self.opaque = NO;
+        _lastPercent = -1;
+        _lastLowPowerState = NO;
+        _fillView = [[UIView alloc] init];
+        _fillView.clipsToBounds = YES;
+        [self addSubview:_fillView];
+        _percentLabel = [[UILabel alloc] init];
+        _percentLabel.textAlignment = NSTextAlignmentCenter;
+        [self addSubview:_percentLabel];
+        [UIDevice currentDevice].batteryMonitoringEnabled = YES;
+    }
+    return self;
+}
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    if (self.window) {
+        if (![UIDevice currentDevice].isBatteryMonitoringEnabled)
+            [UIDevice currentDevice].batteryMonitoringEnabled = YES;
+        [center addObserver:self selector:@selector(updateBatteryData)
+                       name:UIDeviceBatteryLevelDidChangeNotification
+                     object:nil];
+        [center addObserver:self selector:@selector(updateBatteryData)
+                       name:NSProcessInfoPowerStateDidChangeNotification
+                     object:nil];
+        [self updateBatteryData];
+    } else {
+        [center removeObserver:self];
+    }
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+// 原版 updateBatteryData:有 window 才 dispatch 主队列比对
+// 百分比/低电量态,变化才 setNeedsLayout+setNeedsDisplay。
+- (void)updateBatteryData {
+    if (!self.window) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self.window) return;
+        if (![UIDevice currentDevice].isBatteryMonitoringEnabled)
+            [UIDevice currentDevice].batteryMonitoringEnabled = YES;
+        float level = [UIDevice currentDevice].batteryLevel;
+        int percent = level < 0 ? 100 : (int)roundf(level * 100.0f);
+        BOOL lowPower =
+            [NSProcessInfo processInfo].isLowPowerModeEnabled;
+        if (percent == self.lastPercent &&
+            lowPower == self.lastLowPowerState)
+            return;
+        [self setNeedsLayout];
+        [self setNeedsDisplay];
+    });
+}
+// 原版 calculateGeometryWithBounds:iconScale:iconRect:
+// scale=min(高/72,宽/32),图标 32x14*scale 居中且 y 再减 scale。
+- (void)calculateGeometryWithBounds:(CGRect)bounds
+                          iconScale:(double *)iconScale
+                           iconRect:(CGRect *)iconRect {
+    double scale = MIN(bounds.size.height / 72.0,
+                       bounds.size.width / 32.0);
+    if (iconScale) *iconScale = scale;
+    if (iconRect) {
+        double w = 32.0 * scale;
+        double h = 14.0 * scale;
+        *iconRect = CGRectMake((bounds.size.width - w) / 2.0,
+                               (bounds.size.height - h) / 2.0 - scale,
+                               w, h);
+    }
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect bounds = self.bounds;
+    if (bounds.size.width <= 0 || bounds.size.height <= 0) return;
+    if (![UIDevice currentDevice].isBatteryMonitoringEnabled)
+        [UIDevice currentDevice].batteryMonitoringEnabled = YES;
+    float level = [UIDevice currentDevice].batteryLevel;
+    if (level < 0) level = 1.0f;
+    int percent = (int)roundf(level * 100.0f);
+    BOOL lowPower = [NSProcessInfo processInfo].isLowPowerModeEnabled;
+    self.lastPercent = percent;
+    self.lastLowPowerState = lowPower;
+    self.percentLabel.text =
+        [NSString stringWithFormat:@"%d%%", percent];
+    UIColor *fillColor, *textColor;
+    if (lowPower) {
+        fillColor = [UIColor colorWithRed:1.0 green:0.8 blue:0.0 alpha:1.0];
+        textColor = [UIColor blackColor];
+    } else {
+        fillColor = [UIColor whiteColor];
+        textColor = [UIColor whiteColor];
+    }
+    self.percentLabel.textColor = textColor;
+    self.fillView.backgroundColor = fillColor;
+    double scale = 0;
+    CGRect icon = CGRectZero;
+    [self calculateGeometryWithBounds:bounds
+                            iconScale:&scale
+                             iconRect:&icon];
+    double inset = 2.1 * scale;
+    double fillWidth = (icon.size.width - 3.3 * scale - 2.0 * inset) *
+                       (double)level;
+    fillWidth = MAX(fillWidth, 2.0 * scale);
+    self.fillView.frame = CGRectMake(icon.origin.x + inset,
+                                     icon.origin.y + inset,
+                                     fillWidth,
+                                     icon.size.height - 2.0 * inset);
+    self.fillView.layer.cornerRadius = 2.0 * scale;
+    self.percentLabel.font =
+        [UIFont systemFontOfSize:9.5 * scale weight:UIFontWeightRegular];
+    self.percentLabel.frame =
+        CGRectMake(0, icon.origin.y + icon.size.height + 5.5 * scale,
+                   bounds.size.width, 11.0 * scale);
+}
+- (void)drawRect:(CGRect)rect {
+    [super drawRect:rect];
+    CGRect bounds = self.bounds;
+    if (bounds.size.width <= 0 || bounds.size.height <= 0) return;
+    double scale = 0;
+    CGRect icon = CGRectZero;
+    [self calculateGeometryWithBounds:bounds
+                            iconScale:&scale
+                             iconRect:&icon];
+    BOOL lowPower = [NSProcessInfo processInfo].isLowPowerModeEnabled;
+    UIColor *color = lowPower ? [UIColor blackColor]
+                              : [UIColor whiteColor];
+    double bodyWidth = icon.size.width - 3.3 * scale;
+    UIBezierPath *body = [UIBezierPath
+        bezierPathWithRoundedRect:CGRectMake(icon.origin.x, icon.origin.y,
+                                             bodyWidth, icon.size.height)
+                     cornerRadius:4.2 * scale];
+    body.lineWidth = 1.4 * scale;
+    [color setStroke];
+    [body stroke];
+    double capWidth = 1.8 * scale;
+    double capHeight = 4.8 * scale;
+    CGRect capRect = CGRectMake(
+        icon.origin.x + bodyWidth + 1.5 * scale,
+        icon.origin.y + (icon.size.height - capHeight) / 2.0,
+        capWidth, capHeight);
+    UIBezierPath *cap = [UIBezierPath
+        bezierPathWithRoundedRect:capRect
+                byRoundingCorners:(UIRectCornerTopRight |
+                                   UIRectCornerBottomRight)
+                      cornerRadii:CGSizeMake(1.2 * scale, 1.2 * scale)];
+    [color setFill];
+    [cap fill];
+}
+@end
+
+#pragma mark - CowbellX:hook 与恢复
+
+static const void *kHCowTarget = &kHCowTarget;
+static const void *kHCowHidden = &kHCowHidden;
+static const void *kHCowBackground = &kHCowBackground;
+static const void *kHCowApplied = &kHCowApplied;
+static NSHashTable<UIView *> *hCowViews; // 见过的 package view(弱)
+
+// 判定照原版:packageName 含 LowPower/Battery 直接命中;否则
+// responder 链类名含 Brightness/Display 否、含 LowPower 是。
+static BOOL HCowIsTarget(UIView *view) {
+    NSNumber *cached = objc_getAssociatedObject(view, kHCowTarget);
+    if (cached) return cached.boolValue;
+    NSString *packageName = @"";
+    if ([view respondsToSelector:@selector(packageName)]) {
+        id name = HMsg(view, @selector(packageName));
+        if ([name isKindOfClass:[NSString class]]) packageName = name;
+    }
+    BOOL target;
+    if ([packageName containsString:@"LowPower"] ||
+        [packageName containsString:@"Battery"]) {
+        target = YES;
+    } else {
+        target = NO;
+        UIResponder *responder = view;
+        while (responder) {
+            NSString *className = NSStringFromClass([responder class]);
+            if ([className containsString:@"Brightness"] ||
+                [className containsString:@"Display"]) {
+                target = NO;
+                break;
+            }
+            if ([className containsString:@"LowPower"]) {
+                target = YES;
+                break;
+            }
+            responder = responder.nextResponder;
+        }
+    }
+    objc_setAssociatedObject(view, kHCowTarget, @(target),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return target;
+}
+static MM5HCowbellView *HCowCustomView(UIView *view) {
+    for (UIView *sub in view.subviews)
+        if ([sub isKindOfClass:[MM5HCowbellView class]])
+            return (MM5HCowbellView *)sub;
+    return nil;
+}
+static void HCowRestore(UIView *view) {
+    if (!objc_getAssociatedObject(view, kHCowApplied)) return;
+    [HCowCustomView(view) removeFromSuperview];
+    NSArray<UIView *> *hidden =
+        objc_getAssociatedObject(view, kHCowHidden);
+    for (UIView *sub in hidden)
+        if (sub.superview == view) sub.hidden = NO;
+    id background = objc_getAssociatedObject(view, kHCowBackground);
+    view.backgroundColor =
+        [background isKindOfClass:[UIColor class]] ? background : nil;
+    objc_setAssociatedObject(view, kHCowHidden, nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(view, kHCowBackground, nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(view, kHCowApplied, nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void HCowApply(UIView *view) {
+    if (!objc_getAssociatedObject(view, kHCowApplied)) {
+        objc_setAssociatedObject(
+            view, kHCowBackground,
+            view.backgroundColor ?: [NSNull null],
+            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(view, kHCowApplied, @YES,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    NSMutableArray<UIView *> *hidden =
+        [objc_getAssociatedObject(view, kHCowHidden) mutableCopy]
+            ?: [NSMutableArray array];
+    for (UIView *sub in view.subviews) {
+        if (sub.tag == 9999 ||
+            [sub isKindOfClass:[MM5HCowbellView class]])
+            continue;
+        if (!sub.hidden && ![hidden containsObject:sub])
+            [hidden addObject:sub];
+        sub.hidden = YES;
+    }
+    objc_setAssociatedObject(view, kHCowHidden, [hidden copy],
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    view.backgroundColor = [UIColor clearColor];
+    MM5HCowbellView *custom = HCowCustomView(view);
+    if (!custom) {
+        custom = [[MM5HCowbellView alloc] initWithFrame:view.bounds];
+        custom.tag = 9999;
+        [view addSubview:custom];
+    }
+    custom.frame = view.bounds;
+    custom.hidden = NO;
+    custom.alpha = 1.0;
+}
+static IMP hOrigPackageLayout;
+static void HPackageLayout(UIView *self, SEL _cmd) {
+    if (hOrigPackageLayout)
+        ((void (*)(id, SEL))hOrigPackageLayout)(self, _cmd);
+    if (!hCowViews)
+        hCowViews = [NSHashTable weakObjectsHashTable];
+    [hCowViews addObject:self];
+    if (!HCowbellOn()) {
+        HCowRestore(self);
+        return;
+    }
+    if (HCowIsTarget(self)) HCowApply(self);
+}
+static int hCowRetries;
+static void HInstallCowbell(void) {
+    Class cls = objc_getClass("CCUICAPackageView");
+    if (cls) {
+        MMSwizzle(cls, @selector(layoutSubviews),
+                  (IMP)HPackageLayout, &hOrigPackageLayout);
+    } else if (hCowRetries < 10) {
+        hCowRetries++;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                     2 * NSEC_PER_SEC),
+                       dispatch_get_main_queue(),
+                       ^{ HInstallCowbell(); });
+    }
+    // 开关/偏好变更时刷新已见视图:关时立即恢复,开时重排。
+    dispatch_async(dispatch_get_main_queue(), ^{
+        for (UIView *view in [hCowViews allObjects]) {
+            if (!HCowbellOn()) HCowRestore(view);
+            else if (HCowIsTarget(view)) {
+                HCowApply(view);
+                [view setNeedsLayout];
+            }
+        }
+    });
+}
+
+#pragma mark - 入口(幂等,无 ctor)
+
+void MMInstallBatch5H(void) {
+    MMGateInit();
+    if (!HIsSpringBoard()) return;
+    HInstallIndicators();
+    HInstallCowbell();
+}

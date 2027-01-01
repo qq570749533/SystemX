@@ -48,5 +48,7 @@ void MMInstallBatch5D(void);
 void MMInstallBatch5E(void);
 void MMInstallBatch5F(void);
 void MMInstallBatch5G(void);
+void MMInstallBatch5H(void);
+void MMInstallBatch5I(void);
 
 #endif
