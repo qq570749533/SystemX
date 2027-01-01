@@ -374,6 +374,27 @@ static void MM2ONLAllowExpansionBriefly(id group) { // 原版: 置位后约 0.8s
         objc_setAssociatedObject(weakGroup, MM2ONLAllowKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     });
 }
+static const char *MM2ONLTapKey = "ONLiOS16StackTapRecognizer";
+static const char *MM2ONLExpandedTapKey = "ONLiOS16ExpandedCollapsedStackTap";
+static void MM2ONLInstallStackTap(id group, id view) {
+    // 原版 iOS16:setGroupListView/groupListView 后给 groupListView 挂
+    // UITapGestureRecognizer(target=group, onl_handleStackGroupTap:),
+    // cancels/delays 全 NO,关联对象防重复。旧版只加了 handler 方法
+    // 没挂手势,折叠堆叠点按无反应根因。
+    if (!MM2ONLOn() || MM2OSMajor() != 16) return;
+    if (!group || ![view isKindOfClass:[UIView class]]) return;
+    if (!MM2ONLIsStack(group)) return;
+    if (objc_getAssociatedObject(view, MM2ONLTapKey)) return;
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
+        initWithTarget:group
+                action:NSSelectorFromString(@"onl_handleStackGroupTap:")];
+    tap.cancelsTouchesInView = NO;
+    tap.delaysTouchesBegan = NO;
+    tap.delaysTouchesEnded = NO;
+    [(UIView *)view addGestureRecognizer:tap];
+    objc_setAssociatedObject(view, MM2ONLTapKey, tap,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 static BOOL MM2ONLCollapseGroup(id group) { // 经首条 request 的 _delegate 折叠
     if (!MM2ONLIsStack(group)) return NO;
     id reqs = MM2Msg(group, NSSelectorFromString(@"orderedRequests"));
@@ -554,11 +575,11 @@ static IMP MM2ONLOrigSetGroupView, MM2ONLOrigGroupView, MM2ONLOrigSetGrouped,
     MM2ONLOrigHandleTapVC;
 static void MM2ONLSetGroupView(id self, SEL _cmd, id view) {
     if (MM2ONLOrigSetGroupView) ((void (*)(id, SEL, id))MM2ONLOrigSetGroupView)(self, _cmd, view);
-    if (MM2ONLOn()) MM2ONLRegisterGroup(self);
+    if (MM2ONLOn()) { MM2ONLRegisterGroup(self); MM2ONLInstallStackTap(self, view); }
 }
 static id MM2ONLGroupView(id self, SEL _cmd) {
     id r = MM2ONLOrigGroupView ? ((id (*)(id, SEL))MM2ONLOrigGroupView)(self, _cmd) : nil;
-    if (MM2ONLOn()) MM2ONLRegisterGroup(self);
+    if (MM2ONLOn()) { MM2ONLRegisterGroup(self); MM2ONLInstallStackTap(self, r); }
     return r;
 }
 static void MM2ONLSetGrouped(id self, SEL _cmd, BOOL grouped, BOOL animated) {
@@ -566,10 +587,8 @@ static void MM2ONLSetGrouped(id self, SEL _cmd, BOOL grouped, BOOL animated) {
         MM2ONLRegisterGroup(self);
         if (grouped) MM2ONLClearExpanded(self);
         else if (!MM2ONLUserExpanded(self) && !MM2ONLExpansionAllowed(self)) {
-            // 系统想展开但非用户操作: 保持折叠(原版经 sync 回折)
-            if (MM2ONLOrigSetGrouped)
-                ((void (*)(id, SEL, BOOL, BOOL))MM2ONLOrigSetGrouped)(self, _cmd, YES, NO);
-            MM2ONLSyncGroup(self);
+            // 原版:系统想展开但非用户操作直接 return,不调 orig,
+            // 保持折叠(旧版调 orig(YES) 会扰动 raw 状态)。
             return;
         }
     }
@@ -580,8 +599,8 @@ static void MM2ONLSetGrouped(id self, SEL _cmd, BOOL grouped, BOOL animated) {
 static BOOL MM2ONLIsGrouped(id self, SEL _cmd) {
     if (MM2ONLOn()) {
         MM2ONLRegisterGroup(self);
-        if (MM2ONLIsStack(self) && MM2ONLUserExpanded(self)) return NO;
-        if (MM2ONLIsStack(self)) return YES;
+        // 原版:未被用户展开的堆叠强制报折叠;已展开报 raw 值。
+        if (MM2ONLIsStack(self) && !MM2ONLUserExpanded(self)) return YES;
     }
     return MM2ONLOrigIsGrouped ? ((BOOL (*)(id, SEL))MM2ONLOrigIsGrouped)(self, _cmd) : NO;
 }
@@ -627,6 +646,12 @@ static BOOL MM2ONLShouldDefault(id self, SEL _cmd, id vc) {
         ? ((BOOL (*)(id, SEL, id))MM2ONLOrigShouldDefault)(self, _cmd, vc) : NO;
 }
 static void MM2ONLHandleTapVC(id self, SEL _cmd, id vc) {
+    if (MM2ONLOn() &&
+        objc_getAssociatedObject(self, MM2ONLExpandedTapKey)) {
+        objc_setAssociatedObject(self, MM2ONLExpandedTapKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return; // 刚由堆叠点按展开,同一次点按不打开
+    }
     if (MM2ONLOn() && MM2ONLIsStack(self) && !MM2ONLUserExpanded(self)) {
         MM2ONLAllowExpansionBriefly(self);
         MM2ONLMarkExpanded(self);
@@ -641,8 +666,27 @@ static void MM2ONLHandleTapVC(id self, SEL _cmd, id vc) {
 }
 // iOS16 新增方法 onl_handleStackGroupTap: / iOS17 onl_handleHeaderControlTap:
 static void MM2ONLStackGroupTap(id self, SEL _cmd, id sender) {
-    if (!MM2ONLOn()) return;
-    MM2ONLToggle(self, NSSelectorFromString(@"toggleGroupedState"));
+    // 原版:只展开折叠堆叠(已展开时点按走单条通知打开,不折叠);
+    // 置 ExpandedCollapsedStackTap 吞掉同一次点按的默认打开,0.3s 清除。
+    if (!MM2ONLOn() || !MM2ONLIsStack(self) || MM2ONLUserExpanded(self))
+        return;
+    MM2ONLAllowExpansionBriefly(self);
+    MM2ONLMarkExpanded(self);
+    objc_setAssociatedObject(self, MM2ONLExpandedTapKey, @YES,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak id weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+        (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        objc_setAssociatedObject(weakSelf, MM2ONLExpandedTapKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    });
+    if ([self respondsToSelector:NSSelectorFromString(@"setGrouped:animated:")]) {
+        @try { ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(
+            self, NSSelectorFromString(@"setGrouped:animated:"), NO, YES); }
+        @catch (__unused NSException *e) {}
+    }
+    MM2ONLHideSwipeActions(self);
+    MM2ONLSyncGroup(self);
 }
 
 // ---- iOS17 呈现/列表 hook ----
