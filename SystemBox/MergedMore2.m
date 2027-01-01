@@ -412,11 +412,19 @@ static BOOL MM2FlashPredicate(id vc, id config) {
 
 // 录制中探针:VC 自身键 → captureController/engine 的 isCapturingVideo。
 // found 报告是否探到(取不到时调用方自行决定近似策略)。
+static id MM2MovieFileOutput(id vc);
 static BOOL MM2IsRecording(id vc, BOOL *found) {
     if (found) *found = NO;
     BOOL f = NO;
     BOOL v = MM2KVCBool(vc, @[@"isRecording", @"_isRecording", @"recording"], &f);
     if (f) { if (found) *found = YES; return v; }
+    id out0 = MM2MovieFileOutput(vc);
+    if (out0) {
+        v = MM2CallBool(out0, NSSelectorFromString(@"isRecording"), &f);
+        if (f) { if (found) *found = YES; return v; }
+        v = MM2CallBool(out0, NSSelectorFromString(@"isRecordingPaused"), &f);
+        if (f && v) { if (found) *found = YES; return YES; }
+    }
     id controller = MM2KVC(vc, @[@"_captureController", @"captureController",
                                  @"_captureEngine", @"captureEngine"]);
     if (controller) {
@@ -454,8 +462,8 @@ static void MM2ApplyAspect169(id vc) {
         NSInteger cur = 0;
         if ([vc respondsToSelector:getSel])
             cur = ((NSInteger (*)(id, SEL))objc_msgSend)(vc, getSel);
-        if (cur != 2)
-            ((void (*)(id, SEL, NSInteger))objc_msgSend)(vc, setSel, 2);
+        (void)cur; // getter 可能已是2但 UI/graph 仍4:3(不同步),恒调用强制刷新
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(vc, setSel, 2);
         mm2Aspect169Applied = YES;
         MM2ApplyAspectFillRecursively(vc);
         // graph 晚就绪时首调可能被吞,延迟再校正一次
@@ -465,10 +473,9 @@ static void MM2ApplyAspect169(id vc) {
             id v = weakVC;
             if (!v || !MM2CamOn()) return;
             @try {
-                NSInteger c = [v respondsToSelector:getSel]
-                    ? ((NSInteger (*)(id, SEL))objc_msgSend)(v, getSel) : 2;
-                if (c != 2 && [v respondsToSelector:setSel])
+                if ([v respondsToSelector:setSel])
                     ((void (*)(id, SEL, NSInteger))objc_msgSend)(v, setSel, 2);
+                MM2ApplyAspectFillRecursively(v);
             } @catch (__unused NSException *e) {}
         });
     } @catch (__unused NSException *e) {}
@@ -1236,8 +1243,9 @@ static void MM2PauseButtonTapped(id self, SEL _cmd, id sender) {
     if (!MM2CamOn()) return;
     static NSTimeInterval mm2LastPauseTap;
     NSTimeInterval nowTap = [NSDate date].timeIntervalSince1970;
-    if (nowTap - mm2LastPauseTap < 0.45) return;
-    mm2LastPauseTap = nowTap;
+    // 只去重同一次触摸的手势+UIControl 双触发(间隔毫秒级);
+    // 旧版0.45s且失败也记时,快速暂停/继续或首点失败后重点被吞=偶尔无效
+    if (nowTap - mm2LastPauseTap < 0.2) return;
     @try {
         id controller = MM2KVC(self, @[@"_captureController",
                                        @"captureController"]);
@@ -1325,7 +1333,21 @@ static void MM2PauseButtonTapped(id self, SEL _cmd, id sender) {
             if ([out respondsToSelector:pauseSel])
                 ((void (*)(id, SEL))objc_msgSend)(out, pauseSel);
         }
+        mm2LastPauseTap = [NSDate date].timeIntervalSince1970;
         if (button) { button.hidden = NO; button.alpha = 1.0; }
+        // 校验真实状态:探针误读时首调可能调反(resume当pause),0.3s后纠正一次
+        __weak id weakSelf = self; __weak id weakOut = out;
+        BOOL intendedPaused = !paused;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            id o = weakOut; if (!o || !weakSelf) return;
+            BOOL pf2 = NO;
+            BOOL actual = MM2CallBool(o, NSSelectorFromString(@"isRecordingPaused"), &pf2);
+            if (!pf2 || actual == intendedPaused) return;
+            SEL fix = NSSelectorFromString(intendedPaused ? @"pauseRecording" : @"resumeRecording");
+            if ([o respondsToSelector:fix])
+                ((void (*)(id, SEL))objc_msgSend)(o, fix);
+        });
     } @catch (__unused NSException *e) {}
 }
 // CAMDynamicShutterControl layoutSubviews:原版在此布局暂停按钮。
@@ -1639,6 +1661,30 @@ static void MM2BottomBarLayout(id self, SEL _cmd) {
 
 #pragma mark VC 生命周期 hook(双击/暂停按钮/点按配置的挂载点)
 
+static IMP camOrigAspectForMode, camOrigAspectForModeDevice, camOrigViewDidLoad;
+// pscamera 原版 _aspectRatioForMode: 全屏画幅;16:9 枚举2。
+// 只改 crop setter 时 graph 仍按旧画幅建(真机恒4:3),此处源头返回2。
+static NSInteger MM2AspectForMode(id self, SEL _cmd, NSInteger mode) {
+    if (MM2CamOn()) return 2;
+    return camOrigAspectForMode
+        ? ((NSInteger (*)(id, SEL, NSInteger))camOrigAspectForMode)(self, _cmd, mode) : 0;
+}
+static NSInteger MM2AspectForModeDevice(id self, SEL _cmd, NSInteger mode, NSInteger device) {
+    if (MM2CamOn()) return 2;
+    return camOrigAspectForModeDevice
+        ? ((NSInteger (*)(id, SEL, NSInteger, NSInteger))camOrigAspectForModeDevice)(self, _cmd, mode, device) : 0;
+}
+static void MM2CamViewDidLoad(id self, SEL _cmd) {
+    if (camOrigViewDidLoad) ((void (*)(id, SEL))camOrigViewDidLoad)(self, _cmd);
+    if (!MM2CamOn()) return;
+    // camerafullscreen 原版在 viewDidLoad 就应用默认16:9,appear 时 graph 已建好太晚
+    MM2ApplyAspect169(self);
+    __weak id weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (weakSelf && MM2CamOn()) MM2ApplyAspect169(weakSelf);
+    });
+}
 static void MM2ViewDidAppear(id self, SEL _cmd, BOOL animated) {
     MMGateReload(); // 重开相机读最新开关,16:9 随总开关生效/恢复
     if (camOrigViewDidAppear)
@@ -1816,6 +1862,12 @@ static void MM2InstallCamera(void) {
               (IMP)MM2ViewDidAppear, &camOrigViewDidAppear);
     MMSwizzle(vc, @selector(viewWillAppear:),
               (IMP)MM2ViewWillAppear, &camOrigViewWillAppear);
+    MMSwizzle(vc, @selector(viewDidLoad),
+              (IMP)MM2CamViewDidLoad, &camOrigViewDidLoad);
+    MMSwizzle(vc, NSSelectorFromString(@"_aspectRatioForMode:"),
+              (IMP)MM2AspectForMode, &camOrigAspectForMode);
+    MMSwizzle(vc, NSSelectorFromString(@"_aspectRatioForMode:devicePosition:"),
+              (IMP)MM2AspectForModeDevice, &camOrigAspectForModeDevice);
     MMSwizzle(vc, NSSelectorFromString(@"changeToMode:device:animated:"),
               (IMP)MM2ChangeMode, &camOrigChangeMode);
     MMSwizzle(vc, NSSelectorFromString(@"_startCapturingVideoWithRequest:"),

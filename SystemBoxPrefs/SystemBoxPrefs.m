@@ -812,6 +812,12 @@ static const NSInteger kSBXLoopRepeat = 8;
     if ([[self sb_specifierPlistName] isEqualToString:@"Root"]) {
         self.navigationItem.titleView = nil;
         self.navigationItem.title = @"";
+        // 首页标题清空后,子页返回按钮会回退显示上一级「越狱插件」;
+        // 显式给 backBarButtonItem 与 title,子页返回恒为「系统增强」。
+        self.title = @"系统增强";
+        self.navigationItem.backBarButtonItem =
+            [[UIBarButtonItem alloc] initWithTitle:@"系统增强"
+                style:UIBarButtonItemStylePlain target:nil action:nil];
     }
 }
 

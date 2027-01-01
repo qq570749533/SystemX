@@ -387,7 +387,7 @@ static void MM2ONLInstallStackTap(id group, id view) {
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
         initWithTarget:group
                 action:NSSelectorFromString(@"onl_handleStackGroupTap:")];
-    tap.cancelsTouchesInView = NO;
+    tap.cancelsTouchesInView = YES; // 折叠时取消触摸,防同一次点按点进通知;展开后 Sync 改回 NO
     tap.delaysTouchesBegan = NO;
     tap.delaysTouchesEnded = NO;
     [(UIView *)view addGestureRecognizer:tap];
@@ -445,7 +445,12 @@ static void MM2ONLRevealAll(void) {
 }
 static void MM2ONLSyncGroupNow(id group) {
     if (!group || !MM2ONLOn()) return;
-    { id v=MM2Ivar(group,"_groupListView"); if(v) MM2ONLInstallStackTap(group,v); }
+    { id v=MM2Ivar(group,"_groupListView"); if(v) MM2ONLInstallStackTap(group,v);
+      // 折叠堆叠:手势取消触摸只展开不点进(原生行为);已展开:不取消,点单条打开
+      id tap = [v isKindOfClass:[UIView class]] ? objc_getAssociatedObject(v, MM2ONLTapKey) : nil;
+      if ([tap isKindOfClass:[UIGestureRecognizer class]])
+          ((UIGestureRecognizer *)tap).cancelsTouchesInView =
+              MM2ONLIsStack(group) && !MM2ONLUserExpanded(group); }
     if (!MM2ONLIsStack(group)) return;
     BOOL expanded = MM2ONLUserExpanded(group);
     BOOL changed = NO;
