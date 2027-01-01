@@ -2074,6 +2074,8 @@ static void MM3PrefsChanged(CFNotificationCenterRef center, void *observer,
 }
 
 __attribute__((constructor)) static void MM3Init(void) {
+    // 合并后主 dylib 也注入 replayd:本模块在守护进程不装,只跑 RecordReplay
+    if ([[NSProcessInfo processInfo].processName isEqualToString:@"replayd"]) return;
     @autoreleasepool {
         MMGateInit();
         // ctor 内不碰 UIKit/窗口扫描(相册进度条曾同步启动

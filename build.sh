@@ -20,25 +20,17 @@ build_tweak() {
 }
 
 clang -arch arm64e -isysroot "$SDK" -miphoneos-version-min=16.0 -O2 -Ivendor -c vendor/fishhook/fishhook.c -o build/gen/fishhook.o
-# 输入法/OLED/内部存储并入主 dylib,包内只剩 1 个 dylib。主 dylib 注入
+# 输入法/OLED/内部存储/锁屏录屏 replayd 侧并入主 dylib,包内只剩 1 个 dylib。主 dylib 注入
 # SpringBoard/Preferences/UIKit 等进程,必须能在沙盒 App/Preferences 里
 # dlopen:私有类一律 objc_getClass/NSClassFromString 动态查找(无私有类
 # 直接引用,下方 CI 断言),非 UIKit 框架全弱链。
-build_tweak SystemBox SystemBox/Tweak.x build/gen/fishhook.o -x objective-c++ SystemBox/RingVolume.m SystemBox/RingVolumeRingerSliderView.m SystemBox/SafariDownloadClear.m SystemBox/AutoLockSchedule.m -x objective-c SystemBox/KBDefault.m SystemBox/OledKeyboard.m SystemBox/InternalStorageSettings_CN.m SystemBox/MergedTen.m SystemBox/MergedTen2.m SystemBox/MergedMore.m SystemBox/MergedMore2.m SystemBox/MergedMore3.m SystemBox/MergedBatch1.m SystemBox/MergedBatch2.m SystemBox/MergedBatch3.m SystemBox/MergedBatch4.m \
+build_tweak SystemBox SystemBox/Tweak.x build/gen/fishhook.o -x objective-c++ SystemBox/RingVolume.m SystemBox/RingVolumeRingerSliderView.m SystemBox/SafariDownloadClear.m SystemBox/AutoLockSchedule.m -x objective-c SystemBox/KBDefault.m SystemBox/OledKeyboard.m SystemBox/InternalStorageSettings_CN.m SystemBox/MergedTen.m SystemBox/MergedTen2.m SystemBox/MergedMore.m SystemBox/MergedMore2.m SystemBox/MergedMore3.m SystemBox/MergedBatch1.m SystemBox/MergedBatch2.m SystemBox/MergedBatch3.m SystemBox/MergedBatch4.m SystemBox/RecordReplay.m \
   -framework UIKit -framework Foundation \
   -weak_framework QuartzCore -weak_framework CoreGraphics \
   -weak_framework CoreImage -weak_framework CoreMotion -weak_framework Photos \
   -weak_framework PhotosUI -weak_framework AudioToolbox \
   -weak_framework AVFoundation -weak_framework AVKit -weak_framework CoreMedia
 cp SystemBox/SystemBox.plist \
-   build/root/Library/MobileSubstrate/DynamicLibraries/
-# 锁屏录屏 replayd 侧独立小 dylib:只注入 replayd,只链 Foundation
-clang $CFLAGS -dynamiclib SystemBox/RecordReplay.m $LDFLAGS \
-  -framework Foundation \
-  -o build/root/Library/MobileSubstrate/DynamicLibraries/SystemBoxRecord.dylib
-codesign -f -s - --digest-algorithm sha256 -i SystemBoxRecord.dylib \
-  build/root/Library/MobileSubstrate/DynamicLibraries/SystemBoxRecord.dylib
-cp SystemBox/SystemBoxRecord.plist \
    build/root/Library/MobileSubstrate/DynamicLibraries/
 
 # shellcheck disable=SC2086
@@ -81,7 +73,6 @@ python3 - <<'PYEOF'
 import glob, struct
 expect = {
     'build/root/Library/MobileSubstrate/DynamicLibraries/SystemBox.dylib': 6,
-    'build/root/Library/MobileSubstrate/DynamicLibraries/SystemBoxRecord.dylib': 6,
     'build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs': 8,
 }
 paths = sorted(glob.glob('build/root/**/*.dylib', recursive=True)) + \
@@ -108,9 +99,9 @@ done
 # 主 dylib 私有类引用断言:出现即沙盒 App/Preferences dlopen 静默失败
 priv=$(nm -u build/root/Library/MobileSubstrate/DynamicLibraries/SystemBox.dylib 2>/dev/null | grep -E '_OBJC_CLASS_\$_(_?(CS|NC|SB|WG|CC|ST|MT|PX|PU|PH|PG|RP|BC|MRU|PL)|AVSystem|CB|DND|MC)' || true)
 if [ -n "$priv" ]; then echo "private classrefs in SystemBox.dylib (dlopen fails in apps):"; echo "$priv"; exit 1; fi
-# 包内主 dylib + replayd 小 dylib,各 1 个注入 plist
-test "$(ls build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib | wc -l)" -eq 2
-test "$(ls build/root/Library/MobileSubstrate/DynamicLibraries/*.plist | wc -l)" -eq 2
+# 包内只剩 1 个 dylib + 1 个注入 plist(replayd 靠 Executables 过滤)
+test "$(ls build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib | wc -l)" -eq 1
+test "$(ls build/root/Library/MobileSubstrate/DynamicLibraries/*.plist | wc -l)" -eq 1
 
 DEB="com.wkk.systembox_${VER}_iphoneos-arm64e.deb"
 bash scripts/pack-deb.sh build/root control "$DEB"
@@ -157,16 +148,14 @@ assert fields.get('Version') == ver and ver, fields
 with tarfile.open(fileobj=io.BytesIO(members['data.tar.xz']), mode='r:xz') as tf:
     names = set(tf.getnames())
 for required in ('./Library/MobileSubstrate/DynamicLibraries/SystemBox.dylib',
-                 './Library/MobileSubstrate/DynamicLibraries/SystemBox.plist',
-                 './Library/MobileSubstrate/DynamicLibraries/SystemBoxRecord.dylib',
-                 './Library/MobileSubstrate/DynamicLibraries/SystemBoxRecord.plist'):
+                 './Library/MobileSubstrate/DynamicLibraries/SystemBox.plist'):
     assert required in names, f'missing {required} in deb'
 for page in ('Features', 'FeaturesCC', 'FeaturesLock', 'FeaturesDesktop',
              'FeaturesCamera', 'FeaturesKeyboard', 'FeaturesApps',
              'FeaturesSystem', 'FeaturesRecord'):
     required = f'./Library/PreferenceBundles/SystemBoxPrefs.bundle/{page}.plist'
     assert required in names, f'missing {required} in deb'
-for banned in ('KBDefault', 'OledKeyboard', 'InternalStorageSettings_CN'):
+for banned in ('KBDefault', 'OledKeyboard', 'InternalStorageSettings_CN', 'SystemBoxRecord'):
     assert not any(banned in n for n in names), f'{banned} still in deb'
 print('deb verify ok', deb, len(data))
 PYEOF

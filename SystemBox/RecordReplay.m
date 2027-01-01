@@ -1,5 +1,7 @@
 // 锁屏录屏 replayd 侧(com.lclrc.recordanywhere 机制,干净自写)。
-// 独立小 dylib 只注入 replayd,只链 Foundation,不把主 dylib 塞进守护进程。
+// 已并入主 dylib(filter 加 Executables replayd);主 dylib 其余 ctor
+// 在 replayd 全部早退(无 bundleID 门控的 5 个已加 processName 守卫),
+// 守护进程里只跑本文件钩子。
 // 开关 recordAnywhereEnabled 默认开:notify gate 1=显式关,其余=开;
 // 关时全部走原实现。
 #import <Foundation/Foundation.h>

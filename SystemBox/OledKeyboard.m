@@ -421,6 +421,8 @@ static void OKInstallHooks(void) {
 }
 
 __attribute__((constructor)) static void OKEntry(void) {
+    // 合并后主 dylib 也注入 replayd:本模块在守护进程不装,只跑 RecordReplay
+    if ([[NSProcessInfo processInfo].processName isEqualToString:@"replayd"]) return;
     // 已并入主 dylib(注入含 UIKit,同原版范围),不做进程门控
     SBXFeatureWatch();
     // 键盘类晚加载:每次键盘将出现时补装(幂等,已装跳过)

@@ -1487,6 +1487,8 @@ static void MMInstallAll(void) {
         MMInstallAVPiP();
 }
 __attribute__((constructor)) static void MMInit(void) {
+    // 合并后主 dylib 也注入 replayd:本模块在守护进程不装,只跑 RecordReplay
+    if ([[NSProcessInfo processInfo].processName isEqualToString:@"replayd"]) return;
     @autoreleasepool {
         MMGateInit();
         MMInstallBatch1Ctor(); MMInstallBatch2Ctor(); MMInstallBatch3Ctor(); MMInstallBatch4Ctor();
