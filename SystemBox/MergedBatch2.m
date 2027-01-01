@@ -56,6 +56,17 @@ static id MM2Shared(NSString *clsName) {
     if (v) return v;
     return MM2Msg(c, @selector(sharedInstance));
 }
+// 只取已存在实例,绝不触发创建。原版 OneNotificationListFFS 二进制
+// 只有 sharedInstanceIfExists、没有 sharedInstance:锁屏通知钩子在
+// SBLockScreenManager 的 dispatch_once 创建中途被调用(CSCoverSheet
+// init -> revealNotificationHistory -> isListDisplayStyleHidden...),
+// 此时 IfExists 返回 nil,若再兜底 sharedInstance 会重入同一
+// dispatch_once,libdispatch 递归锁断言崩溃卡注销(CI #119 日志实锤)。
+static id MM2SharedIfExists(NSString *clsName) {
+    Class c = NSClassFromString(clsName);
+    if (!c) return nil;
+    return MM2Msg(c, @selector(sharedInstanceIfExists));
+}
 static BOOL MM2IsKind(id obj, NSString *clsName) {
     Class c = NSClassFromString(clsName);
     return c && obj && [obj isKindOfClass:c];
@@ -367,10 +378,10 @@ static BOOL MM2ONLCoverSheetVisible(void) {
                 !w.hidden && w.alpha > 0.01) return YES;
         }
     }
-    id mgr = MM2Shared(@"SBCoverSheetPresentationManager");
+    id mgr = MM2SharedIfExists(@"SBCoverSheetPresentationManager");
     if (mgr && (MM2Bool(mgr, NSSelectorFromString(@"isPresented")) ||
                 MM2Bool(mgr, NSSelectorFromString(@"isTransitioning")))) return YES;
-    id lock = MM2Shared(@"SBLockScreenManager");
+    id lock = MM2SharedIfExists(@"SBLockScreenManager");
     if (lock && (MM2Bool(lock, NSSelectorFromString(@"isLockScreenPresentationPending")) ||
                  MM2Bool(lock, NSSelectorFromString(@"isLockScreenActive")) ||
                  MM2Bool(lock, NSSelectorFromString(@"isLockScreenVisible")))) return YES;
@@ -1271,7 +1282,7 @@ static BOOL MM2NFIsAlarm(id req) {
     return [launch isEqualToString:@"com.apple.mobiletimer"];
 }
 static BOOL MM2NFLocked(void) {
-    id mgr = MM2Shared(@"SBLockScreenManager");
+    id mgr = MM2SharedIfExists(@"SBLockScreenManager");
     if (!mgr) return YES; // 取不到当已锁,不显示(原版)
     if ([mgr respondsToSelector:NSSelectorFromString(@"isUILocked")])
         return MM2Bool(mgr, NSSelectorFromString(@"isUILocked"));
