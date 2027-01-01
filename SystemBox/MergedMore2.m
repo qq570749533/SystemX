@@ -773,6 +773,8 @@ static void MM2PreviewVCDidAppear(id self, SEL _cmd, BOOL animated) {
 // VC view 双布局(setNeedsLayout+layoutIfNeeded 两遍)+ aspectFill。
 // 只改 crop/gravity 不重布局,graph 按旧画幅的帧不会刷新(恒4:3)。
 static void MM2ExpandViewfinder(id self);
+static BOOL MM2IsViewfinderAncestor(UIView *view);
+static void MM2ForcePreviewFillRecursively(UIView *root);
 static void MM2RelayoutCamera(id vc) {
     if (!vc) return;
     @try {
@@ -793,6 +795,22 @@ static void MM2RelayoutCamera(id vc) {
         // (全屏录像无效)。强制取景器布局并直接扩张/恢复一次。
         UIView *finder = [mm2WeakView isKindOfClass:[UIView class]]
             ? (UIView *)mm2WeakView : nil;
+        if (finder && !MM2IsViewfinderAncestor(finder)) {
+            // mm2WeakView 常被 didLoad/didAppear 写成 VC view,直接
+            // Expand 它会覆盖取景器弱引用且扩不到容器。改在子树里
+            // 找真正的取景器;找不到就对 VC view 递归强制预览铺满。
+            UIView *found = nil;
+            NSMutableArray<UIView *> *stack =
+                [NSMutableArray arrayWithObject:view];
+            while (stack.count && !found) {
+                UIView *cur = stack.lastObject;
+                [stack removeLastObject];
+                if (MM2IsViewfinderAncestor(cur)) { found = cur; break; }
+                [stack addObjectsFromArray:cur.subviews];
+            }
+            finder = found;
+            if (!finder) MM2ForcePreviewFillRecursively(view);
+        }
         if (finder) {
             [finder setNeedsLayout];
             [finder layoutIfNeeded];
@@ -991,6 +1009,109 @@ static void MM2ApplyControlOffsets(id self) {
         MM2InstallModeDialPinning(v, content);
     } @catch (__unused NSException *e) {}
 }
+
+static char mm2KeyOrigPreviewFrame, mm2KeyOrigPreviewLayerFrame;
+static BOOL mm2ForcingPreviewFill;
+static CGRect MM2FillRectForView(UIView *view) {
+    UIView *finder = MM2FindViewfinderAncestor(view, NO);
+    UIView *target = finder ?: view.window;
+    if (!target || !view.superview) return view.frame;
+    CGRect rect = [target convertRect:target.bounds toView:view.superview];
+    // 取景器本身可能已被系统按 letterbox 定高;全屏目标至少铺满窗口
+    if (view.window) {
+        CGRect win = [view.window convertRect:view.window.bounds
+                                       toView:view.superview];
+        if (CGRectGetHeight(win) > CGRectGetHeight(rect) + 0.5 &&
+            CGRectGetWidth(win) >= CGRectGetWidth(rect) - 0.5)
+            rect = win;
+    }
+    return rect;
+}
+static void MM2ForcePreviewFillView(UIView *view) {
+    if (!view || mm2ForcingPreviewFill) return;
+    NSString *name = NSStringFromClass(object_getClass(view));
+    BOOL isPreview = [name isEqualToString:@"CAMPreviewView"];
+    BOOL isVideoPreview = [name isEqualToString:@"CAMVideoPreviewView"];
+    if (!isPreview && !isVideoPreview) return;
+    @try {
+        mm2ForcingPreviewFill = YES;
+        if (MM2ShouldFullscreen()) {
+            CGRect fill = MM2FillRectForView(view);
+            if (CGRectGetWidth(fill) > 1 && CGRectGetHeight(fill) > 1 &&
+                !CGRectEqualToRect(view.frame, fill)) {
+                if (!objc_getAssociatedObject(view, &mm2KeyOrigPreviewFrame))
+                    objc_setAssociatedObject(
+                        view, &mm2KeyOrigPreviewFrame,
+                        [NSValue valueWithCGRect:view.frame],
+                        OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                view.frame = fill;
+            }
+            if (isPreview) {
+                for (NSString *selName in @[@"setViewportFrame:",
+                                             @"setOverlayFrame:"]) {
+                    SEL sel = NSSelectorFromString(selName);
+                    if ([view respondsToSelector:sel])
+                        ((void (*)(id, SEL, CGRect))objc_msgSend)
+                            (view, sel, view.bounds);
+                }
+            }
+            if (isVideoPreview) {
+                id layer = MM2KVC(view, @[@"videoPreviewLayer",
+                                          @"_videoPreviewLayer"]);
+                if ([layer isKindOfClass:[CALayer class]]) {
+                    CALayer *l = (CALayer *)layer;
+                    if (!CGRectEqualToRect(l.frame, view.bounds)) {
+                        if (!objc_getAssociatedObject(
+                                view, &mm2KeyOrigPreviewLayerFrame))
+                            objc_setAssociatedObject(
+                                view, &mm2KeyOrigPreviewLayerFrame,
+                                [NSValue valueWithCGRect:l.frame],
+                                OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        l.frame = view.bounds;
+                    }
+                }
+                MM2ApplyPreviewGravity(view);
+            }
+        } else {
+            if (isPreview) {
+                // 关全屏:经钩子把 viewport/overlay 恢复保存值
+                for (NSString *selName in @[@"setViewportFrame:",
+                                             @"setOverlayFrame:"]) {
+                    SEL sel = NSSelectorFromString(selName);
+                    if ([view respondsToSelector:sel])
+                        ((void (*)(id, SEL, CGRect))objc_msgSend)
+                            (view, sel, view.bounds);
+                }
+            }
+            NSValue *savedLayer = objc_getAssociatedObject(
+                view, &mm2KeyOrigPreviewLayerFrame);
+            if (savedLayer && isVideoPreview) {
+                id layer = MM2KVC(view, @[@"videoPreviewLayer",
+                                          @"_videoPreviewLayer"]);
+                if ([layer isKindOfClass:[CALayer class]])
+                    [(CALayer *)layer setFrame:savedLayer.CGRectValue];
+                objc_setAssociatedObject(view, &mm2KeyOrigPreviewLayerFrame,
+                                         nil,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            NSValue *saved = objc_getAssociatedObject(
+                view, &mm2KeyOrigPreviewFrame);
+            if (saved) {
+                view.frame = saved.CGRectValue;
+                objc_setAssociatedObject(view, &mm2KeyOrigPreviewFrame, nil,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (isVideoPreview) MM2ApplyPreviewGravity(view);
+        }
+        mm2ForcingPreviewFill = NO;
+    } @catch (__unused NSException *e) { mm2ForcingPreviewFill = NO; }
+}
+static void MM2ForcePreviewFillRecursively(UIView *root) {
+    if (!root) return;
+    MM2ForcePreviewFillView(root);
+    for (UIView *sub in [root.subviews copy])
+        MM2ForcePreviewFillRecursively(sub);
+}
 static char mm2KeyOrigClipFrame, mm2KeyOrigContentFrame;
 static void MM2HideReticleMasks(id reticle);
 static void MM2ExpandViewfinder(id self) {
@@ -1017,32 +1138,49 @@ static void MM2ExpandViewfinder(id self) {
             objc_setAssociatedObject(self, &mm2KeyOrigContentFrame, nil,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             MM2HideReticleMasks(reticle);
+            MM2ForcePreviewFillRecursively(v);
             MM2ApplyAspectFillRecursively(v);
             MM2ApplyControlOffsets(self); // want=0 还原偏移
             return;
         }
+        // 不再要求 clip/content 是直接子视图:视频模式层级与照片
+        // 不同,旧条件任一不满足就整段跳过、全屏录像恒黑边。
+        // 目标帧按各自 superview 坐标换算后强制铺满。
         if ([clip isKindOfClass:[UIView class]] &&
-            [(UIView *)clip superview] == v) {
+            [(UIView *)clip superview]) {
+            UIView *clipView = (UIView *)clip;
+            CGRect fill = [v convertRect:v.bounds
+                                   toView:clipView.superview];
+            if (v.window) {
+                CGRect win = [v.window convertRect:v.window.bounds
+                                             toView:clipView.superview];
+                if (CGRectGetHeight(win) > CGRectGetHeight(fill) + 0.5)
+                    fill = win;
+            }
             if (!objc_getAssociatedObject(self, &mm2KeyOrigClipFrame) &&
-                !CGRectEqualToRect([(UIView *)clip frame], v.bounds))
+                !CGRectEqualToRect(clipView.frame, fill))
                 objc_setAssociatedObject(
                     self, &mm2KeyOrigClipFrame,
-                    [NSValue valueWithCGRect:[(UIView *)clip frame]],
+                    [NSValue valueWithCGRect:clipView.frame],
                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            [(UIView *)clip setFrame:v.bounds];
+            clipView.frame = fill;
         }
         if ([content isKindOfClass:[UIView class]] &&
-            [clip isKindOfClass:[UIView class]] &&
-            [(UIView *)content superview] == (UIView *)clip) {
+            [(UIView *)content superview]) {
+            UIView *contentView = (UIView *)content;
+            UIView *base = [clip isKindOfClass:[UIView class]]
+                ? (UIView *)clip : v;
+            CGRect fill = [base convertRect:base.bounds
+                                      toView:contentView.superview];
             if (!objc_getAssociatedObject(self, &mm2KeyOrigContentFrame) &&
-                !CGRectEqualToRect([(UIView *)content frame],
-                                   [(UIView *)clip bounds]))
+                !CGRectEqualToRect(contentView.frame, fill))
                 objc_setAssociatedObject(
                     self, &mm2KeyOrigContentFrame,
-                    [NSValue valueWithCGRect:[(UIView *)content frame]],
+                    [NSValue valueWithCGRect:contentView.frame],
                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            [(UIView *)content setFrame:[(UIView *)clip bounds]];
+            contentView.frame = fill;
         }
+        MM2ForcePreviewFillRecursively(v);
         if ([reticle isKindOfClass:[UIView class]])
             [(UIView *)reticle setHidden:YES];
         MM2ApplyAspectFillRecursively(v);
@@ -1151,6 +1289,7 @@ static void MM2ReticleSetMaterial(id self, SEL _cmd, id material,
             (self, _cmd, material, duration);
     MM2HideReticleMasks(self);
 }
+static void MM2ForcePreviewFillView(UIView *view);
 static void MM2SetVideoPreviewLayer(id self, SEL _cmd, id layer) {
     if (camOrigSetVideoPreviewLayer)
         ((void (*)(id, SEL, id))camOrigSetVideoPreviewLayer)
@@ -1168,9 +1307,16 @@ static void MM2UpdateAspectSublayers(id self, SEL _cmd) {
         ((void (*)(id, SEL))camOrigUpdateAspectSublayers)(self, _cmd);
     MM2ApplyPreviewGravity(self);
 }
+static IMP camOrigPreviewLayout;
+static void MM2PreviewLayout(id self, SEL _cmd) {
+    if (camOrigPreviewLayout)
+        ((void (*)(id, SEL))camOrigPreviewLayout)(self, _cmd);
+    MM2ForcePreviewFillView((UIView *)self);
+}
 static void MM2VideoPreviewLayout(id self, SEL _cmd) {
     if (camOrigVideoPreviewLayout)
         ((void (*)(id, SEL))camOrigVideoPreviewLayout)(self, _cmd);
+    MM2ForcePreviewFillView((UIView *)self);
     MM2ApplyPreviewGravity(self);
 }
 
@@ -2412,17 +2558,32 @@ static void MM2DynLayoutSubviews(id self, SEL _cmd) {
 }
 // _showControls/_hideControls:orig 后同步暂停按钮显隐(原版挂载点)。
 static void MM2ShowControlsCfg(id self, SEL _cmd, id config, BOOL animated) {
+    mm2WeakVC = self;
+    BOOL modeFound = NO;
+    NSInteger cfgMode = MM2KVCInt(config,
+        @[@"_currentMode", @"currentMode", @"_mode", @"mode",
+          @"captureMode", @"_captureMode"], &modeFound);
+    if (modeFound && cfgMode >= 0 && cfgMode <= 10)
+        mm2LastCaptureMode = cfgMode;
     if (camOrigShowControlsCfg)
         ((void (*)(id, SEL, id, BOOL))camOrigShowControlsCfg)
             (self, _cmd, config, animated);
     MM2EnsurePauseButton(self, _cmd); MM2EnsureTapConfigGesture(self);
+    MM2RelayoutCameraDelayed(self, 0.05);
 }
 static void MM2ShowControlsMode(id self, SEL _cmd, NSInteger mode,
                                 NSInteger device, BOOL animated) {
+    // mode 只靠 changeToMode 记录时,直达视频/默认模式/图重建路径
+    // 会留旧 mode,全屏判定按照片开关走、录像不扩张。此处以
+    // 系统给的 mode 为准同步,orig 布局期间即按目标模式判定。
+    mm2WeakVC = self;
+    if (mode >= 0 && mode <= 10) mm2LastCaptureMode = mode;
     if (camOrigShowControlsMode)
         ((void (*)(id, SEL, NSInteger, NSInteger, BOOL))
             camOrigShowControlsMode)(self, _cmd, mode, device, animated);
     MM2EnsurePauseButton(self, _cmd); MM2EnsureTapConfigGesture(self);
+    MM2RelayoutCamera(self);
+    MM2RelayoutCameraDelayed(self, 0.15);
 }
 static void MM2HideControlsCfg(id self, SEL _cmd, id config, BOOL animated) {
     if (camOrigHideControlsCfg)
@@ -2881,6 +3042,8 @@ static void MM2InstallCamera(void) {
                   (IMP)MM2SetViewportFrame, &camOrigSetViewportFrame);
         MMSwizzle(previewView, NSSelectorFromString(@"setOverlayFrame:"),
                   (IMP)MM2SetOverlayFrame, &camOrigSetOverlayFrame);
+        MMSwizzle(previewView, @selector(layoutSubviews),
+                  (IMP)MM2PreviewLayout, &camOrigPreviewLayout);
     }
     Class reticle = objc_getClass("CAMViewfinderReticleView");
     if (reticle) {
