@@ -534,7 +534,7 @@ static void FStoreShowCopyFeedback(UIView *anchorView);
     self.captionLabel.frame = CGRectMake(0, y, w, captionH);
     self.valueLabel.frame = CGRectMake(0, y + captionH + 2, w, valueH);
 }
-- (void)setCopyValue:(NSString *)copyValue {
+- (void)setCopiedValue:(NSString *)copyValue {
     _copiedValue = [copyValue copy];
     self.valueLabel.text = copyValue;
     self.accessibilityLabel =
