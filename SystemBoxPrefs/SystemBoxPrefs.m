@@ -147,7 +147,7 @@ static NSSet<NSString *> *SBXPrefWhitelist(void) {
             @"folderExpandedTitleMode", @"folderMultiItemDrag",
             @"widgetMultiItemDrag",
             @"hideFolderTitleBackground",
-            @"appStoreAdEnabled", @"noCShareEnabled", @"batmanEnabled", @"filesBrowsingOnlyEnabled", @"rippleEnabled", @"silkCursorEnabled", @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled", @"recordAnywhereEnabled"]];
+            @"appStoreAdEnabled", @"noCShareEnabled", @"batmanEnabled", @"filesBrowsingOnlyEnabled", @"rippleEnabled", @"silkCursorEnabled", @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled", @"recordAnywhereEnabled", @"recorderBubbleEnabled"]];
     });
     return keys;
 }

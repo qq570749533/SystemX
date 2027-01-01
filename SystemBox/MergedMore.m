@@ -21,6 +21,8 @@
 #pragma mark - 门控(文件直读为准,notify gate 兜底;仿 MergedTen.m)
 
 static void MMInstallAll(void);
+static void MMEnsureRecorderBubble(void);
+static BOOL MMIsSpringBoard(void);
 // autoScroll 热路径缓存:gate reload 时更新,hook 内只读此静态变量,
 // 不读文件/notify。默认开,reload 前为 YES。
 static BOOL mmAutoScrollOn = YES;
@@ -118,6 +120,9 @@ static void MMCallOptionalInstalls(void) {
 static void MMPrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n,
                            const void *obj, CFDictionaryRef u) {
     MMReloadGates();
+    // 录屏悬浮球不等 0.3s:开关关闭须立即拆除、录屏中重开须立即显示。
+    // MMEnsureRecorderBubble 内部切主队列刷新;仅 SpringBoard 处理。
+    if (MMIsSpringBoard()) MMEnsureRecorderBubble();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
                        MMReloadGates();
@@ -867,46 +872,98 @@ static void MMInstallAVPiP(void) {
 
 #pragma mark - 9. 录屏悬浮球 recorderBubbleEnabled(SpringBoard)
 
+// 原版 com.sini.recorder-bubble 花瓣参数照写:44x44 clear 容器、
+// CAReplicatorLayer 6 副本、双白圆 screenBlendMode、5.5s 关键帧
+// (position.x/scale/opacity/容器 rotation 均为摆动而非整圈旋转)。
+// 显隐:shouldShow = 开关开 && 正在录屏。未录屏不建窗口;开关关闭
+// 立即拆除窗口/球/手势/rootVC(不停录屏);录屏中重开立即显示。
+// 录屏信号优先 hook RPDaemonProxy(原版机制),不可用时兜底
+// RPScreenRecorder setRecording: 包装(orig 无条件先行、BOOL 原样
+// 透传,录屏勿扰 hook 在调用链中照常工作)。
+
+static BOOL mmBubbleRecording;
+static CFAbsoluteTime mmBubbleLastEventTime;
+static CGPoint mmBubbleSavedCenter;
+static BOOL mmBubbleHasSavedCenter;
+static void MMRefreshRecorderBubble(void);
+
 @interface MMRecorderBubbleView : UIView
 @property (nonatomic) BOOL didPan;
 @end
 @implementation MMRecorderBubbleView
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
-        self.backgroundColor = [UIColor blackColor];
+        self.backgroundColor = [UIColor clearColor];
         self.layer.cornerRadius = 22;
-        self.clipsToBounds = YES;
+        self.layer.masksToBounds = NO;
+        self.clipsToBounds = NO;
         self.userInteractionEnabled = YES;
-        // 花瓣动画近似:CAReplicatorLayer 6 花瓣绕中心排布,
-        // 颜色 (0.17,0.59,0.60)->(0.31,0.85,0.62),5.5s 循环变色+旋转。
         CAReplicatorLayer *replicator = [CAReplicatorLayer layer];
-        replicator.frame = self.bounds;
+        replicator.frame = CGRectMake(0, 0, 44, 44);
         replicator.instanceCount = 6;
-        replicator.instanceTransform = CATransform3DMakeRotation(
-            (CGFloat)(M_PI / 3.0), 0, 0, 1);
-        CALayer *petal = [CALayer layer];
-        petal.frame = CGRectMake(19, 4, 6, 12);
-        petal.cornerRadius = 3;
-        petal.backgroundColor =
+        replicator.instanceColor =
             [UIColor colorWithRed:0.17 green:0.59 blue:0.60 alpha:1].CGColor;
-        CABasicAnimation *colorAnim =
-            [CABasicAnimation animationWithKeyPath:@"backgroundColor"];
-        colorAnim.fromValue = (id)[UIColor colorWithRed:0.17 green:0.59
-                                                   blue:0.60 alpha:1].CGColor;
-        colorAnim.toValue = (id)[UIColor colorWithRed:0.31 green:0.85
-                                                 blue:0.62 alpha:1].CGColor;
-        colorAnim.duration = 5.5;
-        colorAnim.autoreverses = YES;
-        colorAnim.repeatCount = HUGE_VALF;
-        [petal addAnimation:colorAnim forKey:@"mmPetalColor"];
-        [replicator addSublayer:petal];
-        CABasicAnimation *spin =
-            [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-        spin.fromValue = @0;
-        spin.toValue = @(2 * M_PI);
-        spin.duration = 5.5;
-        spin.repeatCount = HUGE_VALF;
-        [replicator addAnimation:spin forKey:@"mmPetalSpin"];
+        replicator.instanceRedOffset = (float)((0.31 - 0.17) / 6.0);
+        replicator.instanceGreenOffset = (float)((0.85 - 0.59) / 6.0);
+        replicator.instanceBlueOffset = (float)((0.62 - 0.60) / 6.0);
+        replicator.instanceTransform = CATransform3DMakeRotation(
+            (CGFloat)(-2.0 * M_PI / 6.0), 0, 0, 1);
+        // 子圆1:圆心(22,22)半径8,完整圆 path。
+        CAShapeLayer *circle1 = [CAShapeLayer layer];
+        circle1.frame = CGRectMake(0, 0, 44, 44);
+        CGPathRef path1 = CGPathCreateWithEllipseInRect(
+            CGRectMake(14, 14, 16, 16), NULL);
+        circle1.path = path1;
+        CGPathRelease(path1);
+        circle1.fillColor = [UIColor whiteColor].CGColor;
+        circle1.compositingFilter = @"screenBlendMode";
+        CAKeyframeAnimation *move =
+            [CAKeyframeAnimation animationWithKeyPath:@"position.x"];
+        move.values = @[@22, @10, @10, @22];
+        move.keyTimes = @[@0.1, @0.4, @0.5, @0.95];
+        CAKeyframeAnimation *scale1 =
+            [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+        scale1.values = @[@1, @1.5, @1.5, @1];
+        scale1.keyTimes = @[@0.1, @0.4, @0.5, @0.95];
+        CAAnimationGroup *group1 = [CAAnimationGroup animation];
+        group1.animations = @[move, scale1];
+        group1.duration = 5.5;
+        group1.repeatCount = HUGE_VALF;
+        [circle1 addAnimation:group1 forKey:@"mmPetalMove"];
+        [replicator addSublayer:circle1];
+        // 子圆2:圆心(10,22)半径12,model opacity=0,展开位残影。
+        CAShapeLayer *circle2 = [CAShapeLayer layer];
+        circle2.frame = CGRectMake(0, 0, 44, 44);
+        CGPathRef path2 = CGPathCreateWithEllipseInRect(
+            CGRectMake(-2, 10, 24, 24), NULL);
+        circle2.path = path2;
+        CGPathRelease(path2);
+        circle2.fillColor = [UIColor whiteColor].CGColor;
+        circle2.compositingFilter = @"screenBlendMode";
+        circle2.opacity = 0;
+        CAKeyframeAnimation *fade =
+            [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+        fade.values = @[@0, @0.3, @0];
+        fade.keyTimes = @[@0.45, @0.5, @0.8];
+        CAKeyframeAnimation *scale2 =
+            [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+        scale2.values = @[@1, @1, @0.78];
+        scale2.keyTimes = @[@0, @0.5, @0.8];
+        CAAnimationGroup *group2 = [CAAnimationGroup animation];
+        group2.animations = @[fade, scale2];
+        group2.duration = 5.5;
+        group2.repeatCount = HUGE_VALF;
+        [circle2 addAnimation:group2 forKey:@"mmPetalGhost"];
+        [replicator addSublayer:circle2];
+        // 容器 rotation:-π/3 与 π/3 之间摆动,不是整圈旋转。
+        CAKeyframeAnimation *rotation = [CAKeyframeAnimation
+            animationWithKeyPath:@"transform.rotation.z"];
+        rotation.values = @[@(-M_PI / 3.0), @(-M_PI / 3.0),
+                            @(M_PI / 3.0), @(M_PI / 3.0), @(-M_PI / 3.0)];
+        rotation.keyTimes = @[@0, @0.1, @0.4, @0.5, @0.95];
+        rotation.duration = 5.5;
+        rotation.repeatCount = HUGE_VALF;
+        [replicator addAnimation:rotation forKey:@"mmPetalRotation"];
         [self.layer addSublayer:replicator];
         [self addGestureRecognizer:[[UITapGestureRecognizer alloc]
             initWithTarget:self action:@selector(mm_tapped:)]];
@@ -917,24 +974,25 @@ static void MMInstallAVPiP(void) {
 }
 - (void)mm_tapped:(UITapGestureRecognizer *)recognizer {
     if (self.didPan) { self.didPan = NO; return; } // 拖拽松手不误触
+    // 球仅录屏时可见,点按只停止录屏(无开始入口)。
+    dlopen("/System/Library/Frameworks/ReplayKit.framework/ReplayKit",
+           RTLD_NOW);
     Class cls = objc_getClass("RPScreenRecorder");
     id recorder = cls ? MMCall(cls, @selector(sharedRecorder)) : nil;
     if (!recorder) return;
-    BOOL recording = MMCallBool(recorder, @selector(isRecording));
+    SEL sel = NSSelectorFromString(@"stopSystemRecording:");
+    if (![recorder respondsToSelector:sel]) return;
     @try {
-        if (recording) {
-            SEL sel = NSSelectorFromString(@"stopSystemRecording:");
-            if ([recorder respondsToSelector:sel])
-                ((void (*)(id, SEL, void (^)(NSError *)))objc_msgSend)
-                    (recorder, sel, ^(__unused NSError *error) {});
-        } else {
-            SEL sel = NSSelectorFromString(
-                @"startSystemRecordingWithMicrophoneEnabled:handler:");
-            if ([recorder respondsToSelector:sel])
-                ((void (*)(id, SEL, BOOL, void (^)(NSError *)))objc_msgSend)
-                    (recorder, sel, YES, ^(__unused NSError *error) {});
-        }
-    } @catch (__unused NSException *e) {}
+        ((void (*)(id, SEL, void (^)(NSError *)))objc_msgSend)
+            (recorder, sel, ^(__unused NSError *error) {});
+    } @catch (__unused NSException *e) { return; }
+    // 正常靠 stop/didStop/setRecording 事件隐藏;事件若漏,延迟刷新
+    // 按 isRecording 对账拆除,不把球留在桌面。
+    for (NSNumber *delay in @[@1.0, @3.5]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+            (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+            dispatch_get_main_queue(), ^{ MMRefreshRecorderBubble(); });
+    }
 }
 - (void)mm_panned:(UIPanGestureRecognizer *)recognizer {
     UIView *host = self.superview;
@@ -953,6 +1011,8 @@ static void MMInstallAVPiP(void) {
         center.y = MIN(MAX(center.y, 22), MAX(22, bounds.size.height - 22));
     }
     self.center = center;
+    mmBubbleSavedCenter = center; // 静态保存,重建不回(100,100)
+    mmBubbleHasSavedCenter = YES;
 }
 @end
 
@@ -970,49 +1030,216 @@ static void MMInstallAVPiP(void) {
 @end
 
 static MMRecorderBubbleWindow *mmBubbleWindow;
-static void MMEnsureRecorderBubble(void) {
-    // ctor 后延迟到主队列建窗口,不在 ctor 同步碰 UIKit 场景;
-    // 场景未就绪时靠 install 重试补建。
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!mmBubbleWindow) {
-            UIWindowScene *scene = nil;
-            for (UIScene *candidate in
-                 [UIApplication sharedApplication].connectedScenes) {
-                if ([candidate isKindOfClass:[UIWindowScene class]] &&
-                    candidate.activationState ==
-                        UISceneActivationStateForegroundActive) {
-                    scene = (UIWindowScene *)candidate;
-                    break;
-                }
-            }
-            if (!scene) {
-                // 场景还没起来:开关开时稍后再试,关时等 prefschanged 补建,
-                // 不建无场景窗口(建了切开也可能不显示)。
-                if (MMOn(@"recorderBubbleEnabled"))
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                   (int64_t)(1.0 * NSEC_PER_SEC)),
-                                   dispatch_get_main_queue(),
-                                   ^{ MMEnsureRecorderBubble(); });
-                return;
-            }
-            MMRecorderBubbleWindow *window = scene
-                ? [[MMRecorderBubbleWindow alloc] initWithWindowScene:scene]
-                : [[MMRecorderBubbleWindow alloc]
-                      initWithFrame:[UIScreen mainScreen].bounds];
-            window.windowLevel = UIWindowLevelStatusBar + 1;
-            window.backgroundColor = [UIColor clearColor];
-            UIViewController *root = [[UIViewController alloc] init];
-            root.view.backgroundColor = [UIColor clearColor];
-            root.view.userInteractionEnabled = NO;
-            window.rootViewController = root;
-            MMRecorderBubbleView *bubble = [[MMRecorderBubbleView alloc]
-                initWithFrame:CGRectMake(78, 78, 44, 44)]; // center(100,100)
-            [window addSubview:bubble];
-            window.bubbleView = bubble;
-            mmBubbleWindow = window;
+static NSUInteger mmBubbleGeneration;
+static BOOL mmBubbleFadingOut;
+static BOOL mmBubbleSceneRetryPending;
+
+static BOOL MMQueryIsRecording(BOOL *available) {
+    dlopen("/System/Library/Frameworks/ReplayKit.framework/ReplayKit",
+           RTLD_NOW);
+    Class cls = objc_getClass("RPScreenRecorder");
+    id recorder = cls ? MMCall(cls, @selector(sharedRecorder)) : nil;
+    if (!recorder || ![recorder respondsToSelector:@selector(isRecording)]) {
+        if (available) *available = NO;
+        return NO;
+    }
+    if (available) *available = YES;
+    return MMCallBool(recorder, @selector(isRecording));
+}
+
+static void MMTeardownRecorderBubbleOnMain(void) {
+    mmBubbleGeneration++;
+    mmBubbleFadingOut = NO;
+    if (!mmBubbleWindow) return;
+    MMRecorderBubbleWindow *window = mmBubbleWindow;
+    mmBubbleWindow = nil;
+    if (window.bubbleView) {
+        mmBubbleSavedCenter = window.bubbleView.center;
+        mmBubbleHasSavedCenter = YES;
+        for (UIGestureRecognizer *gesture in
+             [window.bubbleView.gestureRecognizers copy])
+            [window.bubbleView removeGestureRecognizer:gesture];
+        [window.bubbleView removeFromSuperview];
+        window.bubbleView = nil;
+    }
+    window.hidden = YES;
+    window.rootViewController = nil;
+}
+
+static void MMRefreshRecorderBubbleOnMain(void) {
+    if (!MMIsSpringBoard()) return;
+    BOOL enabled = MMOn(@"recorderBubbleEnabled");
+    if (!enabled) {
+        // 开关关闭立即拆除,不调用 stopSystemRecording、不中断录屏;
+        // mmBubbleRecording 保留,录屏中重开可立即按当前状态显示。
+        MMTeardownRecorderBubbleOnMain();
+        return;
+    }
+    // 事件后 3s 内信任 hook 状态(start/stop 时 isRecording 可能滞后);
+    // 其余时候以 isRecording 对账(补装/重开/漏事件)。
+    BOOL available = NO;
+    BOOL queried = MMQueryIsRecording(&available);
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (available && (mmBubbleLastEventTime == 0 ||
+                      now - mmBubbleLastEventTime > 3.0))
+        mmBubbleRecording = queried;
+    BOOL shouldShow = enabled && mmBubbleRecording;
+    if (!shouldShow) {
+        if (mmBubbleWindow && !mmBubbleFadingOut) {
+            mmBubbleFadingOut = YES;
+            NSUInteger generation = ++mmBubbleGeneration;
+            MMRecorderBubbleWindow *window = mmBubbleWindow;
+            [UIView animateWithDuration:0.3 animations:^{
+                window.alpha = 0;
+            } completion:^(BOOL finished) {
+                if (generation != mmBubbleGeneration) return;
+                if (finished && mmBubbleWindow == window &&
+                    !(MMOn(@"recorderBubbleEnabled") && mmBubbleRecording))
+                    MMTeardownRecorderBubbleOnMain();
+                else
+                    mmBubbleFadingOut = NO;
+            }];
         }
-        mmBubbleWindow.hidden = !MMOn(@"recorderBubbleEnabled");
+        return;
+    }
+    if (mmBubbleWindow) {
+        mmBubbleGeneration++; // 作废进行中的淡出拆除
+        mmBubbleFadingOut = NO;
+        mmBubbleWindow.hidden = NO;
+        [UIView animateWithDuration:0.4 animations:^{
+            mmBubbleWindow.alpha = 1;
+        }];
+        return;
+    }
+    UIWindowScene *scene = nil;
+    for (UIScene *candidate in
+         [UIApplication sharedApplication].connectedScenes) {
+        if ([candidate isKindOfClass:[UIWindowScene class]] &&
+            candidate.activationState ==
+                UISceneActivationStateForegroundActive) {
+            scene = (UIWindowScene *)candidate;
+            break;
+        }
+    }
+    if (!scene) {
+        // 场景未就绪:仅 shouldShow 时重试,重试时重新判定,
+        // 关开关/停录屏后不会把球建回来。
+        if (!mmBubbleSceneRetryPending) {
+            mmBubbleSceneRetryPending = YES;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                           (int64_t)(1.0 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                               mmBubbleSceneRetryPending = NO;
+                               MMRefreshRecorderBubbleOnMain();
+                           });
+        }
+        return;
+    }
+    MMRecorderBubbleWindow *window =
+        [[MMRecorderBubbleWindow alloc] initWithWindowScene:scene];
+    window.windowLevel = UIWindowLevelStatusBar + 1;
+    window.backgroundColor = [UIColor clearColor];
+    UIViewController *root = [[UIViewController alloc] init];
+    root.view.backgroundColor = [UIColor clearColor];
+    root.view.userInteractionEnabled = NO;
+    window.rootViewController = root;
+    CGPoint center = mmBubbleHasSavedCenter ? mmBubbleSavedCenter
+                                            : CGPointMake(100, 100);
+    MMRecorderBubbleView *bubble = [[MMRecorderBubbleView alloc]
+        initWithFrame:CGRectMake(center.x - 22, center.y - 22, 44, 44)];
+    [window addSubview:bubble];
+    window.bubbleView = bubble;
+    mmBubbleWindow = window;
+    mmBubbleGeneration++;
+    mmBubbleFadingOut = NO;
+    window.alpha = 0;
+    window.hidden = NO;
+    [UIView animateWithDuration:0.4 animations:^{
+        window.alpha = 1;
+    }];
+}
+
+static void MMRefreshRecorderBubble(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        MMRefreshRecorderBubbleOnMain();
     });
+}
+
+static void MMRecorderBubbleEvent(BOOL recording) {
+    mmBubbleRecording = recording;
+    mmBubbleLastEventTime = CFAbsoluteTimeGetCurrent();
+    if (MMIsSpringBoard()) MMRefreshRecorderBubble();
+}
+
+static IMP mmOrigRPStart, mmOrigRPStop, mmOrigRPDidStop, mmOrigSetRecording;
+static BOOL mmRPStartInstalled, mmRPStopInstalled, mmRPDidStopInstalled;
+static BOOL mmSetRecordingInstalled;
+
+// contextID 按寄存器宽度 uintptr_t 透传(整数/指针均原样,不写 id
+// 免 ARC 把标量当对象 retain);handler 原样透传不包装。
+static void MMRPStart(id self, SEL _cmd, uintptr_t contextID,
+                      CGSize windowSize, BOOL microphoneEnabled,
+                      BOOL cameraEnabled, id handler) {
+    if (mmOrigRPStart)
+        ((void (*)(id, SEL, uintptr_t, CGSize, BOOL, BOOL, id))mmOrigRPStart)
+            (self, _cmd, contextID, windowSize, microphoneEnabled,
+             cameraEnabled, handler);
+    MMRecorderBubbleEvent(YES);
+}
+static void MMRPStop(id self, SEL _cmd, id handler) {
+    if (mmOrigRPStop)
+        ((void (*)(id, SEL, id))mmOrigRPStop)(self, _cmd, handler);
+    MMRecorderBubbleEvent(NO);
+}
+static void MMRPDidStop(id self, SEL _cmd, id error, id movieURL) {
+    if (mmOrigRPDidStop)
+        ((void (*)(id, SEL, id, id))mmOrigRPDidStop)
+            (self, _cmd, error, movieURL);
+    MMRecorderBubbleEvent(NO);
+}
+// 兜底:setRecording: 无条件先调 orig、BOOL 原样,保证 Tweak.x
+// 录屏勿扰 hook(同在调用链)不受影响。
+static void MMSetRecording(id self, SEL _cmd, BOOL recording) {
+    if (mmOrigSetRecording)
+        ((void (*)(id, SEL, BOOL))mmOrigSetRecording)(self, _cmd, recording);
+    MMRecorderBubbleEvent(recording);
+}
+
+static void MMInstallRecorderBubbleHooks(void) {
+    if (!MMIsSpringBoard()) return;
+    dlopen("/System/Library/Frameworks/ReplayKit.framework/ReplayKit",
+           RTLD_NOW);
+    Class daemon = objc_getClass("RPDaemonProxy");
+    if (daemon) {
+        if (!mmRPStartInstalled)
+            mmRPStartInstalled = MMSwizzle(daemon, NSSelectorFromString(
+                @"startSystemRecordingWithContextID:windowSize:"
+                @"microphoneEnabled:cameraEnabled:withHandler:"),
+                (IMP)MMRPStart, &mmOrigRPStart);
+        if (!mmRPStopInstalled)
+            mmRPStopInstalled = MMSwizzle(daemon, NSSelectorFromString(
+                @"stopSystemRecordingWithHandler:"),
+                (IMP)MMRPStop, &mmOrigRPStop);
+        if (!mmRPDidStopInstalled)
+            mmRPDidStopInstalled = MMSwizzle(daemon, NSSelectorFromString(
+                @"recordingDidStopWithError:movieURL:"),
+                (IMP)MMRPDidStop, &mmOrigRPDidStop);
+    }
+    if (mmRPStartInstalled && (mmRPStopInstalled || mmRPDidStopInstalled))
+        return; // 原版机制齐全,不装兜底
+    if (!mmSetRecordingInstalled) {
+        Class recorder = objc_getClass("RPScreenRecorder");
+        if (recorder)
+            mmSetRecordingInstalled = MMSwizzle(recorder,
+                @selector(setRecording:), (IMP)MMSetRecording,
+                &mmOrigSetRecording);
+    }
+}
+
+static void MMEnsureRecorderBubble(void) {
+    if (!MMIsSpringBoard()) return;
+    MMInstallRecorderBubbleHooks(); // 幂等,ctor 重试/prefschanged 补装
+    MMRefreshRecorderBubble();
 }
 
 #pragma mark - 10. 控制中心静音模块 ccMuteModuleEnabled(SpringBoard)

@@ -894,7 +894,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>桌面常显花瓣悬浮球，点按开关录屏（麦克风开），可拖拽。</string>
+			<string>录屏时显示花瓣悬浮球，点按停止录屏，可拖拽；停止录屏或关闭开关后自动隐藏。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
