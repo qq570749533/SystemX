@@ -40,7 +40,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>双击切镜头、录制暂停/快速手电、计时毫秒、点按帧率指示器选择视频配置；开关后重开相机生效。</string>
+			<string>双击取景画面切换前后镜头；开关后重开相机生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -50,9 +50,89 @@
 			<key>defaults</key>
 			<string>com.systembox</string>
 			<key>key</key>
-			<string>psCameraEnabled</string>
+			<string>cameraDoubleTapEnabled</string>
 			<key>label</key>
-			<string>相机增强</string>
+			<string>双击切镜头</string>
+			<key>systemImage</key>
+			<string>camera.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>录像时显示暂停/继续按钮；开关后重开相机生效。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>cameraPauseEnabled</string>
+			<key>label</key>
+			<string>录制暂停</string>
+			<key>systemImage</key>
+			<string>camera.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>录像中可快速开关手电；开关后重开相机生效。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>cameraTorchEnabled</string>
+			<key>label</key>
+			<string>录制快速手电</string>
+			<key>systemImage</key>
+			<string>camera.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>录像计时显示毫秒；开关后重开相机生效。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>cameraElapsedEnabled</string>
+			<key>label</key>
+			<string>录制计时毫秒</string>
+			<key>systemImage</key>
+			<string>camera.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>点按帧率指示器选择视频配置；开关后重开相机生效。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>cameraTapConfigEnabled</string>
+			<key>label</key>
+			<string>点按选择视频配置</string>
 			<key>systemImage</key>
 			<string>camera.fill</string>
 		</dict>

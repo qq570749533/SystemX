@@ -394,6 +394,10 @@ static IMP camOrigFramerateSetStyle;// CAMFramerateIndicatorView -setStyle:
 
 static BOOL MM2CamOn(void) { return MMOn(@"psCameraEnabled"); }
 static BOOL MM2FullscreenOn(void) { return MMOn(@"cameraFullscreenEnabled"); }
+static BOOL MM2DoubleTapOn(void) { return MMOn(@"cameraDoubleTapEnabled"); }
+static BOOL MM2PauseOn(void) { return MMOn(@"cameraPauseEnabled"); }
+static BOOL MM2TorchOn(void) { return MMOn(@"cameraTorchEnabled"); }
+static BOOL MM2ElapsedOn(void) { return MMOn(@"cameraElapsedEnabled"); }
 // camerafullscreen 原版弱引用 + mode 谓词:mode0照片/1视频才全屏,
 // 其他 mode(慢动作/全景等)不全屏。VC 未存/不响应时放行(防钩子
 // 在 didLoad 前命中被误杀,原版此处返回 NO)。
@@ -835,7 +839,7 @@ static void MM2VideoPreviewLayout(id self, SEL _cmd) {
 // 会被取景器原有手势吞掉。若该类原本已实现此 delegate 方法,
 // MMAddMethod 会失败并保留原实现(不覆盖)。
 static void MM2DoubleTap(id self, SEL _cmd, UIGestureRecognizer *gesture) {
-    if (!MM2CamOn()) return;
+    if (!MM2DoubleTapOn()) return;
     if (gesture.state != UIGestureRecognizerStateEnded) return;
     SEL flipSel = NSSelectorFromString(@"_handleFlipButtonReleased:");
     if ([self respondsToSelector:flipSel])
@@ -843,13 +847,14 @@ static void MM2DoubleTap(id self, SEL _cmd, UIGestureRecognizer *gesture) {
 }
 static BOOL MM2GestureSimultaneous(id self, SEL _cmd, id gesture, id other) {
     // 只为双击切镜头放行同时识别;关开关/其它手势不改相机仲裁
-    if (!MM2CamOn()) return NO;
+    if (!MM2DoubleTapOn()) return NO;
     return [gesture isKindOfClass:[UITapGestureRecognizer class]] &&
            ((UITapGestureRecognizer *)gesture).numberOfTapsRequired == 2;
 }
 
 static char mm2KeyDoubleTapGesture;
 static void MM2EnsureDoubleTap(id vc) {
+    if (!MM2DoubleTapOn()) return;
     if (![vc isKindOfClass:[UIViewController class]]) return;
     UIView *view = [(UIViewController *)vc view];
     if (!view) return;
@@ -904,7 +909,7 @@ static void MM2ElapsedSetTimer(id view, NSTimer *timer) {
 }
 
 static void MM2ElapsedUpdateText(id self, SEL _cmd) {
-    if (!MM2CamOn()) {
+    if (!MM2ElapsedOn()) {
         if (camOrigElapsedUpdate)
             ((void (*)(id, SEL))camOrigElapsedUpdate)(self, _cmd);
         return;
@@ -945,7 +950,7 @@ static void MM2ElapsedTick(id self, SEL _cmd, id timer) {
     MM2ElapsedUpdateText(self, NSSelectorFromString(@"_updateText"));
 }
 static void MM2ElapsedStartTimer(id self, SEL _cmd) {
-    if (!MM2CamOn()) {
+    if (!MM2ElapsedOn()) {
         if (camOrigElapsedStart)
             ((void (*)(id, SEL))camOrigElapsedStart)(self, _cmd);
         return;
@@ -1019,7 +1024,7 @@ static void MM2ElapsedUpdateUI(id self, SEL _cmd, BOOL paused, BOOL recording) {
 // 都不调(首次录制前原生复位被吞,避免文本/帧被压回短宽);非 nil
 // 清暂停 assoc -> updateUI:NO recording:NO -> orig。
 static void MM2ElapsedStopTimer(id self, SEL _cmd) {
-    if (MM2CamOn()) {
+    if (MM2ElapsedOn()) {
         NSTimer *timer = nil;
         @try { timer = MM2ElapsedTimer(self); } @catch (__unused NSException *e) {}
         if (!timer) return;
@@ -1094,7 +1099,7 @@ static void MM2EnsureTapConfigGesture(id vc);
 static void MM2StartCapturing(id self, SEL _cmd, id request) {
     if (camOrigStartCapturing)
         ((void (*)(id, SEL, id))camOrigStartCapturing)(self, _cmd, request);
-    if (MM2CamOn()) {
+    if (MM2PauseOn()) {
         MM2EnsurePauseButton(self, _cmd);
         // 录制刚开始 isCapturingVideo 可能还没翻转,延迟再同步一次。
         __weak id weakSelf = self;
@@ -1103,7 +1108,7 @@ static void MM2StartCapturing(id self, SEL _cmd, id request) {
                 if (weakSelf) MM2SyncPauseButton(weakSelf);
             });
     }
-    if (!MM2CamOn() || !MM2FlashPredicate(self, nil)) return;
+    if (!MM2TorchOn() || !MM2FlashPredicate(self, nil)) return;
     @try {
         id flashButton = MM2KVC(self, @[@"flashButton", @"_flashButton"]);
         SEL sel = NSSelectorFromString(@"setAllowsAutomaticFlash:");
@@ -1114,7 +1119,7 @@ static void MM2StartCapturing(id self, SEL _cmd, id request) {
     } @catch (__unused NSException *e) {}
 }
 static BOOL MM2ShouldShowIndicator(id self, SEL _cmd, NSInteger type, id config) {
-    if (MM2CamOn() && type == 0 && MM2FlashPredicate(self, config)) {
+    if (MM2TorchOn() && type == 0 && MM2FlashPredicate(self, config)) {
         BOOL found = NO;
         if (MM2IsRecording(self, &found) && found) return YES;
     }
@@ -1124,7 +1129,7 @@ static BOOL MM2ShouldShowIndicator(id self, SEL _cmd, NSInteger type, id config)
     return NO;
 }
 static BOOL MM2ShouldHideFlash(id self, SEL _cmd, id config) {
-    if (MM2CamOn() && MM2FlashPredicate(self, config)) {
+    if (MM2TorchOn() && MM2FlashPredicate(self, config)) {
         BOOL found = NO;
         if (MM2IsRecording(self, &found) && found) return NO;
     }
@@ -1136,13 +1141,13 @@ static BOOL MM2ShouldHideFlash(id self, SEL _cmd, id config) {
 static void MM2UpdateTopBar(id self, SEL _cmd, id config, BOOL capturing,
                             BOOL animated) {
     // 谓词内把 capturing 改 NO,顶栏不进入录制态从而保留手电入口。
-    if (MM2CamOn() && MM2FlashPredicate(self, config)) capturing = NO;
+    if (MM2TorchOn() && MM2FlashPredicate(self, config)) capturing = NO;
     if (camOrigUpdateTopBar)
         ((void (*)(id, SEL, id, BOOL, BOOL))camOrigUpdateTopBar)
             (self, _cmd, config, capturing, animated);
 }
 static void MM2HandleFlashIndicator(id self, SEL _cmd) {
-    if (!MM2CamOn()) {
+    if (!MM2TorchOn()) {
         if (camOrigHandleFlashInd)
             ((void (*)(id, SEL))camOrigHandleFlashInd)(self, _cmd);
         return;
@@ -1153,7 +1158,7 @@ static void MM2HandleFlashIndicator(id self, SEL _cmd) {
     MM2FlashFlagExit();
 }
 static void MM2UpdateTorch(id self, SEL _cmd, NSInteger mode) {
-    if (!MM2CamOn()) {
+    if (!MM2TorchOn()) {
         if (camOrigUpdateTorch)
             ((void (*)(id, SEL, NSInteger))camOrigUpdateTorch)
                 (self, _cmd, mode);
@@ -1165,13 +1170,13 @@ static void MM2UpdateTorch(id self, SEL _cmd, NSInteger mode) {
     MM2FlashFlagExit();
 }
 static void MM2UserFlashMode(id self, SEL _cmd, NSInteger mode) {
-    if (MM2CamOn() && mode == 2 && mm2FlashFlag) mode = 1;
+    if (MM2TorchOn() && mode == 2 && mm2FlashFlag) mode = 1;
     if (camOrigUserFlashMode)
         ((void (*)(id, SEL, NSInteger))camOrigUserFlashMode)
             (self, _cmd, mode);
 }
 static BOOL MM2IsCapturingVideo(id self, SEL _cmd) {
-    if (MM2CamOn() && mm2FlashFlag) return NO;
+    if (MM2TorchOn() && mm2FlashFlag) return NO;
     if (camOrigIsCapturing)
         return ((BOOL (*)(id, SEL))camOrigIsCapturing)(self, _cmd);
     return NO;
@@ -1367,7 +1372,7 @@ static void MM2UpdatePauseButtonState(UIView *button, BOOL paused) {
 }
 static void MM2SyncPauseButton(id vc); // 前置声明
 static void MM2EnsurePauseButton(id self, SEL _cmd) {
-    if (!MM2CamOn()) return;
+    if (!MM2PauseOn()) return;
     if (![self isKindOfClass:[UIViewController class]]) return;
     @try {
         UIView *button = MM2PauseButtonOf(self);
@@ -1491,7 +1496,7 @@ static void MM2EnsurePauseButton(id self, SEL _cmd) {
 static void MM2SyncPauseButton(id vc) {
     UIView *button = MM2PauseButtonOf(vc);
     if (!button) return;
-    if (!MM2CamOn()) { button.hidden = YES; button.alpha = 0; return; }
+    if (!MM2PauseOn()) { button.hidden = YES; button.alpha = 0; return; }
     BOOL recFound = NO;
     BOOL recording = MM2IsRecording(vc, &recFound);
     BOOL pausedFound = NO;
@@ -1512,7 +1517,7 @@ static void MM2SyncPauseButtonIMP(id self, SEL _cmd) {
 // 快门内圈色(暂停黄/恢复原色)、_updatePauseResume(!paused)、
 // pause/resumeTimer + pause/resumeRecording。
 static void MM2PauseButtonTapped(id self, SEL _cmd, id sender) {
-    if (!MM2CamOn()) return;
+    if (!MM2PauseOn()) return;
     static NSTimeInterval mm2LastPauseTap;
     NSTimeInterval nowTap = [NSDate date].timeIntervalSince1970;
     // 只去重同一次触摸的手势+UIControl 双触发(间隔毫秒级);
@@ -1626,43 +1631,43 @@ static void MM2PauseButtonTapped(id self, SEL _cmd, id sender) {
 static void MM2DynLayoutSubviews(id self, SEL _cmd) {
     if (camOrigDynLayout)
         ((void (*)(id, SEL))camOrigDynLayout)(self, _cmd);
-    if (MM2CamOn()) MM2LayoutPauseButton(self);
+    if (MM2PauseOn()) MM2LayoutPauseButton(self);
 }
 // _showControls/_hideControls:orig 后同步暂停按钮显隐(原版挂载点)。
 static void MM2ShowControlsCfg(id self, SEL _cmd, id config, BOOL animated) {
     if (camOrigShowControlsCfg)
         ((void (*)(id, SEL, id, BOOL))camOrigShowControlsCfg)
             (self, _cmd, config, animated);
-    if (MM2CamOn()) { MM2EnsurePauseButton(self, _cmd); MM2EnsureTapConfigGesture(self); }
+    MM2EnsurePauseButton(self, _cmd); MM2EnsureTapConfigGesture(self);
 }
 static void MM2ShowControlsMode(id self, SEL _cmd, NSInteger mode,
                                 NSInteger device, BOOL animated) {
     if (camOrigShowControlsMode)
         ((void (*)(id, SEL, NSInteger, NSInteger, BOOL))
             camOrigShowControlsMode)(self, _cmd, mode, device, animated);
-    if (MM2CamOn()) { MM2EnsurePauseButton(self, _cmd); MM2EnsureTapConfigGesture(self); }
+    MM2EnsurePauseButton(self, _cmd); MM2EnsureTapConfigGesture(self);
 }
 static void MM2HideControlsCfg(id self, SEL _cmd, id config, BOOL animated) {
     if (camOrigHideControlsCfg)
         ((void (*)(id, SEL, id, BOOL))camOrigHideControlsCfg)
             (self, _cmd, config, animated);
-    if (MM2CamOn()) MM2SyncPauseButton(self);
+    if (MM2PauseOn()) MM2SyncPauseButton(self);
 }
 static void MM2HideControlsMode(id self, SEL _cmd, NSInteger mode,
                                 NSInteger device, BOOL animated) {
     if (camOrigHideControlsMode)
         ((void (*)(id, SEL, NSInteger, NSInteger, BOOL))
             camOrigHideControlsMode)(self, _cmd, mode, device, animated);
-    if (MM2CamOn()) MM2SyncPauseButton(self);
+    if (MM2PauseOn()) MM2SyncPauseButton(self);
 }
 
 #pragma mark 点按帧率选配置(随相机增强开关)
 
 static BOOL MM2TapConfigOn(void) {
-    return MM2CamOn(); // 已与相机增强合并为一个开关
+    return MMOn(@"cameraTapConfigEnabled");
 }
 static BOOL MM2InteractiveFmt(id self, SEL _cmd) {
-    if (MM2CamOn())
+    if (MM2TapConfigOn())
         return YES;
     if (camOrigInteractiveFmt)
         return ((BOOL (*)(id, SEL))camOrigInteractiveFmt)(self, _cmd);
@@ -1847,6 +1852,7 @@ static void MM2AttachTapConfigGesture(id vc, UIView *indicator) {
 }
 static void MM2EnsureTapConfigGesture(id vc) {
     if (!MM2TapConfigOn()) return;
+    if (!MM2TapConfigOn()) return;
     if (![vc isKindOfClass:[UIViewController class]]) return;
     // 原版 ivar:_framerateIndicatorView / __videoConfigurationStatusIndicator
     // (旧版键名与类名 FrameRate 大小写都错,手势从未挂上)。
@@ -1865,7 +1871,7 @@ static void MM2EnsureTapConfigGesture(id vc) {
 // 原版帧率指示器钩子:不隐藏(视频/慢动作模式)、创建后挂点按手势、
 // 点按回调直达选配置、style0 强制 style1 并报 30fps 使指示器显示。
 static BOOL MM2HideFramerateCfg(id self, SEL _cmd, id config) {
-    if (MM2CamOn()) {
+    if (MM2TapConfigOn()) {
         BOOL f = NO;
         NSInteger mode = config
             ? MM2KVCInt(config, @[@"mode", @"_mode"], &f) : 0;
@@ -1878,7 +1884,7 @@ static BOOL MM2HideFramerateCfg(id self, SEL _cmd, id config) {
 }
 static BOOL MM2HideFramerateMode(id self, SEL _cmd, NSInteger mode,
                                  NSInteger device) {
-    if (MM2CamOn() && (mode == 1 || mode == 2)) return NO;
+    if (MM2TapConfigOn() && (mode == 1 || mode == 2)) return NO;
     if (camOrigHideFramerateMode)
         return ((BOOL (*)(id, SEL, NSInteger, NSInteger))
                     camOrigHideFramerateMode)(self, _cmd, mode, device);
@@ -1887,32 +1893,32 @@ static BOOL MM2HideFramerateMode(id self, SEL _cmd, NSInteger mode,
 static void MM2CreateFramerate(id self, SEL _cmd) {
     if (camOrigCreateFramerate)
         ((void (*)(id, SEL))camOrigCreateFramerate)(self, _cmd);
-    if (MM2CamOn()) MM2EnsureTapConfigGesture(self);
+    if (MM2TapConfigOn()) MM2EnsureTapConfigGesture(self);
 }
 static void MM2CreateStatusInd(id self, SEL _cmd) {
     if (camOrigCreateStatusInd)
         ((void (*)(id, SEL))camOrigCreateStatusInd)(self, _cmd);
-    if (MM2CamOn()) MM2EnsureTapConfigGesture(self);
+    if (MM2TapConfigOn()) MM2EnsureTapConfigGesture(self);
 }
 static void MM2DidTapFramerate(id self, SEL _cmd, id indicator) {
-    if (MM2CamOn()) { MM2TapConfig(self, _cmd, nil); return; }
+    if (MM2TapConfigOn()) { MM2TapConfig(self, _cmd, nil); return; }
     if (camOrigDidTapFramerate)
         ((void (*)(id, SEL, id))camOrigDidTapFramerate)(self, _cmd, indicator);
 }
 static void MM2DidTapResolution(id self, SEL _cmd, id indicator) {
-    if (MM2CamOn()) { MM2TapConfig(self, _cmd, nil); return; }
+    if (MM2TapConfigOn()) { MM2TapConfig(self, _cmd, nil); return; }
     if (camOrigDidTapResolution)
         ((void (*)(id, SEL, id))camOrigDidTapResolution)(self, _cmd, indicator);
 }
 static NSInteger mm2FramerateOverride;
 static NSInteger MM2FramesPerSecond(id self, SEL _cmd) {
-    if (MM2CamOn() && mm2FramerateOverride) return mm2FramerateOverride;
+    if (MM2TapConfigOn() && mm2FramerateOverride) return mm2FramerateOverride;
     if (camOrigFramesPerSecond)
         return ((NSInteger (*)(id, SEL))camOrigFramesPerSecond)(self, _cmd);
     return 0;
 }
 static void MM2FramerateSetStyle(id self, SEL _cmd, NSInteger style) {
-    if (MM2CamOn() && style == 0) {
+    if (MM2TapConfigOn() && style == 0) {
         mm2FramerateOverride = 30;
         if (camOrigFramerateSetStyle)
             ((void (*)(id, SEL, NSInteger))camOrigFramerateSetStyle)
@@ -1928,7 +1934,7 @@ static void MM2FramerateSetStyle(id self, SEL _cmd, NSInteger style) {
 static void MM2BottomBarLayout(id self, SEL _cmd) {
     if (camOrigBottomBarLayout)
         ((void (*)(id, SEL))camOrigBottomBarLayout)(self, _cmd);
-    if (MM2CamOn()) MM2LayoutPauseButton(self);
+    if (MM2PauseOn()) MM2LayoutPauseButton(self);
 }
 
 #pragma mark VC 生命周期 hook(双击/暂停按钮/点按配置的挂载点)
@@ -1968,7 +1974,6 @@ static void MM2CamViewDidLoad(id self, SEL _cmd) {
         MM2ApplyAspect169Delayed(self, 0.25);
         MM2RelayoutCameraDelayed(self, 0.3);
     }
-    if (!MM2CamOn()) return;
 }
 static void MM2ViewDidAppear(id self, SEL _cmd, BOOL animated) {
     mm2WeakVC = self;
@@ -1981,7 +1986,6 @@ static void MM2ViewDidAppear(id self, SEL _cmd, BOOL animated) {
         MM2RelayoutCamera(self);
         MM2RelayoutCameraDelayed(self, 0.15);
     }
-    if (!MM2CamOn()) { mm2Aspect169Applied = NO; return; }
     MM2EnsureDoubleTap(self);
     MM2EnsurePauseButton(self, _cmd);
     MM2EnsureTapConfigGesture(self);
@@ -2012,7 +2016,7 @@ static void MM2ChangeMode(id self, SEL _cmd, NSInteger mode,
         MM2RelayoutCameraDelayed(self, 0.1);
         MM2RelayoutCameraDelayed(self, 0.35);
     }
-    if (MM2CamOn()) {
+    {
         // 原版 changeMode 不重调 crop,但 Relayout 刷新帧;
         // 切到视频模式后容器/gravity 需重刷,否则视频恒4:3。
         MM2EnsurePauseButton(self, _cmd);
@@ -2022,7 +2026,6 @@ static void MM2ChangeMode(id self, SEL _cmd, NSInteger mode,
 static void MM2CreateControls(id self, SEL _cmd) {
     if (camOrigCreateControls)
         ((void (*)(id, SEL))camOrigCreateControls)(self, _cmd);
-    if (!MM2CamOn()) return;
     MM2EnsurePauseButton(self, _cmd);
     MM2EnsureTapConfigGesture(self);
 }
@@ -2030,7 +2033,6 @@ static void MM2UpdateVisibility(id self, SEL _cmd, BOOL animated) {
     if (camOrigUpdateVisibility)
         ((void (*)(id, SEL, BOOL))camOrigUpdateVisibility)
             (self, _cmd, animated);
-    if (!MM2CamOn()) return;
     // 控件可能此时才建好:ensure 一次再同步显隐。
     MM2EnsurePauseButton(self, _cmd);
     MM2SyncPauseButton(self);
