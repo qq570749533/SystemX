@@ -592,6 +592,7 @@ static const void *kB1DesiredPctKey = &kB1DesiredPctKey;
 static const void *kB1NetworkIconKey = &kB1NetworkIconKey;
 static const void *kB1RenderedKey = &kB1RenderedKey;
 static const void *kB1BarsKey = &kB1BarsKey;
+static const void *kB1GlyphKey = &kB1GlyphKey;
 static const NSInteger kB1OverlayTag = 0x4d4d4231;
 
 static NSInteger B1SignalKind(UIView *view) { // 0 无 1 WiFi 2 蜂窝 3 双卡
@@ -713,20 +714,54 @@ static UIImage *B1GlyphImage(NSInteger kind, NSInteger active,
 static void B1HideNative(UIView *view, BOOL hide) {
     for (UIView *sub in view.subviews) {
         if (sub.tag == kB1OverlayTag) continue;
-        sub.hidden = hide;
-        sub.alpha = hide ? 0 : 1;
+        if (sub.hidden != hide) sub.hidden = hide;
+        CGFloat alpha = hide ? 0 : 1;
+        if (sub.alpha != alpha) sub.alpha = alpha;
         B1HideNative(sub, hide);
     }
     for (CALayer *layer in view.layer.sublayers) {
         if (layer == [objc_getAssociatedObject(view, kB1OverlayKey) layer])
             continue;
         [layer removeAllAnimations];
-        layer.hidden = hide;
-        layer.opacity = hide ? 0 : 1;
+        if (layer.hidden != hide) layer.hidden = hide;
+        float opacity = hide ? 0 : 1;
+        if (layer.opacity != opacity) layer.opacity = opacity;
     }
 }
+// 渲染重入守卫:渲染里改 tintColor/hidden/alpha 会同步反触发
+// _colorsDidChange/layoutSubviews 钩子,嵌套渲染只跳过渲染段
+// (各钩子的 orig 照常先行),防与 B1NativeUpdate 无限互递归爆栈。
+static BOOL b1Rendering;
+static NSMutableArray<UIView *> *b1PendingViews;
+static NSMutableSet<UIView *> *b1PendingRestore;
+static void B1RenderSignalImpl(UIView *view);
+static void B1RestoreSignalImpl(UIView *view);
+static void B1DrainPending(void) {
+    // 嵌套期间被跳过的其他信号视图补渲染,上限防异常情况下自激循环
+    for (NSInteger i = 0; i < 8 && b1PendingViews.count; i++) {
+        UIView *v = b1PendingViews.firstObject;
+        [b1PendingViews removeObjectAtIndex:0];
+        if ([b1PendingRestore containsObject:v]) {
+            [b1PendingRestore removeObject:v];
+            B1RestoreSignalImpl(v);
+        } else {
+            B1RenderSignalImpl(v);
+        }
+    }
+    [b1PendingViews removeAllObjects];
+    [b1PendingRestore removeAllObjects];
+}
+static void B1EnqueuePending(UIView *view, BOOL restore) {
+    if (!view) return;
+    if (!b1PendingViews) b1PendingViews = [NSMutableArray array];
+    if (!b1PendingRestore) b1PendingRestore = [NSMutableSet set];
+    if (![b1PendingViews containsObject:view])
+        [b1PendingViews addObject:view];
+    if (restore) [b1PendingRestore addObject:view];
+    else [b1PendingRestore removeObject:view];
+}
 static void B1RenderSignal(UIView *view);
-static void B1RestoreSignal(UIView *view) {
+static void B1RestoreSignalImpl(UIView *view) {
     if (!view) return;
     UIImageView *overlay = objc_getAssociatedObject(view, kB1OverlayKey);
     if (overlay) {
@@ -737,15 +772,23 @@ static void B1RestoreSignal(UIView *view) {
     if (objc_getAssociatedObject(view, kB1RenderedKey)) {
         objc_setAssociatedObject(view, kB1RenderedKey, nil,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(view, kB1GlyphKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         B1HideNative(view, NO);
         view.layer.contents = nil;
         [view setNeedsDisplay];
         [view setNeedsLayout];
     }
 }
-static void B1RenderSignal(UIView *view) {
+static void B1RestoreSignal(UIView *view) {
+    if (b1Rendering) { B1EnqueuePending(view, YES); return; }
+    b1Rendering = YES;
+    @try { B1RestoreSignalImpl(view); B1DrainPending(); }
+    @finally { b1Rendering = NO; }
+}
+static void B1RenderSignalImpl(UIView *view) {
     if (!view || ![NSThread isMainThread]) return;
-    if (!B1StatusOn()) { B1RestoreSignal(view); return; }
+    if (!B1StatusOn()) { B1RestoreSignalImpl(view); return; }
     NSInteger kind = B1SignalKind(view);
     if (!kind) return;
     // 双卡顶层只画双排;其 top/bottom 子视图不单独画(同原版)
@@ -783,7 +826,16 @@ static void B1RenderSignal(UIView *view) {
         }
     }
     if (kind == 1) active = MIN(active, 3);
-    UIImage *img = B1GlyphImage(kind, active, active2, bounds.size);
+    NSString *glyphKey = [NSString stringWithFormat:@"%ld|%ld|%ld|%.1fx%.1f",
+        (long)kind, (long)active, (long)active2,
+        bounds.size.width, bounds.size.height];
+    UIImageView *existing = objc_getAssociatedObject(view, kB1OverlayKey);
+    UIImage *img = nil;
+    if (existing.image &&
+        [objc_getAssociatedObject(view, kB1GlyphKey) isEqual:glyphKey])
+        img = existing.image;
+    else
+        img = B1GlyphImage(kind, active, active2, bounds.size);
     if (!img) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -803,15 +855,25 @@ static void B1RenderSignal(UIView *view) {
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (overlay.superview != view) [view addSubview:overlay];
-    overlay.hidden = NO;
-    overlay.alpha = 1;
-    overlay.frame = bounds;
-    overlay.image = img;
-    overlay.tintColor = B1SignalColor(view);
-    [view bringSubviewToFront:overlay];
+    if (overlay.hidden) overlay.hidden = NO;
+    if (overlay.alpha != 1) overlay.alpha = 1;
+    if (!CGRectEqualToRect(overlay.frame, bounds)) overlay.frame = bounds;
+    if (overlay.image != img) overlay.image = img;
+    objc_setAssociatedObject(view, kB1GlyphKey, glyphKey,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UIColor *tint = B1SignalColor(view);
+    if (![overlay.tintColor isEqual:tint]) overlay.tintColor = tint;
+    if (view.subviews.lastObject != overlay)
+        [view bringSubviewToFront:overlay];
     objc_setAssociatedObject(view, kB1RenderedKey, @YES,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [CATransaction commit];
+}
+static void B1RenderSignal(UIView *view) {
+    if (b1Rendering) { B1EnqueuePending(view, NO); return; }
+    b1Rendering = YES;
+    @try { B1RenderSignalImpl(view); B1DrainPending(); }
+    @finally { b1Rendering = NO; }
 }
 // 通用信号 hook 处理:orig 先行(关时只走 orig 并还原),开时再渲染。
 static void B1SignalHook0(id self, NSString *cls, NSString *sel) {
@@ -914,14 +976,26 @@ static BOOL B1IsNetworkIcon(id self) {
 static void B1ImageLayout(id self, SEL _cmd) {
     IMP orig = B1Orig(@"_UIStatusBarImageView", @"layoutSubviews");
     if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
-    if (B1StatusOn() && B1IsNetworkIcon(self)) {
-        UIImageView *iv = self;
-        NSNumber *bars = objc_getAssociatedObject(self, kB1BarsKey);
-        NSInteger active = bars ? MAX(0, MIN(bars.integerValue, 3)) : 3;
-        iv.image = B1GlyphImage(1, active, 0, iv.bounds.size);
-        iv.tintColor = B1SignalColor(iv);
-        iv.hidden = NO;
-        iv.alpha = 1;
+    if (B1StatusOn() && B1IsNetworkIcon(self) && !b1Rendering) {
+        b1Rendering = YES;
+        @try {
+            UIImageView *iv = self;
+            NSNumber *bars = objc_getAssociatedObject(self, kB1BarsKey);
+            NSInteger active = bars ? MAX(0, MIN(bars.integerValue, 3)) : 3;
+            NSString *glyphKey = [NSString stringWithFormat:@"wifi|%ld|%.1fx%.1f",
+                (long)active, iv.bounds.size.width, iv.bounds.size.height];
+            if (!iv.image ||
+                ![objc_getAssociatedObject(self, kB1GlyphKey)
+                    isEqual:glyphKey]) {
+                iv.image = B1GlyphImage(1, active, 0, iv.bounds.size);
+                objc_setAssociatedObject(self, kB1GlyphKey, glyphKey,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            UIColor *tint = B1SignalColor(iv);
+            if (![iv.tintColor isEqual:tint]) iv.tintColor = tint;
+            if (iv.hidden) iv.hidden = NO;
+            if (iv.alpha != 1) iv.alpha = 1;
+        } @finally { b1Rendering = NO; }
     }
 }
 static void B1ImageSetImage(id self, SEL _cmd, id image) {
