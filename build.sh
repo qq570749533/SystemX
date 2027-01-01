@@ -154,10 +154,10 @@ for page in ('FeaturesCC', 'FeaturesLock', 'FeaturesDesktop',
              'FeaturesSystem', 'FeaturesRecord'):
     required = f'./Library/PreferenceBundles/SystemBoxPrefs.bundle/{page}.plist'
     assert required in names, f'missing {required} in deb'
-for banned in ('KBDefault', 'OledKeyboard', 'InternalStorageSettings_CN', 'SystemBoxRecord',
-               'Folder.plist', 'Photos.plist', 'Desktop.plist', 'General.plist',
-               'Disable.plist', 'Hide.plist'):
+for banned in ('KBDefault', 'OledKeyboard', 'InternalStorageSettings_CN', 'SystemBoxRecord'):
     assert not any(banned in n for n in names), f'{banned} still in deb'
+for old in ('Folder', 'Photos', 'Desktop', 'General', 'Disable', 'Hide'):
+    assert f'./Library/PreferenceBundles/SystemBoxPrefs.bundle/{old}.plist' not in names, f'old {old}.plist still in deb'
 print('deb verify ok', deb, len(data))
 PYEOF
 ls -lh *.deb
