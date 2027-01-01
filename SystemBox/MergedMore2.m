@@ -714,7 +714,7 @@ static void MM2ProbeCamera(NSString *where) {
             gravity = ((id (*)(id, SEL))objc_msgSend)(
                 layer, NSSelectorFromString(@"videoGravity")) ?: @"-";
         NSString *text = [NSString stringWithFormat:
-            @"PROBE CI172 %@ mode=%ld last=%ld fsP=%d fsV=%d should=%d mute=%d wx=%d\n"
+            @"PROBE CI173 %@ mode=%ld last=%ld fsP=%d fsV=%d should=%d mute=%d wx=%d\n"
             @"vc=%@ view=%@\nfinder=%@ %@\nclip=%@ %@\ncontent=%@ %@\n"
             @"preview=%@ %@ vp=%@\nvideoPreview=%@ %@ layer=%@ %@ g=%@",
             where, (long)MM2CurrentCaptureMode(), (long)mm2LastCaptureMode,
@@ -2186,14 +2186,16 @@ static void MM2InstallWeChatMute(void) {
     // 组合);getter/AVAudioPlayer/MSHookFunction 全部撤出微信,
     // 微信快门可能仍响,不崩优先。
     MM2InstallAudioMute(2);
-    // CI172 隔离加回:只加 shutterSound getter 一项(系统相机静音
-    // 已验证同路径,微信内嵌系统 CameraUI;CI166 撤它仍崩说明
-    // 非实锤 culprit)。AVAudioPlayer/MSHookFunction/探针窗/
-    // capturePhoto 仍不装;getter 内微信不打日志。崩则 culprit
-    // 锁定 getter,无声不崩则静音达成。
+    // CI172 隔离实锤:只加回 shutterSound getter 微信即崩(新 ips
+    // 与旧版同形 preparePhotoSettings/isBeingConfigured 异常),
+    // getter 是 culprit,微信内永久撤出,不再加回。
+    // CI173 隔离单加下一项:AVAudioPlayer play/playAtTime:(只按
+    // url 路径判定,不打日志、不碰 capture session/settings)。
+    // MSHookFunction/探针窗/capturePhoto/getter 仍不装。崩则
+    // culprit 锁定 AVAudioPlayer;不崩无声则静音达成;不崩仍响
+    // 说明微信快门不走 AVAudioPlayer,下轮再议其它不崩路径。
     mm2AudioProcess = 2;
-    MM2Dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation");
-    MM2InstallShutterSoundHook();
+    MM2InstallAVPlayerMute();
 }
 // 相机内偏好变化即时重布局(控件偏移/全屏开关改后切回相机生效,
 // 不等下次进相机);回前台重置默认模式/16:9 一次性标志并重应用。
@@ -4281,7 +4283,7 @@ void MMInstallMore2(void) {
         [bundleID isEqualToString:@"com.apple.camera"] ||
         [bundleID isEqualToString:@"com.tencent.xin"])
     MM2ProbeLog([NSString stringWithFormat:
-        @"install CI172 bundle=%@ fsP=%d fsV=%d mute=%d wx=%d finder=%d fsFinder=%d "
+        @"install CI173 bundle=%@ fsP=%d fsV=%d mute=%d wx=%d finder=%d fsFinder=%d "
         @"preview=%d videoPreview=%d photoSettings=%d photoOutput=%d",
         bundleID, MM2FullscreenPhotoOn(), MM2FullscreenVideoOn(),
         MM2ShutterMuteOn(), MM2WeChatMuteOn(),
@@ -4300,7 +4302,7 @@ void MMInstallMore2(void) {
         MM2InstallResumeRec();
         // 进相机即显示探针(独立窗口,scene 未就绪靠重试补建)
         MM2ProbeShow(nil, [NSString stringWithFormat:
-            @"PROBE CI172 install camera fsP=%d fsV=%d mute=%d wx=%d mode=%ld",
+            @"PROBE CI173 install camera fsP=%d fsV=%d mute=%d wx=%d mode=%ld",
             MM2FullscreenPhotoOn(), MM2FullscreenVideoOn(),
             MM2ShutterMuteOn(), MM2WeChatMuteOn(),
             (long)MM2CurrentCaptureMode()]);
