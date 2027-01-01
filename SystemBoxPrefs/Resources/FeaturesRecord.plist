@@ -48,7 +48,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>recordAnywhereEnabled</string>
 			<key>label</key>
@@ -68,7 +68,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>recorderBubbleEnabled</string>
 			<key>label</key>
@@ -88,7 +88,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>touchIndicatorEnabled</string>
 			<key>label</key>
@@ -108,7 +108,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>pipHookEnabled</string>
 			<key>label</key>
@@ -128,7 +128,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>freePIPEnabled</string>
 			<key>label</key>
@@ -148,7 +148,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>freePIPDisablePIPStashEnabled</string>
 			<key>label</key>
@@ -168,7 +168,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>screenRecordingDND</string>
 			<key>label</key>

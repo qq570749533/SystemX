@@ -62,7 +62,7 @@ static BOOL MMComputeGate(NSString *key, BOOL defaultOn) {
     if (!tokens) tokens = [NSMutableDictionary dictionary];
     int token = tokens[key] ? tokens[key].intValue : -1;
     if (token == -1) {
-        NSString *name = [@"com.wkk.systembox.gate." stringByAppendingString:key];
+        NSString *name = [@"com.systembox.gate." stringByAppendingString:key];
         if (notify_register_check(name.UTF8String, &token) != NOTIFY_STATUS_OK)
             token = -1;
         if (token != -1) tokens[key] = @(token); // 注册失败不缓存,下次重试
@@ -81,7 +81,7 @@ static BOOL MMComputeGate(NSString *key, BOOL defaultOn) {
 static void MMReloadGates(void) {
     static dispatch_once_t gateOnce;
     dispatch_once(&gateOnce, ^{ mmGateLock = [[NSLock alloc] init]; });
-    NSString *plistPath = @"/var/mobile/Library/Preferences/com.wkk.systembox.plist";
+    NSString *plistPath = @"/var/mobile/Library/Preferences/com.systembox.plist";
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
     // dladdr 推导当前 jbroot 优先(与 Tweak.x SBJBRootPath/设置页同一套):
     // 残留 jbroot 旧 plist 缺键默认开,会让界面关、tweak 读到开。
@@ -116,14 +116,14 @@ static void MMReloadGates(void) {
     // CFPreferences 域兜底补缺键:设置页双写文件+域,读到残留 jbroot
     // 旧文件缺键时,域里的显式关不能被默认开吞掉。文件显式值优先。
     {
-        CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
+        CFPreferencesAppSynchronize(CFSTR("com.systembox"));
         CFArrayRef domainKeys = CFPreferencesCopyKeyList(
-            CFSTR("com.wkk.systembox"), kCFPreferencesCurrentUser,
+            CFSTR("com.systembox"), kCFPreferencesCurrentUser,
             kCFPreferencesAnyHost);
         if (domainKeys) {
             NSDictionary *domain = CFBridgingRelease(
                 CFPreferencesCopyMultiple(domainKeys,
-                    CFSTR("com.wkk.systembox"), kCFPreferencesCurrentUser,
+                    CFSTR("com.systembox"), kCFPreferencesCurrentUser,
                     kCFPreferencesAnyHost));
             CFRelease(domainKeys);
             if ([domain isKindOfClass:[NSDictionary class]] &&
@@ -190,7 +190,7 @@ void MMGateInit(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
-            NULL, MMPrefsChanged, CFSTR("com.wkk.systembox.prefschanged"), NULL,
+            NULL, MMPrefsChanged, CFSTR("com.systembox.prefschanged"), NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
         // 首次初始化后异步补装一次(不在 ctor 里同步碰 UIKit 场景);
         // 本文件 ctor 另有同步 install,各 install 幂等不怕重复。

@@ -20,13 +20,13 @@
 #import "RingVolumeRingerSliderView.h"
 #import <objc/runtime.h>
 
-// 系统军刀开关门控:读 com.wkk.systembox 域 ringVolumeEnabled,通知更新
+// 系统军刀开关门控:读 com.systembox 域 ringVolumeEnabled,通知更新
 static BOOL SBXFeatureEnabled = NO;
 static void RVRetryInstall(NSInteger attempt);
 static void RVCleanupDisabled(UIView *root);
 static void SBXFeatureReload(void) {
-    CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
-    CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("ringVolumeEnabled"), CFSTR("com.wkk.systembox"));
+    CFPreferencesAppSynchronize(CFSTR("com.systembox"));
+    CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("ringVolumeEnabled"), CFSTR("com.systembox"));
     id value = (__bridge id)v;
     SBXFeatureEnabled = ([value isKindOfClass:[NSNumber class]] ||
                          [value isKindOfClass:[NSString class]]) ? [value boolValue] : NO;
@@ -56,7 +56,7 @@ static void SBXFeatureReloadIfStale(void) {
 static void SBXFeatureWatch(void) {
     SBXFeatureReload();
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
-        SBXFeaturePrefsChanged, CFSTR("com.wkk.systembox.prefschanged"), NULL,
+        SBXFeaturePrefsChanged, CFSTR("com.systembox.prefschanged"), NULL,
         CFNotificationSuspensionBehaviorDeliverImmediately);
 }
 

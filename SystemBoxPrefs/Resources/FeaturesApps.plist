@@ -48,7 +48,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>safariDownloadClearEnabled</string>
 			<key>label</key>
@@ -68,7 +68,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>appStoreAdEnabled</string>
 			<key>label</key>
@@ -88,7 +88,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>noCShareEnabled</string>
 			<key>label</key>
@@ -108,7 +108,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>filesBrowsingOnlyEnabled</string>
 			<key>label</key>
@@ -128,7 +128,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>alarmSearchEnabled</string>
 			<key>label</key>
@@ -148,7 +148,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>exactTimeAlarmsEnabled</string>
 			<key>label</key>
@@ -168,7 +168,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>notesReadOnlyEnabled</string>
 			<key>label</key>
@@ -188,7 +188,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>sileoAvatarSpinEnabled</string>
 			<key>label</key>

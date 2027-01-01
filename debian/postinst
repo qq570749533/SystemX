@@ -1,5 +1,16 @@
 #!/bin/sh
 killall -9 replayd 2>/dev/null || true
+# 标识去 wkk:旧偏好迁移到新域(新文件不存在才复制,不覆盖新设置)
+for base in /var/jb /var/containers/Bundle/Application/.jbroot-* ""; do
+  for name in com.systembox com.systembox.openprotection com.systembox.iconorder; do
+    old="$base/var/mobile/Library/Preferences/com.wkk.${name#com.}.plist"
+    new="$base/var/mobile/Library/Preferences/$name.plist"
+    if [ -f "$old" ] && [ ! -f "$new" ]; then
+      cp "$old" "$new" 2>/dev/null || true
+      chmod 644 "$new" 2>/dev/null || true
+    fi
+  done
+done
 # 控制中心静音模块:开关即安装/卸载,同原版 enableccmutemodule。
 # 开=安装托管 plist,关=卸载(删键/删文件,不留显式 NO)。须在注销前
 # 就位,控制中心启动时才读得到;按开关状态处理(缺键默认开),
@@ -12,9 +23,9 @@ for p in /var/jb/usr/bin/plutil /usr/bin/plutil \
   [ -x "$p" ] && PLUTIL="$p" && break
 done
 WANT="true"
-for prefs in /var/jb/var/mobile/Library/Preferences/com.wkk.systembox.plist \
-             /var/containers/Bundle/Application/.jbroot-*/var/mobile/Library/Preferences/com.wkk.systembox.plist \
-             /var/mobile/Library/Preferences/com.wkk.systembox.plist; do
+for prefs in /var/jb/var/mobile/Library/Preferences/com.systembox.plist \
+             /var/containers/Bundle/Application/.jbroot-*/var/mobile/Library/Preferences/com.systembox.plist \
+             /var/mobile/Library/Preferences/com.systembox.plist; do
   [ -f "$prefs" ] || continue
   if [ -n "$PLUTIL" ]; then
     v="$("$PLUTIL" -extract ccMuteModuleEnabled raw -o - "$prefs" 2>/dev/null)"

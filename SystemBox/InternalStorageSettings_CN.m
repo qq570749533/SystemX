@@ -7,7 +7,7 @@
 // 非 UIKit 框架全弱链,Preferences 里可正常 dlopen;CI 断言
 // 主 dylib 出现私有类引用即失败,防回归。
 //
-// 开关门控:读单键 notify gate com.wkk.systembox.gate.internalStorageEnabled
+// 开关门控:读单键 notify gate com.systembox.gate.internalStorageEnabled
 // (2=开、1=关,由 SpringBoard 与设置页发布,缺键按 UI 默认关发 1);
 // 调用时限频重读,gate 读不到时回退偏好文件/域,仍读不到按默认关。
 // 关开关后 fishhook 返回零售原值、汉化钩子全部放行原样,
@@ -49,7 +49,7 @@ static BOOL ISCBoolFromValue(id value, BOOL *found) {
 // 都读不到按 UI 默认关。
 static BOOL ISCPrefsEnabled(void) {
     NSString *relative =
-        @"/var/mobile/Library/Preferences/com.wkk.systembox.plist";
+        @"/var/mobile/Library/Preferences/com.systembox.plist";
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
     Dl_info info;
     if (dladdr((void *)ISCPrefsEnabled, &info) && info.dli_fname) {
@@ -74,9 +74,9 @@ static BOOL ISCPrefsEnabled(void) {
         BOOL on = ISCBoolFromValue(dict[@"internalStorageEnabled"], &found);
         return found ? on : NO;
     }
-    CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
+    CFPreferencesAppSynchronize(CFSTR("com.systembox"));
     CFPropertyListRef value = CFPreferencesCopyAppValue(
-        CFSTR("internalStorageEnabled"), CFSTR("com.wkk.systembox"));
+        CFSTR("internalStorageEnabled"), CFSTR("com.systembox"));
     BOOL found = NO;
     BOOL on = ISCBoolFromValue((__bridge id)value, &found);
     if (value) CFRelease(value);
@@ -92,7 +92,7 @@ static BOOL ISCEnabled(BOOL force) {
     ISCLastGateCheck = now;
     if (ISCGateToken == -1 &&
         notify_register_check(
-            "com.wkk.systembox.gate.internalStorageEnabled",
+            "com.systembox.gate.internalStorageEnabled",
             &ISCGateToken) != NOTIFY_STATUS_OK)
         ISCGateToken = -1;
     uint64_t state = 0;
@@ -483,7 +483,7 @@ __attribute__((constructor)) static void ISCInit(void) {
                    (IMP)ISCAlertWithTitle, (IMP *)&ISCOrigAlertWithTitle);
         CFNotificationCenterAddObserver(
             CFNotificationCenterGetDarwinNotifyCenter(), NULL,
-            ISCPrefsChanged, CFSTR("com.wkk.systembox.prefschanged"), NULL,
+            ISCPrefsChanged, CFSTR("com.systembox.prefschanged"), NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
     }
 }

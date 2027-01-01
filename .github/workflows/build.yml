@@ -30,5 +30,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: SystemX-deb
-          path: com.wkk.systembox_*.deb
+          path: com.systembox_*.deb
           if-no-files-found: error

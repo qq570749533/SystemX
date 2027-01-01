@@ -1,7 +1,7 @@
-# 系统增强（SystemX）com.wkk.systembox 1.5.9
+# 系统增强（SystemX）com.systembox 1.5.9
 
 iOS 16 越狱插件（RootHide arm64e），逆向重构并持续精简/合并扩展功能。
-标识 `com.wkk.systembox` 不变(升级/偏好兼容),Name「系统增强」,无 Author,Maintainer「系统增强」;设置首页 13 分类平铺无二级
+标识 `com.systembox`(旧 `com.wkk.systembox` 已 Conflicts/Replaces,postinst 迁移旧偏好),Name「系统增强」,无 Author,Maintainer「系统增强」;设置首页 13 分类平铺无二级
 （主 dylib 与设置页有防篡改校验）。
 
 ## 结构
@@ -22,7 +22,7 @@ iOS 16 越狱插件（RootHide arm64e），逆向重构并持续精简/合并扩
 ## 编译
 以 CI 为准：`.github/workflows/build.yml` 在 `macos-15-intel` 上免 brew
 运行 `bash build.sh <iPhoneOS16.5.sdk> <logos.pl>`，产物
-`com.wkk.systembox_1.5.9_iphoneos-arm64e.deb`。
+`com.systembox_1.5.9_iphoneos-arm64e.deb`。
 根目录与子目录 Makefile 仅作 Theos 参考，不是 CI 入口。
 
 ## 说明

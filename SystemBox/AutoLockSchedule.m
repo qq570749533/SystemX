@@ -8,7 +8,7 @@
 // 表现为「到点仍是永不」。进程内调用用 SpringBoard 自身权限，无此问题；
 // 同时改为回读校验成功才记已应用，失败自动重试。
 
-static NSString *const kDomain = @"com.wkk.systembox";
+static NSString *const kDomain = @"com.systembox";
 static const long long kNever = 2147483647LL;
 static long long gLastApplied = -2;
 static BOOL gApplying = NO;
@@ -275,7 +275,7 @@ __attribute__((constructor)) static void Init(void) {
         if (![[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.apple.springboard"]) return;
         ClearDontLockEver();
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, PrefsChanged,
-            CFSTR("com.wkk.systembox.prefschanged"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+            CFSTR("com.systembox.prefschanged"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
         dispatch_async(dispatch_get_main_queue(), ^{
             // 5 秒检查一次且不设 tolerance：30 秒+tolerance 5 秒时到点
             // 最迟 35 秒才切换，1 分钟的短时段会被错过（1.0.13 失效反馈）。

@@ -19,14 +19,14 @@
 #import <objc/message.h>
 #import <string.h>
 
-// 系统军刀开关门控:读 com.wkk.systembox 域 oledKeyboardEnabled,通知更新
+// 系统军刀开关门控:读 com.systembox 域 oledKeyboardEnabled,通知更新
 static BOOL SBXFeatureEnabled = YES; // 原 OledKeyboard 无开关常开;沙盒读不到门控时默认开,显式关才关
 static void SBXFeatureReload(void) {
     // 并入主 dylib 后同原版常开:只有读到显式关(gate=1)才关;
     // 域里残留 false/沙盒读不到都保持开,防开关显示开却恒关
     static int gateToken = -1;
     if (gateToken == -1 &&
-            notify_register_check("com.wkk.systembox.gate.oledKeyboardEnabled", &gateToken) != NOTIFY_STATUS_OK)
+            notify_register_check("com.systembox.gate.oledKeyboardEnabled", &gateToken) != NOTIFY_STATUS_OK)
             gateToken = -1;
     uint64_t gateState = 0;
     SBXFeatureEnabled = !(gateToken != -1 &&
@@ -41,7 +41,7 @@ static void SBXFeaturePrefsChanged(CFNotificationCenterRef c, void *o, CFStringR
 static void SBXFeatureWatch(void) {
     SBXFeatureReload();
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
-        SBXFeaturePrefsChanged, CFSTR("com.wkk.systembox.prefschanged"), NULL,
+        SBXFeaturePrefsChanged, CFSTR("com.systembox.prefschanged"), NULL,
         CFNotificationSuspensionBehaviorDeliverImmediately);
 }
 

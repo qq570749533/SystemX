@@ -4,12 +4,12 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 
-// 系统军刀开关门控:读 com.wkk.systembox 域 safariDownloadClearEnabled,通知更新
+// 系统军刀开关门控:读 com.systembox 域 safariDownloadClearEnabled,通知更新
 static BOOL SBXFeatureEnabled = YES; // 原版无开关常开:只有显式关才关
 static void SDCRetryInstall(NSInteger attempt);
 static void SBXFeatureReload(void) {
     // 1) jbroot 偏好文件直读为准(PhotoX/内部存储已证明沙盒可读)
-    NSString *plistPath = @"/var/mobile/Library/Preferences/com.wkk.systembox.plist";
+    NSString *plistPath = @"/var/mobile/Library/Preferences/com.systembox.plist";
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
     [paths addObject:[@"/var/jb" stringByAppendingString:plistPath]];
     for (NSString *entry in [[NSFileManager defaultManager]
@@ -32,7 +32,7 @@ static void SBXFeatureReload(void) {
     // 2) 文件读不到才看 notify gate:1=显式关,2/0/失败=开
     static int gateToken = -1;
     if (gateToken == -1 &&
-            notify_register_check("com.wkk.systembox.gate.safariDownloadClearEnabled", &gateToken) != NOTIFY_STATUS_OK)
+            notify_register_check("com.systembox.gate.safariDownloadClearEnabled", &gateToken) != NOTIFY_STATUS_OK)
             gateToken = -1;
     uint64_t gateState = 0;
     if (gateToken != -1 &&
@@ -61,7 +61,7 @@ static void SBXFeatureReloadIfStale(void) {
 static void SBXFeatureWatch(void) {
     SBXFeatureReload();
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
-        SBXFeaturePrefsChanged, CFSTR("com.wkk.systembox.prefschanged"), NULL,
+        SBXFeaturePrefsChanged, CFSTR("com.systembox.prefschanged"), NULL,
         CFNotificationSuspensionBehaviorDeliverImmediately);
 }
 

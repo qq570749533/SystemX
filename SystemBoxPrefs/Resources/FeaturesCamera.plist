@@ -48,7 +48,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>psCameraEnabled</string>
 			<key>label</key>
@@ -68,7 +68,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>lensLockEnabled</string>
 			<key>label</key>
@@ -88,7 +88,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>resumeRecEnabled</string>
 			<key>label</key>
@@ -108,7 +108,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>slideshowProgressEnabled</string>
 			<key>label</key>
@@ -128,7 +128,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>avPhotosPiPEnabled</string>
 			<key>label</key>
@@ -148,7 +148,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>hideZoomLevelControl</string>
 			<key>label</key>
@@ -168,7 +168,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>hideSearchTab</string>
 			<key>label</key>
@@ -188,7 +188,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>hideForYouTab</string>
 			<key>label</key>
@@ -208,7 +208,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>hideOneUpScrubber</string>
 			<key>label</key>
@@ -228,7 +228,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>markAlbumsAsNotUserCreated</string>
 			<key>label</key>
@@ -248,7 +248,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>hidePeopleAndPlaces</string>
 			<key>label</key>
@@ -268,7 +268,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>allowSelectAll</string>
 			<key>label</key>
@@ -288,7 +288,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>unlockZoomScale</string>
 			<key>label</key>
@@ -308,7 +308,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>disableSwipeUp</string>
 			<key>label</key>
@@ -328,7 +328,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>photoHideEnabled</string>
 			<key>label</key>

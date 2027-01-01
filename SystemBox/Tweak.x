@@ -1,4 +1,4 @@
-// Tweak.x — SystemX (com.wkk.systembox 1.5-8end) 主 dylib SystemBox.dylib arm64e 逆向重构
+// Tweak.x — SystemX (com.systembox 1.5-8end) 主 dylib SystemBox.dylib arm64e 逆向重构
 // 522 个 hook + 13 个 %new + 15 个新增类,补全见 analysis/reconstruction/batch1-5;
 // 标「近似/低」者为结构级重构,个别 selector 名/区域判定仍为推断(见各处注释)。
 // 特别保留:录屏勿扰只判任意专注 isActive(原版 bug,勿改)。
@@ -82,7 +82,7 @@ static void SBXSetWeak(id __weak *slot, id obj) {
     *slot = SBXObjectIsDeallocating(obj) ? nil : obj;
 }
 
-// __const double 真值:2026-12-31 从原包 com.wkk.systembox_1.5-8-23end deb 解出
+// __const double 真值:2026-12-31 从原包 com.systembox_1.5-8-23end deb 解出
 // SystemBox.dylib arm64e slice(base 0x80000,__TEXT,__const addr=offset=0x5b0e8,size 0x1a8)
 // 逐 8 字节读回;模糊半径为 __DATA_CONST,__objc_doubleobj 对象 0x6cec8 的值槽(+8)=3.0。
 static const double SBConst_0x5b110 = 0.01;    // alpha 阈值
@@ -231,18 +231,18 @@ static NSDictionary *SBLoadPrefsDict(void) {
     if ([[NSBundle mainBundle].bundleIdentifier
             isEqualToString:@"com.apple.mobileslideshow"]) {
         NSMutableDictionary *dict = [NSMutableDictionary dictionary];
-        CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
-        CFArrayRef keys = CFPreferencesCopyKeyList(CFSTR("com.wkk.systembox"),
+        CFPreferencesAppSynchronize(CFSTR("com.systembox"));
+        CFArrayRef keys = CFPreferencesCopyKeyList(CFSTR("com.systembox"),
             kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
         if (keys) {
             NSDictionary *d = CFBridgingRelease(CFPreferencesCopyMultiple(keys,
-                CFSTR("com.wkk.systembox"), kCFPreferencesCurrentUser,
+                CFSTR("com.systembox"), kCFPreferencesCurrentUser,
                 kCFPreferencesAnyHost));
             if ([d isKindOfClass:[NSDictionary class]])
                 [dict addEntriesFromDictionary:d];
             CFRelease(keys);
         }
-        NSString *plistPath = @"/var/mobile/Library/Preferences/com.wkk.systembox.plist";
+        NSString *plistPath = @"/var/mobile/Library/Preferences/com.systembox.plist";
         NSMutableArray<NSString *> *paths = [NSMutableArray array];
         NSString *jbPath = SBJBRootPath(plistPath);
         if (jbPath.length) [paths addObject:jbPath];
@@ -268,7 +268,7 @@ static NSDictionary *SBLoadPrefsDict(void) {
     // 固化残留值复活,界面显示关、tweak 却读到开,表现为无法锁屏等。
     // 文件不存在时才走下面的合并兜底。
     {
-        NSString *plistPath = @"/var/mobile/Library/Preferences/com.wkk.systembox.plist";
+        NSString *plistPath = @"/var/mobile/Library/Preferences/com.systembox.plist";
         NSString *currentPath = SBJBRootPath(plistPath);
         if (!currentPath.length) {
             const char *(*jbrootFn)(const char *) =
@@ -294,20 +294,20 @@ static NSDictionary *SBLoadPrefsDict(void) {
         for (NSString *entry in entries) {
             if (![entry hasPrefix:@".jbroot-"]) continue;
             NSString *candidate = [[bundleDir stringByAppendingPathComponent:entry]
-                stringByAppendingString:@"/var/mobile/Library/Preferences/com.wkk.systembox.plist"];
+                stringByAppendingString:@"/var/mobile/Library/Preferences/com.systembox.plist"];
             NSDictionary *candidateDict = [NSDictionary dictionaryWithContentsOfFile:candidate];
             if ([candidateDict isKindOfClass:[NSDictionary class]]) return candidateDict;
         }
     }
     NSMutableDictionary *dict = [NSMutableDictionary dictionary];
-    CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
-    CFArrayRef keys = CFPreferencesCopyKeyList(CFSTR("com.wkk.systembox"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-    if (keys) { NSDictionary *d = CFBridgingRelease(CFPreferencesCopyMultiple(keys, CFSTR("com.wkk.systembox"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost));
+    CFPreferencesAppSynchronize(CFSTR("com.systembox"));
+    CFArrayRef keys = CFPreferencesCopyKeyList(CFSTR("com.systembox"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    if (keys) { NSDictionary *d = CFBridgingRelease(CFPreferencesCopyMultiple(keys, CFSTR("com.systembox"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost));
         if (d) [dict addEntriesFromDictionary:d]; CFRelease(keys); }
-    NSDictionary *suite = [[[NSUserDefaults alloc] initWithSuiteName:@"com.wkk.systembox"] dictionaryRepresentation];
+    NSDictionary *suite = [[[NSUserDefaults alloc] initWithSuiteName:@"com.systembox"] dictionaryRepresentation];
     if ([suite isKindOfClass:[NSDictionary class]]) [dict addEntriesFromDictionary:suite];
     {
-        NSString *plistPath = @"/var/mobile/Library/Preferences/com.wkk.systembox.plist";
+        NSString *plistPath = @"/var/mobile/Library/Preferences/com.systembox.plist";
         NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithObject:plistPath];
         NSString *varJbPath = [@"/var/jb" stringByAppendingString:plistPath];
         if (![paths containsObject:varJbPath]) [paths addObject:varJbPath];
@@ -331,16 +331,16 @@ static NSDictionary *SBLoadPrefsDict(void) {
     // 兜底合并时 CFPreferences 最后覆盖:设置页双写文件+域,域经 cfprefsd
     // 是沙盒进程(相册)唯一能读到的新鲜来源,不能被残留文件旧值盖掉
     {
-        CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
-        CFArrayRef keys = CFPreferencesCopyKeyList(CFSTR("com.wkk.systembox"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-        if (keys) { NSDictionary *d = CFBridgingRelease(CFPreferencesCopyMultiple(keys, CFSTR("com.wkk.systembox"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost));
+        CFPreferencesAppSynchronize(CFSTR("com.systembox"));
+        CFArrayRef keys = CFPreferencesCopyKeyList(CFSTR("com.systembox"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        if (keys) { NSDictionary *d = CFBridgingRelease(CFPreferencesCopyMultiple(keys, CFSTR("com.systembox"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost));
             if (d) [dict addEntriesFromDictionary:d]; CFRelease(keys); }
     }
     return dict;
 }
 static BOOL SBBool(NSDictionary *d, NSString *k) { id v=d[k]; return ([v isKindOfClass:[NSNumber class]]||[v isKindOfClass:[NSString class]]) ? [v boolValue] : NO; } // 类型守卫:损坏 plist 的数组/字典值 boolValue 会抛异常崩 SpringBoard
 // 沙盒进程(相册/第三方App/设置)读不到 jbroot 偏好文件,cfprefsd 也拒绝
-// 跨域读 com.wkk.systembox,开关门控恒 NO 是相册/输入法/OLED 全失效根因。
+// 跨域读 com.systembox,开关门控恒 NO 是相册/输入法/OLED 全失效根因。
 // Darwin notify state 跨沙盒可读:SpringBoard/设置页发布开关位掩码,
 // 沙盒侧读掩码覆盖。bit63 为有效位,0 表示从未发布。
 static NSArray<NSString *> *SBXGateKeys(void) {
@@ -383,11 +383,11 @@ static void SBXPublishGateMask(NSDictionary *d) {
     // 常驻天然做持有者。
     static int maskToken = -1;
     if (maskToken == -1 &&
-        notify_register_check("com.wkk.systembox.gates", &maskToken) != NOTIFY_STATUS_OK)
+        notify_register_check("com.systembox.gates", &maskToken) != NOTIFY_STATUS_OK)
         maskToken = -1;
     if (maskToken != -1) {
         notify_set_state(maskToken, mask);
-        notify_post("com.wkk.systembox.gates");
+        notify_post("com.systembox.gates");
     }
     // 单键状态供独立 .m 模块(OLED/Safari)直读
     static int gateTokens[80];
@@ -404,7 +404,7 @@ static void SBXPublishGateMask(NSDictionary *d) {
                                       @"recordAnywhereEnabled",
                                       @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"autoScrollEnabled", @"recorderBubbleEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled"];
     for (NSUInteger i = 0; i < gateKeys.count; i++) {
-        NSString *name = [@"com.wkk.systembox.gate." stringByAppendingString:gateKeys[i]];
+        NSString *name = [@"com.systembox.gate." stringByAppendingString:gateKeys[i]];
         if (gateTokens[i] == -1 &&
             notify_register_check(name.UTF8String, &gateTokens[i]) != NOTIFY_STATUS_OK)
             gateTokens[i] = -1;
@@ -421,7 +421,7 @@ static void SBXPublishGateMask(NSDictionary *d) {
 static BOOL SBXReadGateMask(uint64_t *outMask) {
     static int token = -1;
     if (token == -1 &&
-        notify_register_check("com.wkk.systembox.gates", &token) != NOTIFY_STATUS_OK)
+        notify_register_check("com.systembox.gates", &token) != NOTIFY_STATUS_OK)
         token = -1;
     uint64_t state = 0;
     if (token != -1 &&
@@ -484,7 +484,7 @@ static void SBMirrorPrefsToDomain(NSDictionary *d) {
     if (![d isKindOfClass:[NSDictionary class]]) return;
     NSString *bundleID = [NSBundle mainBundle].bundleIdentifier;
     if (![bundleID isEqualToString:@"com.apple.springboard"]) return;
-    CFStringRef domain = CFSTR("com.wkk.systembox");
+    CFStringRef domain = CFSTR("com.systembox");
     NSSet<NSString *> *whitelist = SBXPrefWhitelist();
     NSMutableDictionary *filtered = [NSMutableDictionary dictionary];
     for (NSString *key in d)
@@ -692,8 +692,8 @@ BOOL SBIsDNDActive(void) {
 // 被拒回退 CC client,停录只撤实际取到的 client,恢复走
 // DNDModeSelectionService activateModeWithDetails:error:。
 static NSString *const kSBDNDClient = @"com.apple.donotdisturb.control-center.module";
-static NSString *const kSBDNDOwnClient = @"com.wkk.systembox";
-static NSString *const kSBDNDDetails = @"com.wkk.systembox.recording";
+static NSString *const kSBDNDOwnClient = @"com.systembox";
+static NSString *const kSBDNDDetails = @"com.systembox.recording";
 static NSString *const kSBDNDFallbackDetails = @"com.apple.control-center.manual-toggle";
 static NSString *const kSBDNDDefaultMode = @"com.apple.donotdisturb.mode.default";
 static NSUInteger sb_dndClientsTaken = 0;
@@ -850,7 +850,7 @@ id SBXSafeMsgSend_327e0(id obj, SEL sel) { // 同址转发
 
 // ---- 打开保护（openprotection.plist: key -> BOOL）----
 static NSString *SBXOpenProtectionPlistPath(void) {
-    return @"/var/mobile/Library/Preferences/com.wkk.systembox.openprotection.plist";
+    return @"/var/mobile/Library/Preferences/com.systembox.openprotection.plist";
 }
 static NSMutableDictionary *SBXOpenProtectionDict(void) {
     NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:
@@ -940,12 +940,12 @@ void SBOpenProtectionHaptic(void) {
 
 static BOOL SBXIsOpenProtectionItem(id item) {
     NSString *type = SBXStringValue(SBXMsg(item, @selector(type)));
-    return [type isEqualToString:@"com.wkk.systembox.openprotection.toggle"];
+    return [type isEqualToString:@"com.systembox.openprotection.toggle"];
 }
 
 // SBOpenProtectionShortcutItems 0x3d198(704B)：近似。
 // 去掉已有的本插件条目后，按当前保护态追加一条开关条目
-// （type=com.wkk.systembox.openprotection.toggle，字符串确证；标题近似）。
+// （type=com.systembox.openprotection.toggle，字符串确证；标题近似）。
 NSArray *SBOpenProtectionShortcutItems(NSArray *items, id iconView) {
     if (!sb_disableOpenProtection) return items;
     NSString *key = SBOpenProtectionKeyForIconView(iconView);
@@ -958,7 +958,7 @@ NSArray *SBOpenProtectionShortcutItems(NSArray *items, id iconView) {
     if (!itemCls) return result;
     id item = [[itemCls alloc] init];
     SBXMsgVoidId(item, @selector(setType:),
-                 @"com.wkk.systembox.openprotection.toggle");
+                 @"com.systembox.openprotection.toggle");
     BOOL enabled = SBIsOpenProtectionEnabledForKey(key);
     SBXMsgVoidId(item, @selector(setLocalizedTitle:),
                  enabled ? @"关闭打开保护" : @"开启打开保护");
@@ -1475,7 +1475,7 @@ static void SBHelper_0x4a730(id containerView) {
     [view addGestureRecognizer:gesture];
 }
 static NSString *SBXIconOrderPlistPath(void) {
-    return @"/var/mobile/Library/Preferences/com.wkk.systembox.iconorder.plist";
+    return @"/var/mobile/Library/Preferences/com.systembox.iconorder.plist";
 }
 // 图标布局备份:旧实现只在 save 时写、load 时从不刷新,且写失败静默,
 // 系统保存被注销/崩溃打断后 load 又优先系统旧状态,新布局偶尔回退。
@@ -2148,7 +2148,7 @@ static void SBXRefreshPhotosUI(void) {
     static dispatch_queue_t queue;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        queue = dispatch_queue_create("com.wkk.systembox.dnd", DISPATCH_QUEUE_SERIAL);
+        queue = dispatch_queue_create("com.systembox.dnd", DISPATCH_QUEUE_SERIAL);
         dispatch_set_target_queue(queue,
             dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
     });
@@ -3766,7 +3766,7 @@ static void sbx_sliderEditingDidEnd(id self, SEL _cmd, id sender) {
 static dispatch_queue_t SBXButtonQueue(void) {
     static dispatch_queue_t q;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ q = dispatch_queue_create("com.wkk.systembox.brightness-buttons", DISPATCH_QUEUE_SERIAL); });
+    dispatch_once(&once, ^{ q = dispatch_queue_create("com.systembox.brightness-buttons", DISPATCH_QUEUE_SERIAL); });
     return q;
 }
 static void SBXScheduleStateRecheck(id vc, NSTimeInterval optAt) {
@@ -4056,7 +4056,7 @@ static NSString *SBXFiveGAText(id text) {
 // com.apple.Preferences,只链 UIKit/Foundation+fishhook):主 dylib 含
 // SpringBoard/通知中心私有类引用,Preferences 里 dlopen 静默失败,
 // 合并版内部详情/汉化整段失效。主 dylib 不再装 fishhook/UI 钩子防双份,
-// 开关经单键 gate com.wkk.systembox.gate.internalStorageEnabled 发布。
+// 开关经单键 gate com.systembox.gate.internalStorageEnabled 发布。
 
 // KBDefault 第三方输入法优先在 KBDefault.m(已并入主 dylib),此处不重复实现。
 
@@ -5279,7 +5279,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
             // KBDefault/OledKeyboard 已并入主 dylib,各自 ctor 独立运行
             CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                 SBPreferencesPrefsChanged,
-                CFSTR("com.wkk.systembox.prefschanged"), NULL,
+                CFSTR("com.systembox.prefschanged"), NULL,
                 (CFNotificationSuspensionBehavior)4);
             return;
         }
@@ -5324,7 +5324,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
                                 [NSCharacterSet whitespaceCharacterSet]];
                         if (key.length) fields[key] = value;
                     }
-                    if ([fields[@"Package"] isEqualToString:@"com.wkk.systembox"] &&
+                    if ([fields[@"Package"] isEqualToString:@"com.systembox"] &&
                         [fields[@"Status"] isEqualToString:@"install ok installed"] &&
                         [fields[@"Maintainer"] isEqualToString:@"系统增强"]) {
                         valid = YES;
@@ -5338,7 +5338,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
         SBLoadPrefs();
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
             isPreferences ? SBPreferencesPrefsChanged : SBPrefsChanged,
-            CFSTR("com.wkk.systembox.prefschanged"), NULL,
+            CFSTR("com.systembox.prefschanged"), NULL,
             (CFNotificationSuspensionBehavior)4);
         if (isPhotos) {
             // 挂起期间错过 prefschanged 时,回前台重读偏好

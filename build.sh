@@ -59,7 +59,7 @@ chmod 755 build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib \
 
 # control 断言:无空行、四字段与版本确切
 if grep -q '^$' control; then echo "control has blank line"; exit 1; fi
-grep -qx 'Package: com.wkk.systembox' control
+grep -qx 'Package: com.systembox' control
 grep -qx 'Name: 系统增强' control
 grep -qx 'Maintainer: 系统增强' control
 grep -qx 'Architecture: iphoneos-arm64e' control
@@ -102,7 +102,7 @@ if [ -n "$priv" ]; then echo "private classrefs in SystemBox.dylib (dlopen fails
 test "$(ls build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib | wc -l)" -eq 1
 test "$(ls build/root/Library/MobileSubstrate/DynamicLibraries/*.plist | wc -l)" -eq 1
 
-DEB="com.wkk.systembox_${VER}_iphoneos-arm64e.deb"
+DEB="com.systembox_${VER}_iphoneos-arm64e.deb"
 bash scripts/pack-deb.sh build/root control "$DEB"
 python3 - "$DEB" "$VER" <<'PYEOF'
 import io, lzma, sys, tarfile
@@ -139,7 +139,7 @@ for script in ('./postinst', './prerm'):
     assert ctrl_members[script].mode & 0o777 == 0o755, f'{script} not 755'
 assert '\n\n' not in ctrl, 'blank line in packaged control'
 fields = dict(line.split(': ', 1) for line in ctrl.strip().splitlines() if ': ' in line)
-assert fields.get('Package') == 'com.wkk.systembox', fields
+assert fields.get('Package') == 'com.systembox', fields
 assert fields.get('Name') == '系统增强', fields
 assert fields.get('Maintainer') == '系统增强', fields
 assert 'Author' not in fields, fields

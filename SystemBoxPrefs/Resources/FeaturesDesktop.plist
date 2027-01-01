@@ -48,7 +48,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>rippleEnabled</string>
 			<key>label</key>
@@ -68,7 +68,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>removeWidgetBGEnabled</string>
 			<key>label</key>
@@ -88,7 +88,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>removeWidgetBGMaterialEnabled</string>
 			<key>label</key>
@@ -108,7 +108,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>removeWidgetBGDarkEnabled</string>
 			<key>label</key>
@@ -128,7 +128,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>evanescoEnabled</string>
 			<key>label</key>
@@ -148,7 +148,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>appBadgeEnabled</string>
 			<key>label</key>
@@ -168,7 +168,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>explosiveIconsEnabled</string>
 			<key>label</key>
@@ -188,7 +188,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>oledDarkModeEnabled</string>
 			<key>label</key>
@@ -208,7 +208,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>enableFolder4x4</string>
 			<key>label</key>
@@ -222,7 +222,7 @@
 			<key>default</key>
 			<string>0.85</string>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>folderPreviewIconScale</string>
 			<key>keyboardType</key>
@@ -246,7 +246,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>saveIconLayout</string>
 			<key>label</key>
@@ -266,7 +266,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>dockReflectionUltraClearEnabled</string>
 			<key>label</key>
@@ -280,7 +280,7 @@
 			<key>default</key>
 			<string>0</string>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>dockReflectionUltraClearSpacingOffset</string>
 			<key>keyboardType</key>
@@ -304,7 +304,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>gracefulCloseFolder</string>
 			<key>label</key>
@@ -324,7 +324,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>widgetMultiItemDrag</string>
 			<key>label</key>
@@ -344,7 +344,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>folderMultiItemDrag</string>
 			<key>label</key>
@@ -364,7 +364,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>folderExpandedTitleEnabled</string>
 			<key>label</key>
@@ -378,7 +378,7 @@
 			<key>default</key>
 			<integer>0</integer>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>detail</key>
 			<string>PSListItemsController</string>
 			<key>key</key>
@@ -412,7 +412,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>hideFolderTitleBackground</string>
 			<key>label</key>
@@ -432,7 +432,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>disableAppLibrary</string>
 			<key>label</key>
@@ -452,7 +452,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>hideDesktopSearchPill</string>
 			<key>label</key>
@@ -472,7 +472,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>disableTodayViewEditButton</string>
 			<key>label</key>
@@ -492,7 +492,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>disableOpenProtection</string>
 			<key>label</key>
@@ -512,7 +512,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>touch3DAcceleration</string>
 			<key>label</key>

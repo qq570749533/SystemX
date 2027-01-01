@@ -48,7 +48,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>magSafeChargingAnimation</string>
 			<key>label</key>
@@ -68,7 +68,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>autoLockEnabled</string>
 			<key>label</key>
@@ -120,7 +120,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>tvLockEnabled</string>
 			<key>label</key>
@@ -140,7 +140,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>moreLinesNotificationsEnabled</string>
 			<key>label</key>
@@ -160,7 +160,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>notificationGroupCountEnabled</string>
 			<key>label</key>
@@ -180,7 +180,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>oneNotificationListEnabled</string>
 			<key>label</key>
@@ -200,7 +200,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>notiflyxEnabled</string>
 			<key>label</key>
@@ -220,7 +220,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>exactTimeNotificationsEnabled</string>
 			<key>label</key>
@@ -240,7 +240,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>swipeAwayNowPlayingEnabled</string>
 			<key>label</key>
@@ -260,7 +260,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>twoFingerDoubleTapClearNotifications</string>
 			<key>label</key>
@@ -280,7 +280,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>lockScreenBottomCornersEnabled</string>
 			<key>label</key>
@@ -294,7 +294,7 @@
 			<key>default</key>
 			<string>60</string>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>lockScreenBottomCornerRadius</string>
 			<key>keyboardType</key>
@@ -318,7 +318,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>noLockAfterRespring</string>
 			<key>label</key>
@@ -338,7 +338,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>lockScreenTimeSeconds</string>
 			<key>label</key>
@@ -358,7 +358,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>disableLockScreenTodayView</string>
 			<key>label</key>
@@ -378,7 +378,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>disableLockScreenChargingWake</string>
 			<key>label</key>
@@ -398,7 +398,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>hideBannerNotificationBadges</string>
 			<key>label</key>

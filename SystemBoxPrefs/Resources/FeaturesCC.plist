@@ -48,7 +48,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>brightnessEnhanceEnabled</string>
 			<key>label</key>
@@ -68,7 +68,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>ringVolumeEnabled</string>
 			<key>label</key>
@@ -88,7 +88,7 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>ccMuteModuleEnabled</string>
 			<key>label</key>
@@ -100,7 +100,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>模仿 iOS 27 系统状态栏信号、Wi-Fi 与电池样式。</string>
+			<string>只模仿 iOS 27 电池样式，信号与 Wi-Fi 保持原生。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -108,11 +108,11 @@
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>ios27StatusBarEnabled</string>
 			<key>label</key>
-			<string>iOS27状态栏</string>
+			<string>iOS27状态栏电池</string>
 			<key>systemImage</key>
 			<string>antenna.radiowaves.left.and.right</string>
 		</dict>
@@ -128,7 +128,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>fiveGAEnabled</string>
 			<key>label</key>
@@ -148,7 +148,7 @@
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>controlCenterPercentEnabled</string>
 			<key>label</key>
@@ -168,7 +168,7 @@
 			<key>default</key>
 			<string>0</string>
 			<key>defaults</key>
-			<string>com.wkk.systembox</string>
+			<string>com.systembox</string>
 			<key>key</key>
 			<string>fakeBatteryPercent</string>
 			<key>keyboardType</key>

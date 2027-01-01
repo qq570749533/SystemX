@@ -18,7 +18,7 @@ static NSDictionary<NSString *, NSNumber *> *mt2GateCache;
 static void MT2ReloadGates(void) {
     NSMutableDictionary<NSString *, NSNumber *> *cache =
         [NSMutableDictionary dictionary];
-    NSString *plistPath = @"/var/mobile/Library/Preferences/com.wkk.systembox.plist";
+    NSString *plistPath = @"/var/mobile/Library/Preferences/com.systembox.plist";
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
     [paths addObject:[@"/var/jb" stringByAppendingString:plistPath]];
     for (NSString *entry in [[NSFileManager defaultManager]
@@ -44,7 +44,7 @@ static void MT2ReloadGates(void) {
         if (!tokens) tokens = [NSMutableDictionary dictionary];
         int token = tokens[key] ? tokens[key].intValue : -1;
         if (token == -1) {
-            NSString *name = [@"com.wkk.systembox.gate." stringByAppendingString:key];
+            NSString *name = [@"com.systembox.gate." stringByAppendingString:key];
             if (notify_register_check(name.UTF8String, &token) != NOTIFY_STATUS_OK)
                 token = -1;
             if (token != -1) tokens[key] = @(token); // 注册失败不缓存,下次重试
@@ -171,8 +171,8 @@ static IMP mt2OrigBadgePrepare, mt2OrigBadgeConfigure, mt2OrigBadgeConfigureAnim
 static IMP mt2OrigSetBadgeValue, mt2OrigRemoteBadge, mt2OrigIconSetBadge;
 static void MT2CleanBadgeView(id view) {
     if (![view isKindOfClass:[UIView class]]) return;
-    [[(UIView *)view layer] removeAnimationForKey:@"com.wkk.systembox.badge.pop"];
-    [[(UIView *)view layer] removeAnimationForKey:@"com.wkk.systembox.badge.pop.scale"];
+    [[(UIView *)view layer] removeAnimationForKey:@"com.systembox.badge.pop"];
+    [[(UIView *)view layer] removeAnimationForKey:@"com.systembox.badge.pop.scale"];
     [(UIView *)view setHidden:NO];
     [(UIView *)view setAlpha:1];
 }
@@ -267,8 +267,8 @@ static void MT2ClearBadges(void) {
     }
     mt2InsideClear = NO;
     for (UIView *badgeView in [mt2PoppingBadges allObjects]) {
-        [[badgeView layer] removeAnimationForKey:@"com.wkk.systembox.badge.pop"];
-        [[badgeView layer] removeAnimationForKey:@"com.wkk.systembox.badge.pop.scale"];
+        [[badgeView layer] removeAnimationForKey:@"com.systembox.badge.pop"];
+        [[badgeView layer] removeAnimationForKey:@"com.systembox.badge.pop.scale"];
         if (badgeView.window) badgeView.hidden = YES;
     }
     [mt2PoppingBadges removeAllObjects];
@@ -439,7 +439,7 @@ static void MT2StopFollow(BOOL springBack) {
                 CGPointMake(icon.layer.transform.m41, icon.layer.transform.m42)];
             anim.toValue = [NSValue valueWithCGPoint:CGPointZero];
             anim.duration = anim.settlingDuration;
-            [icon.layer addAnimation:anim forKey:@"com.wkk.systembox.ripple.back"];
+            [icon.layer addAnimation:anim forKey:@"com.systembox.ripple.back"];
             MT2ApplyFollowItem(item, CGPointZero); // 精确还原原 transform
         }
     }
@@ -549,8 +549,8 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
             anim.fillMode = kCAFillModeBackwards;
             anim.calculationMode = kCAAnimationLinear;
             [icon.layer addAnimation:anim forKey:axis == 0
-                ? @"com.wkk.systembox.ripple.follow.x"
-                : @"com.wkk.systembox.ripple.follow.y"];
+                ? @"com.systembox.ripple.follow.x"
+                : @"com.systembox.ripple.follow.y"];
         }
         MT2ApplyFollowItem(item, CGPointZero);
     }
@@ -569,14 +569,14 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
         scale.fillMode = kCAFillModeForwards; scale.removedOnCompletion = NO;
         scale.timingFunction = [CAMediaTimingFunction
             functionWithName:kCAMediaTimingFunctionEaseOut];
-        [badge.layer addAnimation:scale forKey:@"com.wkk.systembox.badge.pop.scale"];
+        [badge.layer addAnimation:scale forKey:@"com.systembox.badge.pop.scale"];
         CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
         fade.fromValue = @(badge.alpha); fade.toValue = @0;
         fade.duration = 0.25; fade.beginTime = now + delay;
         fade.fillMode = kCAFillModeForwards; fade.removedOnCompletion = NO;
         fade.timingFunction = [CAMediaTimingFunction
             functionWithName:kCAMediaTimingFunctionEaseOut];
-        [badge.layer addAnimation:fade forKey:@"com.wkk.systembox.badge.pop"];
+        [badge.layer addAnimation:fade forKey:@"com.systembox.badge.pop"];
         total = MAX(total, delay + 0.25);
     }
     if (settle > 0 || items.count) {
@@ -1906,7 +1906,7 @@ __attribute__((constructor)) static void MT2Init(void) {
             return;
         MT2ReloadGates();
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
-            NULL, MT2PrefsChanged, CFSTR("com.wkk.systembox.prefschanged"), NULL,
+            NULL, MT2PrefsChanged, CFSTR("com.systembox.prefschanged"), NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
         MT2InstallAll();
         if ([bundleID isEqualToString:@"com.apple.camera"]) {

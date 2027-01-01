@@ -104,8 +104,8 @@ static NSString *jbroot(NSString *path) {
     return firstCandidate ?: path;
 }
 
-static NSString *const kSBPrefsPath = @"/var/mobile/Library/Preferences/com.wkk.systembox.plist";
-static NSString *const kSBPrefsChanged = @"com.wkk.systembox.prefschanged";
+static NSString *const kSBPrefsPath = @"/var/mobile/Library/Preferences/com.systembox.plist";
+static NSString *const kSBPrefsChanged = @"com.systembox.prefschanged";
 
 // ---------- Shared helpers (static functions in the original) ----------
 
@@ -178,7 +178,7 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
     // 只能经 cfprefsd 读域;只写文件会让 cfprefsd 缓存停在旧值,
     // 表现为相册功能全失效(SpringBoard 直读文件不受影响)
     {
-        CFStringRef domain = CFSTR("com.wkk.systembox");
+        CFStringRef domain = CFSTR("com.systembox");
         NSMutableArray<NSString *> *keysToRemove = [NSMutableArray array];
         CFArrayRef domainKeys = CFPreferencesCopyKeyList(domain,
             kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
@@ -232,11 +232,11 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
         // token 静态持有不 cancel(设置进程退出后由 SpringBoard 持有重发)
         static int maskToken = -1;
         if (maskToken == -1 &&
-            notify_register_check("com.wkk.systembox.gates", &maskToken) != NOTIFY_STATUS_OK)
+            notify_register_check("com.systembox.gates", &maskToken) != NOTIFY_STATUS_OK)
             maskToken = -1;
         if (maskToken != -1) {
             notify_set_state(maskToken, mask);
-            notify_post("com.wkk.systembox.gates");
+            notify_post("com.systembox.gates");
         }
         static int gateTokens[128];
         static BOOL gateTokensInit = NO;
@@ -251,7 +251,7 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
                                             @"hideUpdateEraseEnabled",
                                             @"recordAnywhereEnabled", @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"autoScrollEnabled", @"recorderBubbleEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled"];
         for (NSUInteger i = 0; i < singleKeys.count && i < 128; i++) {
-            NSString *name = [@"com.wkk.systembox.gate." stringByAppendingString:singleKeys[i]];
+            NSString *name = [@"com.systembox.gate." stringByAppendingString:singleKeys[i]];
             id v = prefs[singleKeys[i]];
             BOOL on = v ? (([v isKindOfClass:[NSNumber class]] ||
                        [v isKindOfClass:[NSString class]]) && [v boolValue])
@@ -816,7 +816,7 @@ static const NSInteger kSBXLoopRepeat = 8;
 }
 
 // 0x420c — anti-tamper / provenance check, Root page only, on every appearance.
-// Reads the first readable dpkg status file, finds the com.wkk.systembox stanza,
+// Reads the first readable dpkg status file, finds the com.systembox stanza,
 // and enables interaction only if Status/Author/Maintainer match exactly.
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
@@ -872,7 +872,7 @@ static const NSInteger kSBXLoopRepeat = 8;
                 fields[key] = value;
                 lastKey = key;
             }
-            if ([fields[@"Package"] isEqualToString:@"com.wkk.systembox"] &&
+            if ([fields[@"Package"] isEqualToString:@"com.systembox"] &&
                 [fields[@"Status"] isEqualToString:@"install ok installed"] &&
                 [fields[@"Maintainer"] isEqualToString:@"系统增强"]) {
                 valid = YES;

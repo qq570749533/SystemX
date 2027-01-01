@@ -12,7 +12,7 @@
 static BOOL RROn(void) {
     static int token = -1;
     if (token == -1 &&
-        notify_register_check("com.wkk.systembox.gate.recordAnywhereEnabled",
+        notify_register_check("com.systembox.gate.recordAnywhereEnabled",
                               &token) != NOTIFY_STATUS_OK)
         token = -1;
     uint64_t state = 0;
@@ -75,7 +75,7 @@ __attribute__((constructor)) static void RRInit(void) {
     @autoreleasepool {
         CFNotificationCenterAddObserver(
             CFNotificationCenterGetDarwinNotifyCenter(), NULL,
-            RRPrefsChanged, CFSTR("com.wkk.systembox.prefschanged"), NULL,
+            RRPrefsChanged, CFSTR("com.systembox.prefschanged"), NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
         Class session = objc_getClass("RPSystemRecordSession");
         if (session)

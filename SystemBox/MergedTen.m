@@ -26,7 +26,7 @@ static void MTReloadGates(void) {
     // 不可变快照整体替换:URLSession 等任意队列读 MTOn 不与写竞态
     NSMutableDictionary<NSString *, NSNumber *> *cache =
         [NSMutableDictionary dictionary];
-    NSString *plistPath = @"/var/mobile/Library/Preferences/com.wkk.systembox.plist";
+    NSString *plistPath = @"/var/mobile/Library/Preferences/com.systembox.plist";
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
     [paths addObject:[@"/var/jb" stringByAppendingString:plistPath]];
     for (NSString *entry in [[NSFileManager defaultManager]
@@ -53,7 +53,7 @@ static void MTReloadGates(void) {
         if (!tokens) tokens = [NSMutableDictionary dictionary];
         int token = tokens[key] ? tokens[key].intValue : -1;
         if (token == -1) {
-            NSString *name = [@"com.wkk.systembox.gate." stringByAppendingString:key];
+            NSString *name = [@"com.systembox.gate." stringByAppendingString:key];
             if (notify_register_check(name.UTF8String, &token) != NOTIFY_STATUS_OK)
                 token = -1;
             if (token != -1) tokens[key] = @(token); // 注册失败不缓存,下次重试
@@ -865,7 +865,7 @@ __attribute__((constructor)) static void MTInit(void) {
     @autoreleasepool {
         MTReloadGates();
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
-            NULL, MTPrefsChanged, CFSTR("com.wkk.systembox.prefschanged"), NULL,
+            NULL, MTPrefsChanged, CFSTR("com.systembox.prefschanged"), NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
         MTInstallAll();
         _dyld_register_func_for_add_image(MTImageAdded);

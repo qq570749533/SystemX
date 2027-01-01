@@ -20,7 +20,7 @@
 static BOOL SBXKBEnabled(void) {
     static int gateToken = -1;
     if (gateToken == -1 &&
-        notify_register_check("com.wkk.systembox.gate.kbDefaultEnabled", &gateToken) != NOTIFY_STATUS_OK)
+        notify_register_check("com.systembox.gate.kbDefaultEnabled", &gateToken) != NOTIFY_STATUS_OK)
         gateToken = -1;
     uint64_t gateState = 0;
     if (gateToken != -1 &&

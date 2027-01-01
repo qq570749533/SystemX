@@ -462,11 +462,28 @@ static NSString *MM3FormatTime(double seconds) {
         if (CMTIME_IS_VALID(t) && !CMTIME_IS_INDEFINITE(t))
             duration = CMTimeGetSeconds(t);
     }
+    if (!(duration > 0.25)) { // item 未就绪退 asset.duration
+        id asset = MM3Prop(item, @"asset");
+        if (asset && [asset respondsToSelector:@selector(duration)]) {
+            CMTime t = ((CMTime (*)(id, SEL))objc_msgSend)(asset, @selector(duration));
+            if (CMTIME_IS_VALID(t) && !CMTIME_IS_INDEFINITE(t))
+                duration = CMTimeGetSeconds(t);
+        }
+    }
     if (!(duration > 0.25)) return NO;
+    // presentationSize 是 AVPlayerItem 的属性,AVPlayerLayer 没有:
+    // 旧版向 layer 要它恒为零、候选恒被拒,进度条永不出现(多轮无效根因)。
+    // 改从 item 取,未就绪退 layer.videoRect / bounds。
     CGSize pres = CGSizeZero;
-    if ([layer respondsToSelector:@selector(presentationSize)])
+    if ([item respondsToSelector:@selector(presentationSize)])
         pres = ((CGSize (*)(id, SEL))objc_msgSend)(
-            layer, @selector(presentationSize));
+            item, @selector(presentationSize));
+    if (!(pres.width > 1.0 && pres.height > 1.0) &&
+        [layer respondsToSelector:@selector(videoRect)])
+        pres = ((CGRect (*)(id, SEL))objc_msgSend)(
+            layer, @selector(videoRect)).size;
+    if (!(pres.width > 1.0 && pres.height > 1.0))
+        pres = layer.bounds.size;
     if (!(pres.width > 1.0 && pres.height > 1.0)) return NO;
     for (CALayer *l = layer; l; l = l.superlayer) {
         if (l.hidden || l.opacity <= 0.02f) return NO;
@@ -513,6 +530,13 @@ static NSString *MM3FormatTime(double seconds) {
 
 - (void)scanAndUpdate {
     self.lastScan = [NSDate timeIntervalSinceReferenceDate];
+    // timer 常驻扫描时也节流重读门控:初始缓存若锁死显式关,
+    // 只靠 requestRefresh 永远醒不过来。
+    static NSTimeInterval lastGateReload = 0;
+    if (self.lastScan - lastGateReload >= 2.0) {
+        lastGateReload = self.lastScan;
+        MMGateReload();
+    }
     if (!MMOn(@"slideshowProgressEnabled")) { [self hideOnly]; return; }
     CALayer *best = nil;
     CGFloat bestArea = 0;
@@ -2083,14 +2107,14 @@ __attribute__((constructor)) static void MM3Init(void) {
         dispatch_async(dispatch_get_main_queue(), ^{ MMInstallMore3(); });
         CFNotificationCenterAddObserver(
             CFNotificationCenterGetDarwinNotifyCenter(), NULL,
-            MM3PrefsChanged, CFSTR("com.wkk.systembox.prefschanged"), NULL,
+            MM3PrefsChanged, CFSTR("com.systembox.prefschanged"), NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
         // 单键 gate 发布也监听:注销后 SpringBoard 重发 gate 状态,
         // renderer 收到即重读,不等下一次 layout/渲染周期。
         CFStringRef gateNames[] = {
-            CFSTR("com.wkk.systembox.gate.removeWidgetBGEnabled"),
-            CFSTR("com.wkk.systembox.gate.removeWidgetBGMaterialEnabled"),
-            CFSTR("com.wkk.systembox.gate.removeWidgetBGDarkEnabled")};
+            CFSTR("com.systembox.gate.removeWidgetBGEnabled"),
+            CFSTR("com.systembox.gate.removeWidgetBGMaterialEnabled"),
+            CFSTR("com.systembox.gate.removeWidgetBGDarkEnabled")};
         for (int i = 0; i < 3; i++)
             CFNotificationCenterAddObserver(
                 CFNotificationCenterGetDarwinNotifyCenter(), NULL,
