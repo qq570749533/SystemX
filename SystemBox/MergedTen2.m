@@ -340,7 +340,7 @@ static NSArray<NSDictionary *> *MT2IconOffsets(UIView *scrollView, BOOL windowCe
     NSMutableArray *icons = [NSMutableArray array];
     NSMutableArray *badges = [NSMutableArray array];
     // 只在目标桌面 scrollView 内收集,不扫全窗口(文件夹/Dock 不误伤)
-    UIView *root = scrollView;
+    UIScrollView *root = (UIScrollView *)scrollView;
     MT2CollectViews(root, 0, icons, badges);
     if (badgesOut) [badgesOut addObjectsFromArray:badges];
     (void)windowCenter;
