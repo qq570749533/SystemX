@@ -165,7 +165,28 @@ static NSString *MM3FormatTime(double seconds) {
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
     return CGRectContainsPoint(CGRectInset(self.bounds, -20.0, -14.0), point);
 }
+// 图1原版:轨道加粗(约5pt),不是系统细轨道。
+- (CGRect)trackRectForBounds:(CGRect)bounds {
+    CGRect r = [super trackRectForBounds:bounds];
+    r.origin.y = CGRectGetMidY(bounds) - 2.5;
+    r.size.height = 5.0;
+    return r;
+}
 @end
+// 图1原版大白圆钮(约28pt)。
+static UIImage *MM3ThumbImage(void) {
+    static UIImage *img;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CGFloat d = 28.0;
+        UIGraphicsBeginImageContextWithOptions(CGSizeMake(d, d), NO, 0);
+        [[UIColor whiteColor] setFill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, d, d)] fill];
+        img = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+    });
+    return img;
+}
 
 @interface MM3SlideshowManager : NSObject
 @property (nonatomic, strong) UIView *container;
@@ -210,14 +231,15 @@ static NSString *MM3FormatTime(double seconds) {
 - (void)buildBarIfNeeded {
     if (self.container) return;
     UIView *bar = [[UIView alloc] initWithFrame:CGRectZero];
-    bar.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.46];
-    bar.layer.cornerRadius = 12.0;
+    // 图1原版:深色大胶囊(高56/圆角28/黑55%),左右时间+大白圆钮。
+    bar.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.55];
+    bar.layer.cornerRadius = 28.0;
     bar.layer.masksToBounds = YES;
     bar.autoresizingMask = UIViewAutoresizingFlexibleWidth |
                            UIViewAutoresizingFlexibleTopMargin;
     bar.hidden = YES;
 
-    UIFont *font = [UIFont monospacedDigitSystemFontOfSize:11.0
+    UIFont *font = [UIFont monospacedDigitSystemFontOfSize:15.0
                                                     weight:UIFontWeightMedium];
     UILabel *cur = [[UILabel alloc] initWithFrame:CGRectZero];
     cur.font = font;
@@ -238,6 +260,9 @@ static NSString *MM3FormatTime(double seconds) {
     slider.maximumTrackTintColor =
         [[UIColor whiteColor] colorWithAlphaComponent:0.32];
     slider.thumbTintColor = [UIColor whiteColor];
+    [slider setThumbImage:MM3ThumbImage() forState:UIControlStateNormal];
+    [slider setThumbImage:MM3ThumbImage()
+                 forState:UIControlStateHighlighted];
     [slider addTarget:self action:@selector(sliderTouchDown:)
         forControlEvents:UIControlEventTouchDown];
     [slider addTarget:self action:@selector(sliderValueChanged:)
@@ -278,11 +303,11 @@ static NSString *MM3FormatTime(double seconds) {
     CGFloat x = safe.left + 14.0;
     CGFloat width = w - safe.left - safe.right - 28.0;
     self.container.frame =
-        CGRectMake(x, h - safe.bottom - bottomGap - 44.0, width, 44.0);
+        CGRectMake(x, h - safe.bottom - bottomGap - 56.0, width, 56.0);
     CGFloat bw = CGRectGetWidth(self.container.bounds);
-    self.currentLabel.frame = CGRectMake(12.0, 6.0, 42.0, 32.0);
-    self.totalLabel.frame = CGRectMake(bw - 54.0, 6.0, 42.0, 32.0);
-    self.slider.frame = CGRectMake(60.0, 6.0, bw - 120.0, 32.0);
+    self.currentLabel.frame = CGRectMake(20.0, 12.0, 48.0, 32.0);
+    self.totalLabel.frame = CGRectMake(bw - 68.0, 12.0, 48.0, 32.0);
+    self.slider.frame = CGRectMake(76.0, 12.0, bw - 152.0, 32.0);
     self.container.alpha = 1;
     self.container.userInteractionEnabled = YES;
     self.container.layer.zPosition = 9999;

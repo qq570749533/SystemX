@@ -734,6 +734,7 @@ static void MMInstallAutoScroll(void) {
 static IMP mmOrigSetToolbarItems, mmOrigPiPSupported;
 static __weak id mmBarsController; // PUOneUpBarsController 弱引用
 static char mmKeyPlayerVC;
+static char mmKeyPiPFlexSpace;
 static void MMPlayInAVPlayer(id self, SEL _cmd) {
     if (!MMOn(@"avPhotosPiPEnabled")) return;
     id bars = mmBarsController;
@@ -821,10 +822,14 @@ static void MMSetToolbarItems(id self, SEL _cmd, NSArray *items) {
             NSMutableArray *mutable = [items mutableCopy];
             [mutable removeObjectsAtIndexes:[mutable
                 indexesOfObjectsPassingTest:^BOOL(id item, NSUInteger idx, BOOL *stop) {
-                    return [item isKindOfClass:[UIBarButtonItem class]] &&
-                        ((UIBarButtonItem *)item).target == self &&
-                        ((UIBarButtonItem *)item).action ==
-                            @selector(mm_playInAVPlayer);
+                    if (![item isKindOfClass:[UIBarButtonItem class]])
+                        return NO;
+                    UIBarButtonItem *bi = (UIBarButtonItem *)item;
+                    // 连我们加的弹性间距一起删,不留空档
+                    if (objc_getAssociatedObject(bi, &mmKeyPiPFlexSpace))
+                        return YES;
+                    return bi.target == self &&
+                        bi.action == @selector(mm_playInAVPlayer);
                 }]];
             result = mutable;
         } else if (MMOn(@"avPhotosPiPEnabled") && showing && !alreadyHasPiP) {
@@ -834,6 +839,14 @@ static void MMSetToolbarItems(id self, SEL _cmd, NSArray *items) {
                         style:UIBarButtonItemStylePlain
                        target:self
                        action:@selector(mm_playInAVPlayer)];
+            // 图1原版工具栏均匀分布:画中画前加弹性间距,与其它
+            // 图标等距;旧版直接追加,删除/画中画挤在一起(图3)。
+            UIBarButtonItem *flex = [[UIBarButtonItem alloc]
+                initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace
+                                     target:nil action:nil];
+            objc_setAssociatedObject(flex, &mmKeyPiPFlexSpace, @YES,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [mutable addObject:flex];
             [mutable addObject:pipItem];
             result = mutable;
         }

@@ -344,8 +344,16 @@ static void MM2InstallTVLock(void) {
 // 按钮、录制快速手电、录制计时毫秒 mode3。模式筛选惰性不做(原包该项
 // 本就无实际效果,此处不实现)。全部 hook 内判 psCameraEnabled,关走 orig。
 
-static IMP camOrigAspectRatio;      // -_aspectRatioForMode:(NSInteger) -> NSInteger
-static IMP camOrigAspectRatioDev;   // -_aspectRatioForMode:devicePosition: -> NSInteger
+static IMP camOrigSetViewportFrame; // CAMPreviewView -setViewportFrame:(CGRect)
+static IMP camOrigSetOverlayFrame;  // CAMPreviewView -setOverlayFrame:(CGRect)
+static IMP camOrigReticleInsets;    // CAMViewfinderReticleView -setViewportTopInset:bottomInset:animated:
+static IMP camOrigReticleLayout;    // CAMViewfinderReticleView -layoutSubviews
+static IMP camOrigReticleMaterial;  // CAMViewfinderReticleView -_updateMaterialOpacityWithDuration:
+static IMP camOrigReticleSetMaterial;// CAMViewfinderReticleView -setMaterial:withDuration:
+static IMP camOrigSetVideoPreviewLayer; // CAMVideoPreviewView -setVideoPreviewLayer:(id)
+static IMP camOrigSetPreviewAspectMode; // CAMVideoPreviewView -setPreviewViewAspectMode:(NSInteger)
+static IMP camOrigUpdateAspectSublayers;// CAMVideoPreviewView -_updateAspectModeForSublayers
+static IMP camOrigVideoPreviewLayout;   // CAMVideoPreviewView -layoutSubviews
 static IMP camOrigShowControlsCfg;  // -_showControlsForGraphConfiguration:animated:
 static IMP camOrigShowControlsMode; // -_showControlsForMode:device:animated:
 static IMP camOrigHideControlsCfg;  // -_hideControlsForGraphConfiguration:animated:
@@ -421,26 +429,116 @@ static BOOL MM2IsRecording(id vc, BOOL *found) {
 
 #pragma mark 全屏 / 双击切镜头 / 快门声
 
-static NSInteger MM2AspectRatio(id self, SEL _cmd, NSInteger mode) {
-    // 16:9 并入相机增强总开关。原版 pfFullScreenMode 恒返回枚举4
-    // (全屏,真机表现为全屏预览不是 16:9);16:9 是枚举3,开恒返回3,
-    // 关走 orig 恢复原比例。
-    if (MM2CamOn()) return 3;
-    if (camOrigAspectRatio)
-        return ((NSInteger (*)(id, SEL, NSInteger))camOrigAspectRatio)
-            (self, _cmd, mode);
-    return 4;
+// 全屏16:9照 camerafullscreen 1.0.3+fix1 原版机制(逆向实锤):
+// ①默认16:9画幅:photoModeAspectRatioCrop!=2 时调
+//   _handleUserChangedToAspectRatioCrop:2(枚举2=16:9,不是旧版猜的
+//   _aspectRatioForMode: 返回3,那个选择器原版根本不钩);
+// ②全屏取景:CAMPreviewView viewport/overlay frame 扩到 bounds、
+//   CAMViewfinderReticleView 上下 inset 清零+隐藏 __topMaskingView/
+//   __bottomMaskingView 遮罩、CAMVideoPreviewView 的
+//   videoPreviewLayer videoGravity=ResizeAspectFill(关时恢复
+//   ResizeAspect)。开关关全部走 orig/恢复,不残留。
+static BOOL mm2Aspect169Applied;
+static void MM2ApplyAspect169(id vc) {
+    if (!MM2CamOn()) { mm2Aspect169Applied = NO; return; }
+    if (mm2Aspect169Applied) return;
+    @try {
+        SEL getSel = NSSelectorFromString(@"photoModeAspectRatioCrop");
+        SEL setSel = NSSelectorFromString(
+            @"_handleUserChangedToAspectRatioCrop:");
+        if (![vc respondsToSelector:setSel]) return;
+        NSInteger cur = 0;
+        if ([vc respondsToSelector:getSel])
+            cur = ((NSInteger (*)(id, SEL))objc_msgSend)(vc, getSel);
+        if (cur != 2)
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(vc, setSel, 2);
+        mm2Aspect169Applied = YES;
+    } @catch (__unused NSException *e) {}
 }
-// iOS 16.5 实际选择器是两参版 _aspectRatioForMode:devicePosition:
-// (iOS 17 头文件实锤);只钩一参版等于没钩,是 16:9 无效根因。
-// 两参都钩,哪版系统有哪个生效哪个。
-static NSInteger MM2AspectRatioDev(id self, SEL _cmd, NSInteger mode,
-                                   NSInteger devicePosition) {
-    if (MM2CamOn()) return 3;
-    if (camOrigAspectRatioDev)
-        return ((NSInteger (*)(id, SEL, NSInteger, NSInteger))
-                    camOrigAspectRatioDev)(self, _cmd, mode, devicePosition);
-    return 3;
+static void MM2ApplyPreviewGravity(id videoPreviewView) {
+    if (!videoPreviewView) return;
+    @try {
+        id layer = MM2KVC(videoPreviewView,
+                          @[@"videoPreviewLayer", @"_videoPreviewLayer"]);
+        if (!layer) return;
+        SEL sel = NSSelectorFromString(@"setVideoGravity:");
+        if (![layer respondsToSelector:sel]) return;
+        // AVLayerVideoGravityResizeAspectFill / ResizeAspect 字面量
+        NSString *gravity = MM2CamOn()
+            ? @"AVLayerVideoGravityResizeAspectFill"
+            : @"AVLayerVideoGravityResizeAspect";
+        ((void (*)(id, SEL, id))objc_msgSend)(layer, sel, gravity);
+    } @catch (__unused NSException *e) {}
+}
+static void MM2HideReticleMasks(id reticle) {
+    if (!MM2CamOn() || !reticle) return;
+    for (NSString *key in @[@"__topMaskingView", @"__bottomMaskingView"]) {
+        id mask = MM2KVC(reticle, @[key]);
+        if ([mask isKindOfClass:[UIView class]])
+            ((UIView *)mask).hidden = YES;
+    }
+}
+static void MM2SetViewportFrame(id self, SEL _cmd, CGRect frame) {
+    if (MM2CamOn() && [self isKindOfClass:[UIView class]])
+        frame = [(UIView *)self bounds];
+    if (camOrigSetViewportFrame)
+        ((void (*)(id, SEL, CGRect))camOrigSetViewportFrame)
+            (self, _cmd, frame);
+}
+static void MM2SetOverlayFrame(id self, SEL _cmd, CGRect frame) {
+    if (MM2CamOn() && [self isKindOfClass:[UIView class]])
+        frame = [(UIView *)self bounds];
+    if (camOrigSetOverlayFrame)
+        ((void (*)(id, SEL, CGRect))camOrigSetOverlayFrame)
+            (self, _cmd, frame);
+}
+static void MM2ReticleInsets(id self, SEL _cmd, double top, double bottom,
+                             BOOL animated) {
+    if (MM2CamOn()) { top = 0; bottom = 0; }
+    if (camOrigReticleInsets)
+        ((void (*)(id, SEL, double, double, BOOL))camOrigReticleInsets)
+            (self, _cmd, top, bottom, animated);
+    MM2HideReticleMasks(self);
+}
+static void MM2ReticleLayout(id self, SEL _cmd) {
+    if (camOrigReticleLayout)
+        ((void (*)(id, SEL))camOrigReticleLayout)(self, _cmd);
+    MM2HideReticleMasks(self);
+}
+static void MM2ReticleMaterial(id self, SEL _cmd, double duration) {
+    if (camOrigReticleMaterial)
+        ((void (*)(id, SEL, double))camOrigReticleMaterial)
+            (self, _cmd, duration);
+    MM2HideReticleMasks(self);
+}
+static void MM2ReticleSetMaterial(id self, SEL _cmd, id material,
+                                  double duration) {
+    if (camOrigReticleSetMaterial)
+        ((void (*)(id, SEL, id, double))camOrigReticleSetMaterial)
+            (self, _cmd, material, duration);
+    MM2HideReticleMasks(self);
+}
+static void MM2SetVideoPreviewLayer(id self, SEL _cmd, id layer) {
+    if (camOrigSetVideoPreviewLayer)
+        ((void (*)(id, SEL, id))camOrigSetVideoPreviewLayer)
+            (self, _cmd, layer);
+    MM2ApplyPreviewGravity(self);
+}
+static void MM2SetPreviewAspectMode(id self, SEL _cmd, NSInteger mode) {
+    if (camOrigSetPreviewAspectMode)
+        ((void (*)(id, SEL, NSInteger))camOrigSetPreviewAspectMode)
+            (self, _cmd, mode);
+    MM2ApplyPreviewGravity(self);
+}
+static void MM2UpdateAspectSublayers(id self, SEL _cmd) {
+    if (camOrigUpdateAspectSublayers)
+        ((void (*)(id, SEL))camOrigUpdateAspectSublayers)(self, _cmd);
+    MM2ApplyPreviewGravity(self);
+}
+static void MM2VideoPreviewLayout(id self, SEL _cmd) {
+    if (camOrigVideoPreviewLayout)
+        ((void (*)(id, SEL))camOrigVideoPreviewLayout)(self, _cmd);
+    MM2ApplyPreviewGravity(self);
 }
 
 // 新增到 CAMViewfinderViewController 的方法(双击手势 target/action 与
@@ -775,18 +873,42 @@ static id MM2DynamicShutterControl(id vc) {
                                    @"_dynamicShutterControl"]);
     return nil;
 }
+// 原版暂停按钮(图2):底部左侧、与快门同排同大小的白圈暂停图标,
+// 不是旧版快门上方 47pt 小钮。布局时在 host 子树找快门控件
+// (CAMDynamicShutterControl/CUShutterButton)取其高度与中心 Y 对齐,
+// 左边距 24;找不到退 68pt、贴底。
+static UIView *MM2FindShutterView(UIView *view, UIView *exclude) {
+    for (UIView *sub in view.subviews) {
+        if (sub == exclude) continue;
+        NSString *name = NSStringFromClass([sub class]);
+        if (([name containsString:@"DynamicShutter"] ||
+             [name containsString:@"ShutterButton"]) &&
+            CGRectGetHeight(sub.bounds) >= 40.0)
+            return sub;
+        UIView *found = MM2FindShutterView(sub, exclude);
+        if (found) return found;
+    }
+    return nil;
+}
 static void MM2LayoutPauseButton(id control) {
     UIButton *button = MM2PauseButtonOf(control);
     if (![button isKindOfClass:[UIView class]]) return;
     UIView *host = (UIView *)control;
     CGRect hb = host.bounds;
-    if (hb.size.width <= 0) return;
-    // 原版 CAMBottomBar 布局:47x47,水平居中,y=maxY(bottomBar.frame)-126
-    // (bottomBar 为全高覆盖层,快门上方 126pt);超出 bounds 时钳制。
-    CGFloat y = CGRectGetMaxY(host.frame) - 126.0;
-    if (y > hb.size.height - 47.0) y = hb.size.height - 126.0;
-    if (y < 0) y = 0;
-    button.frame = CGRectMake(hb.size.width / 2.0 - 23.5, y, 47.0, 47.0);
+    if (hb.size.width <= 0 || hb.size.height <= 0) return;
+    CGFloat size = 68.0;
+    CGFloat centerY = hb.size.height - 74.0;
+    UIView *shutter = MM2FindShutterView(host, button);
+    if (shutter) {
+        CGRect sf = [shutter convertRect:shutter.bounds toView:host];
+        if (CGRectGetHeight(sf) >= 40.0 &&
+            CGRectGetMidY(sf) > hb.size.height / 2.0) {
+            size = CGRectGetHeight(sf);
+            centerY = CGRectGetMidY(sf);
+        }
+    }
+    button.frame = CGRectMake(24.0, centerY - size / 2.0, size, size);
+    button.layer.cornerRadius = size / 2.0;
     UIView *icon = [button viewWithTag:2024];
     if (icon) icon.frame = button.bounds;
 }
@@ -804,35 +926,16 @@ static void MM2EnsurePauseButton(id self, SEL _cmd) {
     @try {
         UIButton *button = MM2PauseButtonOf(self);
         if (!button) {
-            // 原版:smallShutterButtonWithLayoutStyle:(_layoutStyle?:1),
-            // 图标是 tag2024 的 UIImageView 子视图(setImage 会被快门
-            // 自身渲染盖掉,是旧版白圆无图标根因)。
-            Class shutterClass = objc_getClass("CUShutterButton");
-            NSInteger layoutStyle = 1;
-            BOOL lsFound = NO;
-            NSInteger ls = MM2KVCInt(self, @[@"_layoutStyle", @"layoutStyle"],
-                                     &lsFound);
-            if (lsFound) layoutStyle = ls;
-            SEL styledSel = NSSelectorFromString(
-                @"smallShutterButtonWithLayoutStyle:");
-            SEL smallSel = NSSelectorFromString(@"smallShutterButton");
-            if (shutterClass &&
-                [shutterClass respondsToSelector:styledSel])
-                button = ((id (*)(id, SEL, NSInteger))objc_msgSend)
-                    (shutterClass, styledSel, layoutStyle);
-            else if (shutterClass &&
-                     [shutterClass respondsToSelector:smallSel])
-                button = ((id (*)(id, SEL))objc_msgSend)(shutterClass,
-                                                          smallSel);
-            if (![button isKindOfClass:[UIButton class]]) {
-                button = [UIButton buttonWithType:UIButtonTypeCustom];
-                button.backgroundColor = [[UIColor blackColor]
-                    colorWithAlphaComponent:0.35];
-                button.layer.cornerRadius = 23.5;
-            }
+            // 图2原版:透明底白圈(边宽4)+白色暂停图标,与快门同大小。
+            button = [UIButton buttonWithType:UIButtonTypeCustom];
+            button.backgroundColor = [UIColor clearColor];
+            button.layer.borderColor = [UIColor whiteColor].CGColor;
+            button.layer.borderWidth = 4.0;
+            button.layer.cornerRadius = 34.0;
             UIImageSymbolConfiguration *cfg =
                 [UIImageSymbolConfiguration
-                    configurationWithPointSize:24.0];
+                    configurationWithPointSize:30.0
+                                        weight:UIImageSymbolWeightSemibold];
             UIImageView *icon = [[UIImageView alloc] initWithImage:
                 [UIImage systemImageNamed:@"pause.fill"
                         withConfiguration:cfg]];
@@ -843,10 +946,6 @@ static void MM2EnsurePauseButton(id self, SEL _cmd) {
             icon.tag = 2024;
             icon.frame = button.bounds;
             [button addSubview:icon];
-            SEL modeSel = NSSelectorFromString(@"setMode:");
-            if ([button respondsToSelector:modeSel])
-                ((void (*)(id, SEL, NSInteger))objc_msgSend)(button,
-                                                              modeSel, 1);
             button.exclusiveTouch = YES;
             [button addTarget:self
                        action:NSSelectorFromString(
@@ -867,8 +966,8 @@ static void MM2EnsurePauseButton(id self, SEL _cmd) {
             MM2LayoutPauseButton(hostObj);
         } else if (host) {
             CGRect hb = host.bounds;
-            button.frame = CGRectMake(hb.size.width / 2.0 - 23.5,
-                                      hb.size.height - 126.0, 47.0, 47.0);
+            button.frame = CGRectMake(24.0, hb.size.height - 108.0,
+                                      68.0, 68.0);
         }
         MM2SyncPauseButton(self);
     } @catch (__unused NSException *e) {}
@@ -886,7 +985,7 @@ static void MM2SyncPauseButton(id vc) {
     button.hidden = !show;
     button.alpha = show ? 1.0 : 0.0;
     UIImageSymbolConfiguration *cfg =
-        [UIImageSymbolConfiguration configurationWithPointSize:24.0];
+        [UIImageSymbolConfiguration configurationWithPointSize:30.0 weight:UIImageSymbolWeightSemibold];
     UIImageView *icon = (UIImageView *)[button viewWithTag:2024];
     if ([icon isKindOfClass:[UIImageView class]])
         icon.image = [UIImage systemImageNamed:
@@ -946,7 +1045,7 @@ static void MM2PauseButtonTapped(id self, SEL _cmd, id sender) {
         UIButton *button = MM2PauseButtonOf(self);
         if (button) {
             UIImageSymbolConfiguration *cfg =
-                [UIImageSymbolConfiguration configurationWithPointSize:24.0];
+                [UIImageSymbolConfiguration configurationWithPointSize:30.0 weight:UIImageSymbolWeightSemibold];
             UIImageView *icon = (UIImageView *)[button viewWithTag:2024];
             if ([icon isKindOfClass:[UIImageView class]])
                 icon.image = [UIImage systemImageNamed:
@@ -1232,7 +1331,8 @@ static void MM2ViewDidAppear(id self, SEL _cmd, BOOL animated) {
     MMGateReload(); // 重开相机读最新开关,16:9 随总开关生效/恢复
     if (camOrigViewDidAppear)
         ((void (*)(id, SEL, BOOL))camOrigViewDidAppear)(self, _cmd, animated);
-    if (!MM2CamOn()) return;
+    if (!MM2CamOn()) { mm2Aspect169Applied = NO; return; }
+    MM2ApplyAspect169(self);
     MM2EnsureDoubleTap(self);
     MM2EnsurePauseButton(self, _cmd);
     MM2EnsureTapConfigGesture(self);
@@ -1296,10 +1396,40 @@ static void MM2InstallCamera(void) {
     MMAddMethod(vc, NSSelectorFromString(@"mm2TapConfig:"),
                 (IMP)MM2TapConfig, "v@:@");
 
-    MMSwizzle(vc, NSSelectorFromString(@"_aspectRatioForMode:"),
-              (IMP)MM2AspectRatio, &camOrigAspectRatio);
-    MMSwizzle(vc, NSSelectorFromString(@"_aspectRatioForMode:devicePosition:"),
-              (IMP)MM2AspectRatioDev, &camOrigAspectRatioDev);
+    Class previewView = objc_getClass("CAMPreviewView");
+    if (previewView) {
+        MMSwizzle(previewView, NSSelectorFromString(@"setViewportFrame:"),
+                  (IMP)MM2SetViewportFrame, &camOrigSetViewportFrame);
+        MMSwizzle(previewView, NSSelectorFromString(@"setOverlayFrame:"),
+                  (IMP)MM2SetOverlayFrame, &camOrigSetOverlayFrame);
+    }
+    Class reticle = objc_getClass("CAMViewfinderReticleView");
+    if (reticle) {
+        MMSwizzle(reticle, NSSelectorFromString(
+                      @"setViewportTopInset:bottomInset:animated:"),
+                  (IMP)MM2ReticleInsets, &camOrigReticleInsets);
+        MMSwizzle(reticle, @selector(layoutSubviews),
+                  (IMP)MM2ReticleLayout, &camOrigReticleLayout);
+        MMSwizzle(reticle, NSSelectorFromString(
+                      @"_updateMaterialOpacityWithDuration:"),
+                  (IMP)MM2ReticleMaterial, &camOrigReticleMaterial);
+        MMSwizzle(reticle, NSSelectorFromString(@"setMaterial:withDuration:"),
+                  (IMP)MM2ReticleSetMaterial, &camOrigReticleSetMaterial);
+    }
+    Class videoPreview = objc_getClass("CAMVideoPreviewView");
+    if (videoPreview) {
+        MMSwizzle(videoPreview, NSSelectorFromString(@"setVideoPreviewLayer:"),
+                  (IMP)MM2SetVideoPreviewLayer, &camOrigSetVideoPreviewLayer);
+        MMSwizzle(videoPreview, NSSelectorFromString(
+                      @"setPreviewViewAspectMode:"),
+                  (IMP)MM2SetPreviewAspectMode, &camOrigSetPreviewAspectMode);
+        MMSwizzle(videoPreview, NSSelectorFromString(
+                      @"_updateAspectModeForSublayers"),
+                  (IMP)MM2UpdateAspectSublayers,
+                  &camOrigUpdateAspectSublayers);
+        MMSwizzle(videoPreview, @selector(layoutSubviews),
+                  (IMP)MM2VideoPreviewLayout, &camOrigVideoPreviewLayout);
+    }
     MMSwizzle(vc, NSSelectorFromString(
                   @"_showControlsForGraphConfiguration:animated:"),
               (IMP)MM2ShowControlsCfg, &camOrigShowControlsCfg);
