@@ -401,7 +401,7 @@ static BOOL B5DGradientShouldRamp(id a1, id a2) {
 static uintptr_t B5DGradientPlay(id self, SEL _cmd, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
     { NSInteger _ac = B5DArgcFor(self, _cmd); if (_ac >= 0) { if (_ac < 1) a1 = 0; if (_ac < 2) a2 = 0; if (_ac < 3) a3 = 0; if (_ac < 4) a4 = 0; } }
     IMP orig = B5DOrigFor(self, _cmd);
-    BOOL ramp = B5DGradientOn() && B5DGradientShouldRamp((id)a1, (id)a2);
+    BOOL ramp = B5DGradientOn() && B5DGradientShouldRamp((__bridge id)(void *)a1, (__bridge id)(void *)a2);
     if (ramp) {
         // 播放前先压到 1%(播放器已存在时),orig 后再压一次并
         // 起 timer(播放器可能由 orig 内部新建)。
@@ -695,9 +695,9 @@ static uintptr_t B5DSPMerge(id self, SEL _cmd, uintptr_t a1, uintptr_t a2, uintp
     { NSInteger _ac = B5DArgcFor(self, _cmd); if (_ac >= 0) { if (_ac < 1) a1 = 0; if (_ac < 2) a2 = 0; if (_ac < 3) a3 = 0; if (_ac < 4) a4 = 0; } }
     IMP orig = B5DOrigFor(self, _cmd);
     if (!orig) return 0;
-    id filtered = B5DFilterCollection((id)a1);
+    id filtered = B5DFilterCollection((__bridge id)(void *)a1);
     return ((uintptr_t (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t))orig)(
-        self, _cmd, (uintptr_t)filtered, a2, a3, a4);
+        self, _cmd, (uintptr_t)(__bridge void *)filtered, a2, a3, a4);
 }
 // 通用 IMP:集合参数类(reload/updateAll 等)——过滤各集合参。
 static uintptr_t B5DSPArgFilter(id self, SEL _cmd, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
@@ -708,16 +708,16 @@ static uintptr_t B5DSPArgFilter(id self, SEL _cmd, uintptr_t a1, uintptr_t a2, u
     NSMutableArray *keepAlive = [NSMutableArray array];
     for (int i = 0; i < 4; i++) {
         if (args[i] < 0x10000) continue; // 标量参原样透传
-        if (B5DIsBlock((id)args[i])) {
+        if (B5DIsBlock((__bridge id)(void *)args[i])) {
             void (^origBlock)(uintptr_t, uintptr_t, uintptr_t) =
-                (void (^)(uintptr_t, uintptr_t, uintptr_t))args[i];
+                (__bridge void (^)(uintptr_t, uintptr_t, uintptr_t))(void *)args[i];
             id wrapper = ^(uintptr_t x, uintptr_t y, uintptr_t z) {
-                origBlock(x >= 0x10000 ? (uintptr_t)B5DFilterCollection((id)x) : x, y, z);
+                origBlock(x >= 0x10000 ? (uintptr_t)(__bridge void *)B5DFilterCollection((__bridge id)(void *)x) : x, y, z);
             };
             [keepAlive addObject:wrapper]; // orig 返回前保活,防栈 block 悬垂
-            args[i] = (uintptr_t)wrapper;
+            args[i] = (uintptr_t)(__bridge void *)wrapper;
         } else {
-            args[i] = (uintptr_t)B5DFilterCollection((id)args[i]);
+            args[i] = (uintptr_t)(__bridge void *)B5DFilterCollection((__bridge id)(void *)args[i]);
         }
     }
     return ((uintptr_t (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t))orig)(
@@ -733,7 +733,7 @@ static id B5DSPGetter(id self, SEL _cmd) {
 // 通用 IMP:updateForBundleID 类——被屏蔽直接返回 nil,不调 orig。
 static uintptr_t B5DSPUpdateFor(id self, SEL _cmd, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
     { NSInteger _ac = B5DArgcFor(self, _cmd); if (_ac >= 0) { if (_ac < 1) a1 = 0; if (_ac < 2) a2 = 0; if (_ac < 3) a3 = 0; if (_ac < 4) a4 = 0; } }
-    if (a1 >= 0x10000 && B5DIsBlocked((id)a1)) return 0;
+    if (a1 >= 0x10000 && B5DIsBlocked((__bridge id)(void *)a1)) return 0;
     IMP orig = B5DOrigFor(self, _cmd);
     if (!orig) return 0;
     return ((uintptr_t (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t))orig)(
@@ -753,15 +753,16 @@ static uintptr_t B5DSPEnumerate(id self, SEL _cmd, uintptr_t a1, uintptr_t a2, u
     uintptr_t args[4] = {a1, a2, a3, a4};
     NSMutableArray *keepAlive = [NSMutableArray array];
     for (int i = 0; i < 4; i++) {
-        if (!B5DIsBlock((id)args[i])) continue;
+        if (!B5DIsBlock((__bridge id)(void *)args[i])) continue;
         void (^origBlock)(uintptr_t, uintptr_t, uintptr_t) =
-            (void (^)(uintptr_t, uintptr_t, uintptr_t))args[i];
+            (__bridge void (^)(uintptr_t, uintptr_t, uintptr_t))(void *)args[i];
         void (^wrapped)(uintptr_t, uintptr_t, uintptr_t) = ^(uintptr_t x, uintptr_t y, uintptr_t z) {
-            if ((x >= 0x10000 && B5DIsBlocked((id)x)) ||
-                (y >= 0x10000 && B5DIsBlocked((id)y))) return;
+            if ((x >= 0x10000 && B5DIsBlocked((__bridge id)(void *)x)) ||
+                (y >= 0x10000 && B5DIsBlocked((__bridge id)(void *)y))) return;
             origBlock(x, y, z);
         };
-        args[i] = (uintptr_t)wrapped;
+        [keepAlive addObject:wrapped];
+        args[i] = (uintptr_t)(__bridge void *)wrapped;
         break;
     }
     return ((uintptr_t (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t))orig)(
