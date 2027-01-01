@@ -271,6 +271,8 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
             if (gateTokens[i] == -1 &&
                 notify_register_check(name.UTF8String, &gateTokens[i]) != NOTIFY_STATUS_OK)
                 gateTokens[i] = -1;
+            // 缺键默认开不发布,防覆盖显式关;未发布 state=0 读者默认开
+            if (!v && on) continue;
             if (gateTokens[i] != -1) {
                 notify_set_state(gateTokens[i], on ? 2 : 1);
                 notify_post(name.UTF8String);

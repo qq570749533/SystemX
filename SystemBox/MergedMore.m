@@ -51,10 +51,9 @@ static NSLock *mmGateLock;
 
 static BOOL MMComputeGate(NSString *key, BOOL defaultOn) {
     // 调用方须持有 mmGateLock(或在 reload 内)。
-    id v = mmPrefsDict ? mmPrefsDict[key] : nil;
-    if ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]])
-        return [v boolValue];
-    if (mmPrefsDict) return defaultOn; // 文件可读缺键=默认值
+    // 单键 notify 显式状态优先:设置页每次切换都发布 state 1=关/2=开。
+    // 旧版文件可读就只看文件、缺键默认开,读到残留 jbroot 旧 plist
+    // (缺键)时显式关被吞,表现为网络/位置自动允许关了还生效。
     static NSMutableDictionary<NSString *, NSNumber *> *tokens;
     if (!tokens) tokens = [NSMutableDictionary dictionary];
     int token = tokens[key] ? tokens[key].intValue : -1;
@@ -67,8 +66,12 @@ static BOOL MMComputeGate(NSString *key, BOOL defaultOn) {
     uint64_t state = 0;
     BOOL got = token != -1 &&
         notify_get_state(token, &state) == NOTIFY_STATUS_OK;
-    if (defaultOn) return !(got && state == 1); // state==1 才关
-    return got && state == 2;                   // state==2 才开
+    if (got && state == 1) return NO;  // 显式关
+    if (got && state == 2) return YES; // 显式开
+    id v = mmPrefsDict ? mmPrefsDict[key] : nil;
+    if ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]])
+        return [v boolValue];
+    return defaultOn; // 文件缺键/读不到且未发布=默认值
 }
 
 static void MMReloadGates(void) {
@@ -105,6 +108,28 @@ static void MMReloadGates(void) {
     for (NSString *path in paths) {
         NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:path];
         if ([d isKindOfClass:[NSDictionary class]]) { dict = d; break; }
+    }
+    // CFPreferences 域兜底补缺键:设置页双写文件+域,读到残留 jbroot
+    // 旧文件缺键时,域里的显式关不能被默认开吞掉。文件显式值优先。
+    {
+        CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
+        CFArrayRef domainKeys = CFPreferencesCopyKeyList(
+            CFSTR("com.wkk.systembox"), kCFPreferencesCurrentUser,
+            kCFPreferencesAnyHost);
+        if (domainKeys) {
+            NSDictionary *domain = CFBridgingRelease(
+                CFPreferencesCopyMultiple(domainKeys,
+                    CFSTR("com.wkk.systembox"), kCFPreferencesCurrentUser,
+                    kCFPreferencesAnyHost));
+            CFRelease(domainKeys);
+            if ([domain isKindOfClass:[NSDictionary class]] &&
+                domain.count) {
+                NSMutableDictionary *merged =
+                    [domain mutableCopy];
+                if (dict) [merged addEntriesFromDictionary:dict];
+                dict = merged;
+            }
+        }
     }
     [mmGateLock lock];
     mmPrefsDict = dict;
@@ -391,6 +416,8 @@ static void MMInstallStorage(void) {
 static IMP mmOrigPresent;
 static void MMPresent(id self, SEL _cmd, UIViewController *vc,
                       BOOL animated, void (^completion)(void)) {
+    // 弹窗不频繁,判定前强制重读:关开关后缓存/通知丢失也不能再生效。
+    MMReloadGates();
     // 先判定再呈现:旧版先动画呈现、0.35s 后才关,弹窗必闪一下。
     UIAlertAction *allowOnce = nil;
     if (MMOn(@"allowLocationOnceEnabled") &&
@@ -469,6 +496,7 @@ static BOOL MMIsNetworkAlert(id self, UIAlertAction **firstActionOut) {
     return YES;
 }
 static void MMAlertWillAppear(id self, SEL _cmd, BOOL animated) {
+    MMReloadGates(); // 关开关后缓存/通知丢失也不能再生效
     // 对照原包 ghallownetwork:原版也是 orig 后 _setHidden:YES、
     // didAppear 才关,呈现动画期间会闪一下。改 orig 前先隐藏 +
     // 无动画呈现,动画还没跑弹窗已不可见。

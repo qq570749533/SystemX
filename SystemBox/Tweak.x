@@ -421,7 +421,10 @@ static void SBXPublishGateMask(NSDictionary *d) {
             gateTokens[i] = -1;
         if (gateTokens[i] != -1) {
             BOOL mmDefaultOff = (i == 3) || [@[@"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"psCameraTapConfigEnabled"] containsObject:gateKeys[i]];
-            notify_set_state(gateTokens[i], (d[gateKeys[i]] ? SBBool(d, gateKeys[i]) : !mmDefaultOff) ? 2 : 1); // 缺键默认开防误发显式关;默认关子项缺键发 1
+            // 缺键默认开不发布:旧版缺键发 2 会覆盖设置页刚发布的显式关
+            // (state=1),关开关后功能仍生效。未发布 state=0 读者默认开。
+            if (!d[gateKeys[i]] && !mmDefaultOff) continue;
+            notify_set_state(gateTokens[i], (d[gateKeys[i]] ? SBBool(d, gateKeys[i]) : !mmDefaultOff) ? 2 : 1);
             notify_post(name.UTF8String);
         }
     }

@@ -12,6 +12,7 @@
 #import <objc/message.h>
 #import <math.h>
 #import <string.h>
+#import <dlfcn.h>
 #import "MergedMore.h"
 
 #pragma mark - 通用小工具
@@ -267,18 +268,12 @@ static NSString *MM3FormatTime(double seconds) {
     self.currentLabel.frame = CGRectMake(4.0, 0.0, 42.0, 32.0);
     self.totalLabel.frame = CGRectMake(bw - 46.0, 0.0, 42.0, 32.0);
     self.slider.frame = CGRectMake(50.0, 0.0, bw - 100.0, 32.0);
+    self.container.alpha = 1;
+    self.container.userInteractionEnabled = YES;
+    self.container.layer.zPosition = 9999;
     [win bringSubviewToFront:self.container];
-    if (!self.screenTapGesture) {
-        self.screenTapGesture =
-            [[UITapGestureRecognizer alloc] initWithTarget:self
-                                                    action:@selector(screenTapped:)];
-        self.screenTapGesture.cancelsTouchesInView = NO;
-        self.screenTapGesture.delegate = (id<UIGestureRecognizerDelegate>)self;
-    }
-    if (self.screenTapGesture.view != win) {
-        [self.screenTapGesture.view removeGestureRecognizer:self.screenTapGesture];
-        [win addGestureRecognizer:self.screenTapGesture];
-    }
+    // 不再装全屏点按切换显隐:点视频播/停就会把条藏掉,表现为无效。
+    // 下滑手势仍可隐藏,新视频 item 会重置显隐。
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gr
@@ -340,6 +335,13 @@ static NSString *MM3FormatTime(double seconds) {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self requestRefresh]; });
         return;
+    }
+    // 沙盒进程门控缓存可能锁死旧值:节流重读文件/域/notify。
+    static NSTimeInterval lastGateReload = 0;
+    NSTimeInterval nowGate = [NSDate timeIntervalSinceReferenceDate];
+    if (nowGate - lastGateReload >= 2.0) {
+        lastGateReload = nowGate;
+        MMGateReload();
     }
     if (!MMOn(@"slideshowProgressEnabled")) {
         [self hideAndStop];
@@ -420,20 +422,17 @@ static NSString *MM3FormatTime(double seconds) {
 
 - (BOOL)layerVisible:(CALayer *)layer inView:(UIView *)view window:(UIWindow *)win {
     if (!layer || layer.hidden || layer.opacity < 0.01f) return NO;
-    if (CGRectGetWidth(layer.bounds) < 80.0 ||
-        CGRectGetHeight(layer.bounds) < 45.0) return NO;
+    if (CGRectGetWidth(layer.bounds) < 40.0 ||
+        CGRectGetHeight(layer.bounds) < 24.0) return NO;
     for (UIView *v = view; v; v = v.superview)
         if (v.hidden || v.alpha < 0.01) return NO;
-    // 原版:presentationSize 有视频尺寸 + 与窗口相交即算可见。
-    if ([layer respondsToSelector:@selector(presentationSize)]) {
-        CGSize ps = ((CGSize (*)(id, SEL))objc_msgSend)(
-            layer, @selector(presentationSize));
-        if (ps.width < 1.0 || ps.height < 1.0) return NO;
-    }
+    // presentationSize 未就绪为 0 时不否决:player 已绑定即先显示,
+    // 旧版整条永不出现。只在与窗口相交太小时否决。
     CGRect rect = [layer convertRect:layer.bounds toLayer:win.layer];
     CGRect inter = CGRectIntersection(rect, win.bounds);
-    return !CGRectIsNull(inter) && CGRectGetWidth(inter) >= 40.0 &&
-           CGRectGetHeight(inter) >= 24.0;
+    if (CGRectIsNull(inter)) return YES; // 坐标系异常时不误杀
+    return CGRectGetWidth(inter) >= 20.0 &&
+           CGRectGetHeight(inter) >= 12.0;
 }
 
 - (void)findPlayerLayerInLayer:(CALayer *)layer
@@ -444,8 +443,10 @@ static NSString *MM3FormatTime(double seconds) {
     Class playerLayerCls = MM3Cls("AVPlayerLayer");
     BOOL isPlayerLayer = (playerLayerCls &&
         [layer isKindOfClass:playerLayerCls]) ||
-        ([NSStringFromClass([layer class]) containsString:@"PlayerLayer"] &&
-         [layer respondsToSelector:@selector(player)]);
+        (([NSStringFromClass([layer class]) containsString:@"PlayerLayer"] ||
+          [NSStringFromClass([layer class]) containsString:@"Player"]) &&
+         [layer respondsToSelector:@selector(player)] &&
+         MM3Prop(layer, @"player")); // 必须已绑 player,防误认空层
     if (isPlayerLayer &&
         [self layerVisible:layer inView:view window:win] &&
         ![self blacklisted:view window:win]) {
@@ -464,6 +465,18 @@ static NSString *MM3FormatTime(double seconds) {
                      bestArea:(CGFloat *)bestArea {
     if (view == self.container) return;
     if (view.hidden || view.alpha < 0.01) return;
+    // 相册播放器 view 可能经 playerLayer/player 属性暴露,不只在层树里。
+    for (NSString *prop in @[@"playerLayer", @"videoPlayerLayer"]) {
+        id cand = MM3Prop(view, prop);
+        if ([cand isKindOfClass:[CALayer class]] &&
+            MM3Prop(cand, @"player") &&
+            [self layerVisible:cand inView:view window:win] &&
+            ![self blacklisted:view window:win]) {
+            CGFloat area = CGRectGetWidth(((CALayer *)cand).bounds) *
+                           CGRectGetHeight(((CALayer *)cand).bounds);
+            if (area > *bestArea) { *bestArea = area; *best = cand; }
+        }
+    }
     [self findPlayerLayerInLayer:view.layer view:view window:win
                             best:best bestArea:bestArea];
     for (UIView *sub in view.subviews)
@@ -554,7 +567,8 @@ static NSString *MM3FormatTime(double seconds) {
     }
     double duration = [self playerDuration];
     self.duration = duration;
-    if (duration <= 0) { self.container.hidden = YES; return; }
+    // 时长未就绪也先显示条(0:00),就绪后 timer/displayLink 自动刷新;
+    // 旧版 duration<=0 直接隐藏,时长读不到就整条永不出现。
     [self buildBarIfNeeded];
     [self layoutBar];
     UIWindow *win = self.hostWindow;
@@ -575,13 +589,13 @@ static NSString *MM3FormatTime(double seconds) {
             name:@"AVPlayerItemDidPlayToEndTimeNotification" object:item];
     }
     double current = [self playerCurrentTime];
-    if (current > duration) current = duration;
+    if (duration > 0 && current > duration) current = duration;
     self.totalLabel.text = MM3FormatTime(duration);
     if (!self.scrubbing &&
         fabs(current - self.lastRenderedTime) >= 0.04) {
         self.lastRenderedTime = current;
         self.currentLabel.text = MM3FormatTime(current);
-        self.slider.value = (float)(current / duration);
+        self.slider.value = duration > 0 ? (float)(current / duration) : 0;
     }
 }
 
@@ -689,7 +703,9 @@ static id MM3AVPlayerLayerInitWithPlayer(id self, SEL _cmd, id player) {
 }
 
 static void MM3InstallSlideshow(void) {
-    // 横屏靠 autoresizing+layoutBar 重算;点按屏幕切换显隐从简不做(原版细节)。
+    // 弱链 AVFoundation 时 ctor 阶段类可能未加载,先 dlopen 再 hook。
+    dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation",
+           RTLD_LAZY);
     Class cls = MM3Cls("AVPlayerLayer");
     if (cls) {
         MM3Swizzle(cls, @selector(setPlayer:),
