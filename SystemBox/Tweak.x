@@ -520,6 +520,7 @@ static void SBMirrorPrefsToDomain(NSDictionary *d) {
     }
 }
 static void SBLoadPrefs(void) {
+    NSMutableDictionary *d = [SBLoadPrefsDict() mutableCopy];
     // 全部默认开开关(48 个,与 plist default=true 一一对应)缺键种子
     // @YES 再镜像/发布:统一文件/域/mask/single gate 口径,防发布端
     // 缺键误发显式关;显式关不覆盖。
