@@ -202,7 +202,17 @@ static void MM2ProbeLog(NSString *line) {
     NSString *full = [NSString stringWithFormat:@"[SBXProbe] %@\n", line];
     NSLog(@"%@", full);
     if (MM2ProbeIsSpringBoard()) MM2ProbeWriteFile(full);
-    else MM2ProbeRelaySend(full);
+    else {
+        // 中继分片带 usleep,同步跑会阻塞调用线程(音频钩/捕获队列
+        // 嫌疑);改后台串行队列,调用方立即返回。
+        static dispatch_queue_t probeQueue;
+        static dispatch_once_t probeOnce;
+        dispatch_once(&probeOnce, ^{
+            probeQueue = dispatch_queue_create(
+                "com.systembox.probesend", DISPATCH_QUEUE_SERIAL);
+        });
+        dispatch_async(probeQueue, ^{ MM2ProbeRelaySend(full); });
+    }
 }
 static UIWindow *mm2ProbeWindow;
 static UILabel *mm2ProbeLabel;
@@ -782,6 +792,13 @@ static void MM2ApplyAspect169(id vc) {
     // 旧版进函数先置 applied,vc 未就绪/selector 不响应/默认模式切换
     // 把 crop 重置回 4:3 后永不重试,表现为默认画幅无效。现确认
     // crop 真为 2 才置位,未生效靠多次延迟调度重试。
+    MM2ProbeLog([NSString stringWithFormat:
+        @"default169 entry on=%d mode=%ld respSet=%d respGet=%d",
+        MM2Default169On(), (long)MM2CurrentCaptureMode(),
+        [vc respondsToSelector:
+            NSSelectorFromString(@"_handleUserChangedToAspectRatioCrop:")],
+        [vc respondsToSelector:
+            NSSelectorFromString(@"photoModeAspectRatioCrop")]]);
     if (!MM2Default169On()) return;
     // 不再用 applied 一次性闩锁:首试时 crop 读到 2/引擎未就绪就
     // 置位,之后默认模式切换把 crop 重置回 4:3 也永不重试,表现为
@@ -815,7 +832,7 @@ static void MM2ApplyAspect169(id vc) {
     } @catch (__unused NSException *e) {}
 }
 static void MM2ApplyAspect169Delayed(id vc, NSTimeInterval delay) {
-    if (!MM2Default169On()) return;
+    // 不预判开关:入口日志要能证明调度到没到/开关读到什么。
     __weak id weakVC = vc;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
         (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -912,11 +929,61 @@ static void MM2SetPrimaryCaptureRect(id self, SEL _cmd, double aspect,
     if (orig) ((void (*)(id, SEL, double, CGPoint))orig)(self, _cmd, aspect, center);
     if (fs) MM2ApplyOverCaptureSettings(self); // 原版 orig 后再强制
 }
+
+// OverCapture 钩子安装抽函数:install 时 AVSpatial 类可能未加载
+// (dlopen AVFoundation 不保证),ctor 重试又只在启动后 5s 内;类
+// 真正出现时(Apply 命中 layer)懒补装,否则 orig 恒空、强制
+// primary/compositing/dims 整段不执行,帧铺满内容仍黑边。
+static void MM2OverCaptureLayoutSublayers(id self, SEL _cmd);
+static void MM2SetOverCaptureBool(id self, SEL _cmd, BOOL v);
+static void MM2InstallOverCaptureHooks(void) {
+    if (!mm2PrimaryOrigs) mm2PrimaryOrigs = [NSMutableDictionary dictionary];
+    Class c = objc_getClass("AVSpatialOverCaptureVideoPreviewLayer");
+    if (!c) return;
+    struct { NSString *sel; IMP imp; NSString *key; } hooks[] = {
+        {@"setPrimaryCaptureRectAspectRatio:centerPoint:",
+         (IMP)MM2SetPrimaryCaptureRect, @"primary"},
+        {@"setPrimaryAndOverCaptureCompositingEnabled:",
+         (IMP)MM2SetOverCaptureBool,
+         @"setPrimaryAndOverCaptureCompositingEnabled:"},
+        {@"setAutomaticallyDimsOverCaptureRegion:",
+         (IMP)MM2SetOverCaptureBool,
+         @"setAutomaticallyDimsOverCaptureRegion:"},
+        {@"layoutSublayers",
+         (IMP)MM2OverCaptureLayoutSublayers,
+         @"layoutSublayers"},
+    };
+    for (unsigned i = 0; i < 4; i++) {
+        SEL sel = NSSelectorFromString(hooks[i].sel);
+        if (!class_getInstanceMethod(c, sel)) continue;
+        IMP orig = NULL;
+        if (MMSwizzle(c, sel, hooks[i].imp, &orig) && orig) {
+            NSString *k = [NSString stringWithFormat:@"%@|%@",
+                           @"AVSpatialOverCaptureVideoPreviewLayer",
+                           hooks[i].key];
+            if (!mm2PrimaryOrigs[k])
+                mm2PrimaryOrigs[k] =
+                    [NSValue valueWithPointer:(void *)orig];
+        }
+    }
+}
 static BOOL mm2ApplyingOverCapture;
 static void MM2ApplyOverCaptureSettings(id layer) {
     if (!layer || mm2ApplyingOverCapture) return;
     Class oc = objc_getClass("AVSpatialOverCaptureVideoPreviewLayer");
     if (!oc || ![layer isKindOfClass:oc]) return;
+    if (!MM2PrimaryOrig(layer, @"primary"))
+        MM2InstallOverCaptureHooks(); // 类晚加载懒补装
+    {
+        CGRect pb = [(CALayer *)layer bounds];
+        MM2ProbeLog([NSString stringWithFormat:
+            @"overcapture fs=%d origPrimary=%d origComp=%d bounds=%.0fx%.0f",
+            MM2ShouldFullscreen(),
+            MM2PrimaryOrig(layer, @"primary") != NULL,
+            MM2PrimaryOrig(layer,
+                @"setPrimaryAndOverCaptureCompositingEnabled:") != NULL,
+            CGRectGetWidth(pb), CGRectGetHeight(pb)]);
+    }
     @try {
         mm2ApplyingOverCapture = YES;
         // 原版:保存原值(只存一次),仅当前为 YES 才设 NO;primary
@@ -1761,10 +1828,6 @@ static void *MM2CallableOrig(void *ptr) {
 #endif
 }
 static void MM2PlaySystemSound(uint32_t sid) {
-    MM2ProbeLog([NSString stringWithFormat:
-        @"PlaySystemSound sid=%u proc=%d muted=%d mute=%d wx=%d orig=%p",
-        sid, mm2AudioProcess, MM2SoundIDMuted(sid), MM2ShutterMuteOn(),
-        MM2WeChatMuteOn(), (void *)mm2OrigPlaySystemSound]);
     if (MM2SoundIDMuted(sid)) return;
     void (*orig)(uint32_t) =
         (void (*)(uint32_t))MM2CallableOrig((void *)mm2OrigPlaySystemSound);
@@ -1805,10 +1868,6 @@ static int32_t MM2CreateSystemSoundID(CFURLRef url, uint32_t *outID) {
         (int32_t (*)(CFURLRef, uint32_t *))MM2CallableOrig(
             (void *)mm2OrigCreateSystemSoundID);
     int32_t status = orig ? orig(url, outID) : -1;
-    MM2ProbeLog([NSString stringWithFormat:
-        @"CreateSystemSoundID path=%@ id=%u status=%d proc=%d",
-        url ? [(__bridge NSURL *)url path] : @"nil",
-        outID ? *outID : 0, status, mm2AudioProcess]);
     BOOL muteOn = (mm2AudioProcess == 1 && MM2ShutterMuteOn()) ||
                   (mm2AudioProcess == 2 && MM2WeChatMuteOn());
     if (muteOn && url && outID && *outID &&
@@ -1879,8 +1938,6 @@ static void MM2InstallAVPlayerMute(void) {
     }
 }
 static BOOL MM2AVPlayerPlay(id self, SEL _cmd) {
-    MM2ProbeLog([NSString stringWithFormat:@"AVAudioPlayer play muted=%d proc=%d",
-        MM2AVPlayerMuted(self), mm2AudioProcess]);
     if (MM2AVPlayerMuted(self)) return YES;
     return camOrigAVPlayerPlay
         ? ((BOOL (*)(id, SEL))camOrigAVPlayerPlay)(self, _cmd) : NO;
@@ -1914,14 +1971,11 @@ static void MM2CapturePhoto(id self, SEL _cmd, id settings, id delegate) {
 static void MM2InstallWeChatMute(void) {
     // 微信进程只装拍照静音,不装相机增强钩子(原包过滤器漏微信,
     // 此处按原版代码意图补注入,进程判定隔离其他功能)。
+    // CI166 微信仍闪退(ips 与旧版同一 preparePhotoSettings 异常):
+    // 剥到最小集,只留原版 AudioServices 四函数静音。不装
+    // shutterSound/capturePhoto/AVAudioPlayer 钩,不弹探针窗,
+    // 音频钩内不打探针日志(中继 sleep 阻塞捕获队列嫌疑)。
     MM2InstallAudioMute(2);
-    MM2InstallAVPlayerMute();
-    // 不装 shutterSound 钩(见 MM2InstallShutterSoundHook 注释)
-    Class photoOutput = objc_getClass("AVCapturePhotoOutput");
-    if (photoOutput)
-        MMSwizzle(photoOutput,
-                  NSSelectorFromString(@"capturePhotoWithSettings:delegate:"),
-                  (IMP)MM2CapturePhoto, &camOrigCapturePhoto);
 }
 // 相机内偏好变化即时重布局(控件偏移/全屏开关改后切回相机生效,
 // 不等下次进相机);回前台重置默认模式/16:9 一次性标志并重应用。
@@ -3284,36 +3338,7 @@ static void MM2InstallCamera(void) {
     if (fullscreenView)
         MMSwizzle(fullscreenView, @selector(layoutSubviews),
                   (IMP)MM2FullscreenLayout, &camOrigFullscreenLayout);
-    if (!mm2PrimaryOrigs) mm2PrimaryOrigs = [NSMutableDictionary dictionary];
-    for (NSString *clsName in @[@"AVSpatialOverCaptureVideoPreviewLayer"]) {
-        Class c = objc_getClass(clsName.UTF8String);
-        if (!c) continue;
-        struct { NSString *sel; IMP imp; NSString *key; } hooks[] = {
-            {@"setPrimaryCaptureRectAspectRatio:centerPoint:",
-             (IMP)MM2SetPrimaryCaptureRect, @"primary"},
-            {@"setPrimaryAndOverCaptureCompositingEnabled:",
-             (IMP)MM2SetOverCaptureBool,
-             @"setPrimaryAndOverCaptureCompositingEnabled:"},
-            {@"setAutomaticallyDimsOverCaptureRegion:",
-             (IMP)MM2SetOverCaptureBool,
-             @"setAutomaticallyDimsOverCaptureRegion:"},
-            {@"layoutSublayers",
-             (IMP)MM2OverCaptureLayoutSublayers,
-             @"layoutSublayers"},
-        };
-        for (unsigned i = 0; i < 4; i++) {
-            SEL sel = NSSelectorFromString(hooks[i].sel);
-            if (!class_getInstanceMethod(c, sel)) continue;
-            IMP orig = NULL;
-            if (MMSwizzle(c, sel, hooks[i].imp, &orig) && orig) {
-                NSString *k = [NSString stringWithFormat:@"%@|%@",
-                               clsName, hooks[i].key];
-                if (!mm2PrimaryOrigs[k])
-                    mm2PrimaryOrigs[k] =
-                        [NSValue valueWithPointer:(void *)orig];
-            }
-        }
-    }
+    MM2InstallOverCaptureHooks();
     Class videoPreview = objc_getClass("CAMVideoPreviewView");
     if (videoPreview) {
         MMSwizzle(videoPreview, NSSelectorFromString(@"setVideoPreviewLayer:"),
@@ -4026,7 +4051,7 @@ static void MM2InstallResumeRec(void) {
 void MMInstallMore2(void) {
     NSString *bundleID = MMBundleID() ?: [NSBundle mainBundle].bundleIdentifier;
     MM2ProbeLog([NSString stringWithFormat:
-        @"install bundle=%@ fsP=%d fsV=%d mute=%d wx=%d finder=%d fsFinder=%d "
+        @"install CI167 bundle=%@ fsP=%d fsV=%d mute=%d wx=%d finder=%d fsFinder=%d "
         @"preview=%d videoPreview=%d photoSettings=%d photoOutput=%d",
         bundleID, MM2FullscreenPhotoOn(), MM2FullscreenVideoOn(),
         MM2ShutterMuteOn(), MM2WeChatMuteOn(),
@@ -4049,11 +4074,7 @@ void MMInstallMore2(void) {
             MM2ShutterMuteOn(), MM2WeChatMuteOn(),
             (long)MM2CurrentCaptureMode()]);
     } else if ([bundleID isEqualToString:@"com.tencent.xin"]) {
-        MM2InstallWeChatMute(); // 微信只装拍照静音
-        MM2ProbeShow(nil, [NSString stringWithFormat:
-            @"PROBE install wechat wx=%d mute=%d photoOutput=%d",
-            MM2WeChatMuteOn(), MM2ShutterMuteOn(),
-            objc_getClass("AVCapturePhotoOutput") != nil]);
+        MM2InstallWeChatMute(); // 微信只装 AudioServices 静音,不弹探针窗
     }
 }
 
