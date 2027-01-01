@@ -440,26 +440,6 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>系统计算器输入时预览算式，开关后重开计算器生效。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>calcLogEnabled</string>
-			<key>label</key>
-			<string>计算器算式预览</string>
-			<key>systemImage</key>
-			<string>plusminus</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
 			<string>锁屏时老电视关屏动画（低电量时不播），真实锁屏延迟约0.5秒。</string>
 		</dict>
 		<dict>
@@ -655,46 +635,6 @@
 			<string>后台可用内存显示</string>
 			<key>systemImage</key>
 			<string>memorychip</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>后台界面加一键清理按钮（原版默认关，保留正在播放与微信）。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>quickAppsKillButtonEnabled</string>
-			<key>label</key>
-			<string>后台一键清理按钮</string>
-			<key>systemImage</key>
-			<string>trash</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>后台卡片上滑触发一键清理（原版默认关）。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>quickAppsKillGestureEnabled</string>
-			<key>label</key>
-			<string>后台上滑清理手势</string>
-			<key>systemImage</key>
-			<string>hand.draw</string>
 		</dict>
 		<dict>
 			<key>cell</key>

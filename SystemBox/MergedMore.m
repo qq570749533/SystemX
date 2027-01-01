@@ -1,8 +1,8 @@
 // 系统军刀并入更多项(机制逆向自用户提供的原包,干净自写):
 // 通知多行 / 存储 App 计数 / 定位允许一次 / 无线数据弹窗自动关 /
-// OLED 纯黑 / 滚动惯性 / 计算器算式预览 / 相册画中画 / 录屏悬浮球 /
-// 控制中心静音模块 / 后台内存标签+一键清理。
-// 开关默认开(quickAppsKillButton/Gesture 默认关),hook 内判开关,
+// OLED 纯黑 / 滚动惯性 / 相册画中画 / 录屏悬浮球 /
+// 控制中心静音模块 / 后台内存标签。
+// 开关默认开,hook 内判开关,
 // 关时走 orig;install 幂等,类晚加载靠 ctor 后 0.5/2/5s 重试补装。
 // 私有类一律 objc_getClass/NSClassFromString;AVKit/AVFoundation/
 // AudioToolbox 不硬链,dlopen + objc_getClass/dlsym。
@@ -16,6 +16,7 @@
 #import <math.h>
 #import <string.h>
 #import <mach/mach.h>
+#import <dlfcn.h>
 #import <sys/sysctl.h>
 
 #pragma mark - 门控(文件直读为准,notify gate 兜底;仿 MergedTen.m)
@@ -31,12 +32,14 @@ static NSArray<NSString *> *MMDefaultOnKeys(void) {
     return @[@"moreLinesNotificationsEnabled", @"storageAppCountEnabled",
              @"allowLocationOnceEnabled", @"allowNetworkEnabled",
              @"oledDarkModeEnabled", @"autoScrollEnabled",
-             @"calcLogEnabled", @"avPhotosPiPEnabled",
+             @"avPhotosPiPEnabled",
              @"recorderBubbleEnabled", @"ccMuteModuleEnabled",
-             @"quickAppsKillEnabled"];
+             @"tvLockEnabled", @"slideshowProgressEnabled",
+             @"removeWidgetBGEnabled", @"quickAppsKillEnabled"];
 }
 static NSArray<NSString *> *MMDefaultOffKeys(void) {
-    return @[@"quickAppsKillButtonEnabled", @"quickAppsKillGestureEnabled"];
+    return @[@"removeWidgetBGMaterialEnabled",
+             @"removeWidgetBGDarkEnabled"];
 }
 
 // 最近一次 reload 的偏好文件快照(nil=文件读不到,走 notify gate)。
@@ -71,9 +74,26 @@ static void MMReloadGates(void) {
     dispatch_once(&gateOnce, ^{ mmGateLock = [[NSLock alloc] init]; });
     NSString *plistPath = @"/var/mobile/Library/Preferences/com.wkk.systembox.plist";
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    // dladdr 推导当前 jbroot 优先(与 Tweak.x SBJBRootPath/设置页同一套):
+    // 残留 jbroot 旧 plist 缺键默认开,会让界面关、tweak 读到开。
+    Dl_info info;
+    if (dladdr((void *)MMReloadGates, &info) && info.dli_fname) {
+        NSString *imagePath = [NSString stringWithUTF8String:info.dli_fname];
+        NSRange marker = [imagePath rangeOfString:@"/.jbroot-"];
+        if (marker.location != NSNotFound) {
+            NSRange slash = [imagePath rangeOfString:@"/" options:0
+                range:NSMakeRange(marker.location + 1,
+                                  imagePath.length - marker.location - 1)];
+            if (slash.location != NSNotFound)
+                [paths addObject:[[imagePath substringToIndex:slash.location]
+                                      stringByAppendingString:plistPath]];
+        }
+    }
     [paths addObject:[@"/var/jb" stringByAppendingString:plistPath]];
-    for (NSString *entry in [[NSFileManager defaultManager]
-            contentsOfDirectoryAtPath:@"/var/containers/Bundle/Application" error:nil]) {
+    NSArray *entries = [[[NSFileManager defaultManager]
+        contentsOfDirectoryAtPath:@"/var/containers/Bundle/Application" error:nil]
+        sortedArrayUsingSelector:@selector(compare:)];
+    for (NSString *entry in entries) {
         if (![entry hasPrefix:@".jbroot-"]) continue;
         [paths addObject:[[@"/var/containers/Bundle/Application"
             stringByAppendingPathComponent:entry] stringByAppendingString:plistPath]];
@@ -111,6 +131,7 @@ static BOOL MMGateLookup(NSString *key, BOOL defaultOn) {
     [mmGateLock unlock];
     return v.boolValue;
 }
+void MMGateReload(void) { MMReloadGates(); }
 BOOL MMOn(NSString *key) { return MMGateLookup(key, YES); }
 BOOL MMOnDefaultOff(NSString *key) { return MMGateLookup(key, NO); }
 
@@ -677,143 +698,6 @@ static void MMInstallAutoScroll(void) {
     ok = MMSwizzle(cls, NSSelectorFromString(@"_scrollViewWillBeginDragging"),
               (IMP)MMWillBeginDragging, &mmOrigWillBeginDragging) || ok;
     if (ok) mmAutoScrollInstalled = YES; // 成功才置位,晚加载可重试
-}
-
-#pragma mark - 7. 计算器算式预览 calcLogEnabled(com.apple.calculator)
-
-static IMP mmOrigCalcButton, mmOrigCalcViewDidLoad;
-static NSString *mmCalcPreviewText = @"";
-static BOOL mmCalcOperatorFlag;
-static NSInteger mmCalcLastKey = -1;
-static __weak UILabel *mmCalcPreviewLabel;
-static __weak UIView *mmCalcMainLabelView;
-static NSString *MMCalcDisplayText(void) {
-    UIView *main = mmCalcMainLabelView;
-    if ([main isKindOfClass:[UILabel class]])
-        return ((UILabel *)main).text ?: @"";
-    @try {
-        id text = [main valueForKey:@"text"];
-        if ([text isKindOfClass:[NSString class]]) return text;
-    } @catch (__unused NSException *e) {}
-    return @"";
-}
-static void MMCalcRefreshLabel(void) {
-    UILabel *label = mmCalcPreviewLabel;
-    if (!label) return;
-    label.hidden = !MMOn(@"calcLogEnabled");
-    label.text = mmCalcPreviewText;
-}
-static void MMCalcViewDidLoad(id self, SEL _cmd) {
-    if (mmOrigCalcViewDidLoad)
-        ((void (*)(id, SEL))mmOrigCalcViewDidLoad)(self, _cmd);
-    UIView *view = MMCall(self, @selector(view));
-    if (![view isKindOfClass:[UIView class]]) return;
-    if (mmCalcPreviewLabel && mmCalcPreviewLabel.superview == view) {
-        MMCalcRefreshLabel();
-        return;
-    }
-    UIView *mainLabel = view.subviews.firstObject;
-    if (!mainLabel) return;
-    mmCalcMainLabelView = mainLabel;
-    UILabel *label = [[UILabel alloc] init];
-    label.font = [UIFont systemFontOfSize:18];
-    label.textAlignment = NSTextAlignmentRight;
-    label.numberOfLines = 7;
-    label.textColor = [UIColor labelColor];
-    label.translatesAutoresizingMaskIntoConstraints = NO;
-    [view addSubview:label];
-    [NSLayoutConstraint activateConstraints:@[
-        [label.bottomAnchor constraintEqualToAnchor:mainLabel.topAnchor
-                                           constant:-2],
-        [label.leadingAnchor constraintEqualToAnchor:view.leadingAnchor
-                                            constant:20],
-        [label.trailingAnchor constraintEqualToAnchor:view.trailingAnchor
-                                             constant:-20],
-    ]];
-    mmCalcPreviewLabel = label;
-    MMCalcRefreshLabel();
-}
-static void MMCalcButton(id self, SEL _cmd, NSInteger key) {
-    if (!MMOn(@"calcLogEnabled")) {
-        mmCalcPreviewText = @"";
-        mmCalcOperatorFlag = NO;
-        mmCalcLastKey = -1;
-        MMCalcRefreshLabel(); // 隐藏预览
-        if (mmOrigCalcButton)
-            ((void (*)(id, SEL, NSInteger))mmOrigCalcButton)(self, _cmd, key);
-        return;
-    }
-    if (mmCalcLastKey == 9) { // 上一键等号:先清预览再处理本键
-        mmCalcPreviewText = @"";
-        mmCalcOperatorFlag = NO;
-    }
-    static NSDictionary<NSNumber *, NSString *> *operators;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        operators = @{@4: @"%", @5: @"÷", @6: @"×", @7: @"−", @8: @"+"};
-    });
-    NSString *op = operators[@(key)];
-    if (key == 51 || key == 1) { // 清除键
-        mmCalcPreviewText = @"";
-        mmCalcOperatorFlag = NO;
-        MMCalcRefreshLabel();
-        if (mmOrigCalcButton)
-            ((void (*)(id, SEL, NSInteger))mmOrigCalcButton)(self, _cmd, key);
-    } else if (key == 9) { // 等号
-        NSString *display = MMCalcDisplayText();
-        mmCalcPreviewText = mmCalcPreviewText.length
-            ? [NSString stringWithFormat:@"%@ %@ =", mmCalcPreviewText, display]
-            : [NSString stringWithFormat:@"%@ =", display];
-        MMCalcRefreshLabel();
-        if (mmOrigCalcButton)
-            ((void (*)(id, SEL, NSInteger))mmOrigCalcButton)(self, _cmd, key);
-        NSString *result = MMCalcDisplayText();
-        if (result.length)
-            mmCalcPreviewText =
-                [NSString stringWithFormat:@"%@ %@", mmCalcPreviewText, result];
-        mmCalcOperatorFlag = NO;
-        MMCalcRefreshLabel();
-    } else if (op) { // 运算符 4..8
-        if (mmCalcOperatorFlag && mmCalcPreviewText.length) {
-            // 连续运算符:删末字符(旧运算符)再追加新运算符
-            mmCalcPreviewText = [[mmCalcPreviewText
-                substringToIndex:mmCalcPreviewText.length - 1]
-                stringByAppendingString:op];
-        } else {
-            NSString *display = MMCalcDisplayText();
-            mmCalcPreviewText = mmCalcPreviewText.length
-                ? [NSString stringWithFormat:@"%@ %@ %@",
-                   mmCalcPreviewText, display, op]
-                : [NSString stringWithFormat:@"%@ %@", display, op];
-        }
-        mmCalcOperatorFlag = YES;
-        MMCalcRefreshLabel();
-        if (mmOrigCalcButton)
-            ((void (*)(id, SEL, NSInteger))mmOrigCalcButton)(self, _cmd, key);
-    } else {
-        if ((key >= 0 && key <= 3) || key > 8)
-            mmCalcOperatorFlag = NO;
-        MMCalcRefreshLabel();
-        if (mmOrigCalcButton)
-            ((void (*)(id, SEL, NSInteger))mmOrigCalcButton)(self, _cmd, key);
-    }
-    mmCalcLastKey = key;
-}
-static BOOL mmCalcModelInstalled, mmCalcVCInstalled;
-static void MMInstallCalc(void) {
-    if (!mmCalcModelInstalled) {
-        Class cls = NSClassFromString(@"Calculator.CalculatorModel");
-        if (cls && MMSwizzle(cls, NSSelectorFromString(@"buttonPressed:"),
-                             (IMP)MMCalcButton, &mmOrigCalcButton))
-            mmCalcModelInstalled = YES;
-    }
-    if (!mmCalcVCInstalled) {
-        Class cls = NSClassFromString(@"Calculator.DisplayViewController");
-        if (cls && MMSwizzle(cls, @selector(viewDidLoad),
-                             (IMP)MMCalcViewDidLoad, &mmOrigCalcViewDidLoad))
-            mmCalcVCInstalled = YES;
-    }
-    MMCalcRefreshLabel(); // prefschanged 后同步显隐
 }
 
 #pragma mark - 8. 相册画中画 avPhotosPiPEnabled(com.apple.mobileslideshow)
@@ -1385,11 +1269,10 @@ static void MMSyncCCMute(void) {
     });
 }
 
-#pragma mark - 11. 后台内存标签/一键清理 quickAppsKill*(SpringBoard)
+#pragma mark - 11. 后台内存标签 quickAppsKillEnabled(SpringBoard)
 
 static IMP mmOrigSwitcherDidMove, mmOrigSwitcherLayout, mmOrigSwitcherScroll;
-static IMP mmOrigSnapshotTransform;
-static char mmKeyMemoryLabel, mmKeyClearButton;
+static char mmKeyMemoryLabel;
 static NSTimeInterval mmMemoryUpdatedAt;
 static NSString *MMFormatMemory(uint64_t bytes) {
     double mb = (double)bytes / (1024.0 * 1024.0);
@@ -1411,73 +1294,6 @@ static NSString *MMMemoryText(void) {
     }
     return [NSString stringWithFormat:@"%@ 可用 ｜ %@ 全部",
             MMFormatMemory(available), MMFormatMemory(total)];
-}
-// 清后台:枚举 recentAppLayouts 逐个删,排除正在播放与微信。
-// (原包按钮缺失 kill-all 实现,此处补上。)
-static void MMKillAllApps(void) {
-    @try {
-        id switcher = nil;
-        for (NSString *className in @[@"SBMainSwitcherControllerCoordinator",
-                                      @"SBMainSwitcherViewController"]) {
-            Class cls = objc_getClass(className.UTF8String);
-            if (!cls) continue;
-            for (NSString *accessor in @[@"sharedInstance",
-                                         @"sharedSwitcherController",
-                                         @"sharedViewController"]) {
-                switcher = MMCall(cls, NSSelectorFromString(accessor));
-                if (switcher) break;
-            }
-            if (switcher) break;
-        }
-        if (!switcher) return;
-        id layouts = MMCall(switcher, NSSelectorFromString(@"recentAppLayouts"));
-        if (![layouts isKindOfClass:[NSArray class]]) {
-            id vc = nil;
-            @try { vc = [switcher valueForKey:@"mainSwitcherViewController"]; }
-            @catch (__unused NSException *e) {}
-            layouts = MMCall(vc, NSSelectorFromString(@"recentAppLayouts"));
-            if ([layouts isKindOfClass:[NSArray class]]) switcher = vc;
-        }
-        if (![layouts isKindOfClass:[NSArray class]]) return;
-        NSString *nowPlayingID = nil;
-        Class mediaCls = objc_getClass("SBMediaController");
-        id media = mediaCls ? MMCall(mediaCls, @selector(sharedInstance)) : nil;
-        id nowPlaying = MMCall(media, NSSelectorFromString(@"nowPlayingApplication"));
-        @try {
-            id bid = [nowPlaying valueForKey:@"bundleIdentifier"];
-            if ([bid isKindOfClass:[NSString class]]) nowPlayingID = bid;
-        } @catch (__unused NSException *e) {}
-        NSMutableSet<NSString *> *bundleIDs = [NSMutableSet set];
-        for (id layout in (NSArray *)layouts) {
-            NSString *bid = nil;
-            @try {
-                id value = [layout valueForKey:@"bundleIdentifier"];
-                if ([value isKindOfClass:[NSString class]]) bid = value;
-                if (!bid) {
-                    id items = [layout valueForKey:@"items"];
-                    id first = [items isKindOfClass:[NSArray class]]
-                        ? [(NSArray *)items firstObject] : nil;
-                    value = [first valueForKey:@"bundleIdentifier"];
-                    if ([value isKindOfClass:[NSString class]]) bid = value;
-                }
-            } @catch (__unused NSException *e) {}
-            if (bid.length) [bundleIDs addObject:bid];
-        }
-        SEL deleteSel =
-            NSSelectorFromString(@"_deleteAppLayoutsMatchingBundleIdentifier:");
-        if (![switcher respondsToSelector:deleteSel]) return;
-        for (NSString *bid in bundleIDs) {
-            if ([bid isEqualToString:@"com.tencent.xin"]) continue;
-            if (nowPlayingID && [bid isEqualToString:nowPlayingID]) continue;
-            ((void (*)(id, SEL, NSString *))objc_msgSend)
-                (switcher, deleteSel, bid);
-        }
-    } @catch (NSException *e) {
-        NSLog(@"[MergedMore] killAll failed: %@", e);
-    }
-}
-static void MMQuickAppsClearTapped(id self, SEL _cmd) {
-    MMKillAllApps();
 }
 static void MMEnsureSwitcherViews(UIView *scrollView) {
     UIView *host = scrollView.superview;
@@ -1504,59 +1320,6 @@ static void MMEnsureSwitcherViews(UIView *scrollView) {
         label.hidden = !MMOn(@"quickAppsKillEnabled");
         [host bringSubviewToFront:label];
     }
-    UIButton *button = objc_getAssociatedObject(scrollView, &mmKeyClearButton);
-    if (!button && MMOnDefaultOff(@"quickAppsKillButtonEnabled")) {
-        button = [UIButton buttonWithType:UIButtonTypeSystem];
-        button.translatesAutoresizingMaskIntoConstraints = NO;
-        button.clipsToBounds = YES;
-        button.layer.cornerRadius = 12;
-        UIVisualEffectView *blur = [[UIVisualEffectView alloc]
-            initWithEffect:[UIBlurEffect
-                effectWithStyle:UIBlurEffectStyleSystemMaterialDark]];
-        blur.userInteractionEnabled = NO;
-        blur.translatesAutoresizingMaskIntoConstraints = NO;
-        [button insertSubview:blur atIndex:0];
-        [NSLayoutConstraint activateConstraints:@[
-            [blur.leadingAnchor constraintEqualToAnchor:button.leadingAnchor],
-            [blur.trailingAnchor constraintEqualToAnchor:button.trailingAnchor],
-            [blur.topAnchor constraintEqualToAnchor:button.topAnchor],
-            [blur.bottomAnchor constraintEqualToAnchor:button.bottomAnchor],
-        ]];
-        UIButtonConfiguration *config =
-            [UIButtonConfiguration plainButtonConfiguration];
-        config.image = [UIImage systemImageNamed:@"trash.slash"];
-        config.title = @"CLEAR";
-        config.imagePlacement = NSDirectionalRectEdgeTop;
-        config.imagePadding = 2;
-        config.baseForegroundColor = [UIColor whiteColor];
-        config.titleTextAttributesTransformer =
-            ^NSDictionary<NSAttributedStringKey, id> *
-              (NSDictionary<NSAttributedStringKey, id> *attrs) {
-                NSMutableDictionary *mutable = [attrs mutableCopy];
-                mutable[NSFontAttributeName] =
-                    [UIFont systemFontOfSize:8 weight:UIFontWeightMedium];
-                return mutable;
-            };
-        button.configuration = config;
-        [button addTarget:scrollView
-                   action:@selector(mm_quickAppsClearTapped)
-         forControlEvents:UIControlEventTouchUpInside];
-        [host addSubview:button];
-        [NSLayoutConstraint activateConstraints:@[
-            [button.widthAnchor constraintEqualToConstant:35],
-            [button.heightAnchor constraintEqualToConstant:45],
-            [button.centerXAnchor constraintEqualToAnchor:host.centerXAnchor],
-            [button.bottomAnchor constraintEqualToAnchor:host.bottomAnchor
-                                                constant:-16],
-        ]];
-        objc_setAssociatedObject(scrollView, &mmKeyClearButton, button,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (button) {
-        if (button.superview != host) [host addSubview:button];
-        button.hidden = !MMOnDefaultOff(@"quickAppsKillButtonEnabled");
-        [host bringSubviewToFront:button];
-    }
 }
 static void MMSwitcherDidMoveToWindow(id self, SEL _cmd) {
     if (mmOrigSwitcherDidMove)
@@ -1569,20 +1332,12 @@ static void MMSwitcherLayout(id self, SEL _cmd) {
     // layout 内不每帧改层级/bringToFront( relayout 抖动):
     // 仅视图缺失或宿主变化时 ensure,平时只更新显隐/文本
     UILabel *existingLabel = objc_getAssociatedObject(self, &mmKeyMemoryLabel);
-    UIButton *existingButton = objc_getAssociatedObject(self, &mmKeyClearButton);
     UIView *host = [(UIView *)self superview];
     BOOL needEnsure = (MMOn(@"quickAppsKillEnabled") && !existingLabel) ||
-        (MMOnDefaultOff(@"quickAppsKillButtonEnabled") && !existingButton) ||
-        (existingLabel && existingLabel.superview != host) ||
-        (existingButton && existingButton.superview != host);
+        (existingLabel && existingLabel.superview != host);
     if (needEnsure) MMEnsureSwitcherViews(self);
-    else {
-        if (existingLabel)
-            existingLabel.hidden = !MMOn(@"quickAppsKillEnabled");
-        if (existingButton)
-            existingButton.hidden =
-                !MMOnDefaultOff(@"quickAppsKillButtonEnabled");
-    }
+    else if (existingLabel)
+        existingLabel.hidden = !MMOn(@"quickAppsKillEnabled");
     UILabel *label = objc_getAssociatedObject(self, &mmKeyMemoryLabel);
     if (label && !label.hidden) {
         NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
@@ -1596,46 +1351,16 @@ static void MMSwitcherSetScrollEnabled(id self, SEL _cmd, BOOL enabled) {
     if (mmOrigSwitcherScroll)
         ((void (*)(id, SEL, BOOL))mmOrigSwitcherScroll)(self, _cmd, enabled);
     UILabel *label = objc_getAssociatedObject(self, &mmKeyMemoryLabel);
-    UIButton *button = objc_getAssociatedObject(self, &mmKeyClearButton);
-    if (!label && !button) return;
+    if (!label) return;
     [UIView animateWithDuration:0.25 animations:^{
         label.alpha = enabled ? 1.0 : 0.0;
-        button.alpha = enabled ? 1.0 : 0.0;
     }];
 }
-static void MMSnapshotTransform(id self, SEL _cmd) {
-    if (mmOrigSnapshotTransform)
-        ((void (*)(id, SEL))mmOrigSnapshotTransform)(self, _cmd);
-    if (!MMOnDefaultOff(@"quickAppsKillGestureEnabled")) return;
-    SEL sel = NSSelectorFromString(@"killingProgress");
-    if (![self respondsToSelector:sel]) return;
-    double progress = ((double (*)(id, SEL))objc_msgSend)(self, sel);
-    if (progress > -0.1) return;
-    static NSTimeInterval lastTriggeredAt;
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (now - lastTriggeredAt < 1.5) return; // 防重复触发冷却
-    lastTriggeredAt = now;
-    // AudioServicesPlaySystemSound 经 dlsym 取,不硬链 AudioToolbox。
-    static void (*playSound)(uint32_t);
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        void *handle = dlopen(
-            "/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox",
-            RTLD_NOW);
-        if (handle)
-            playSound = (void (*)(uint32_t))dlsym(
-                handle, "AudioServicesPlaySystemSound");
-    });
-    if (playSound) playSound(1520);
-    MMKillAllApps();
-}
-static BOOL mmSwitcherInstalled, mmSnapshotInstalled;
+static BOOL mmSwitcherInstalled;
 static void MMInstallQuickApps(void) {
     if (!mmSwitcherInstalled) {
         Class cls = objc_getClass("SBAppSwitcherScrollView");
         if (cls) {
-            MMAddMethod(cls, @selector(mm_quickAppsClearTapped),
-                        (IMP)MMQuickAppsClearTapped, "v@:");
             BOOL any = MMSwizzle(cls, @selector(didMoveToWindow),
                                  (IMP)MMSwitcherDidMoveToWindow,
                                  &mmOrigSwitcherDidMove);
@@ -1646,14 +1371,6 @@ static void MMInstallQuickApps(void) {
                              &mmOrigSwitcherScroll);
             if (any) mmSwitcherInstalled = YES;
         }
-    }
-    if (!mmSnapshotInstalled) {
-        Class cls = objc_getClass("SBReusableSnapshotItemContainer");
-        if (cls && MMSwizzle(cls, NSSelectorFromString(
-                                 @"_updateTransformForCurrentHighlight"),
-                             (IMP)MMSnapshotTransform,
-                             &mmOrigSnapshotTransform))
-            mmSnapshotInstalled = YES;
     }
 }
 
@@ -1676,8 +1393,6 @@ static void MMInstallAll(void) {
     MMInstallAutoScroll();
     if ([bundleID isEqualToString:@"com.apple.Preferences"])
         MMInstallStorage();
-    else if ([bundleID isEqualToString:@"com.apple.calculator"])
-        MMInstallCalc();
     else if ([bundleID isEqualToString:@"com.apple.mobileslideshow"])
         MMInstallAVPiP();
 }

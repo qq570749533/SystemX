@@ -23,6 +23,12 @@ static Class MM3Cls(const char *name) { return objc_getClass(name); }
 // 捕获到父类已 hook 的 IMP 后自递归。
 static NSMutableDictionary<NSString *, NSValue *> *mm3Origs;
 static NSMutableSet<NSString *> *mm3Installed;
+// sel|imp -> 已装类列表:同链多类 hook 同一 selector 时 orig 按实例类
+// 解析会自递归(备忘录 setEditable: 栈溢出闪退实证:ICTextView orig
+// 调 super 进父类 replacement,MM3Orig 又解析回 ICTextView orig)。
+// 同链只装第一个,祖先 hook 覆盖子类、子类 hook 不再装祖先。
+static NSMutableDictionary<NSString *, NSMutableArray<NSValue *> *>
+    *mm3InstalledClasses;
 
 static NSString *MM3Key(Class cls, SEL sel) {
     return [NSString stringWithFormat:@"%@|%@", NSStringFromClass(cls),
@@ -35,10 +41,24 @@ static BOOL MM3Swizzle(Class cls, SEL sel, IMP imp) {
     if (!mm3Installed) mm3Installed = [NSMutableSet set];
     NSString *key = MM3Key(cls, sel);
     if ([mm3Installed containsObject:key]) return YES;
+    if (!mm3InstalledClasses)
+        mm3InstalledClasses = [NSMutableDictionary dictionary];
+    NSString *chainKey = [NSString stringWithFormat:@"%@|%p",
+                          NSStringFromSelector(sel), (void *)imp];
+    for (NSValue *v in mm3InstalledClasses[chainKey]) {
+        Class other = (Class)[v pointerValue];
+        if ([cls isSubclassOfClass:other] ||
+            [other isSubclassOfClass:cls])
+            return YES; // 同链已装,跳过防 orig 自递归
+    }
     if (!class_getInstanceMethod(cls, sel)) return NO; // 方法不存在,延迟重试
     IMP orig = NULL;
     if (!MMSwizzle(cls, sel, imp, &orig)) return NO;
     [mm3Installed addObject:key];
+    if (!mm3InstalledClasses[chainKey])
+        mm3InstalledClasses[chainKey] = [NSMutableArray array];
+    [mm3InstalledClasses[chainKey]
+        addObject:[NSValue valueWithPointer:(void *)cls]];
     if (orig && orig != imp)
         mm3Origs[key] = [NSValue valueWithPointer:(void *)orig];
     return YES;
@@ -113,10 +133,20 @@ static BOOL mm3CacheWidgetDarkOn = NO;
 static BOOL mm3IsSpringBoard = NO;
 static BOOL mm3IsRenderer = NO; // chronod / WidgetRenderer-*
 
+static void MM3WidgetRestoreAll(void);
 static void MM3RefreshCaches(void) {
+    BOOL wasOn = mm3CacheWidgetOn;
     mm3CacheWidgetOn = MMOn(@"removeWidgetBGEnabled");
     mm3CacheWidgetMaterialOn = MMOnDefaultOff(@"removeWidgetBGMaterialEnabled");
     mm3CacheWidgetDarkOn = MMOnDefaultOff(@"removeWidgetBGDarkEnabled");
+    // 开->关跳变:已变异的 alpha/backgroundColor/快照不会自己恢复,
+    // 主动还原(原版注销生效型,SystemX 注销不重启 renderer 进程)。
+    if (wasOn && !mm3CacheWidgetOn) {
+        if ([NSThread isMainThread]) MM3WidgetRestoreAll();
+        else dispatch_async(dispatch_get_main_queue(), ^{
+            MM3WidgetRestoreAll();
+        });
+    }
 }
 
 #pragma mark - 1. 相册视频进度条(slideshowProgressEnabled)
@@ -286,9 +316,19 @@ static NSString *MM3FormatTime(double seconds) {
                    @"PlayerControl", @"VideoControl", @"ControlBar",
                    @"NavigationBar", @"Toolbar", @"Chrome"];
     });
+    // 祖先 view 只查编辑/分享/详情类:Chrome/Toolbar/Scrubber 等词
+    // 可能出现在 one-up 正常层级祖先类名里,全查会整条永不显示。
+    static NSArray<NSString *> *ancestorTokens;
+    static dispatch_once_t ancestorOnce;
+    dispatch_once(&ancestorOnce, ^{
+        ancestorTokens = @[@"PhotosDetails", @"AssetInfo", @"PhotoEdit",
+                           @"VideoEdit", @"Trim", @"ShareSheet",
+                           @"AlertController", @"ContextMenu", @"LivePhoto"];
+    });
     for (UIView *v = view; v; v = v.superview) {
         NSString *name = NSStringFromClass([v class]);
-        for (NSString *t in tokens) if ([name containsString:t]) return YES;
+        for (NSString *t in ancestorTokens)
+            if ([name containsString:t]) return YES;
     }
     // 顶层呈现链(分享/警告/上下文菜单等)命中同样隐藏。
     UIViewController *vc = window.rootViewController;
@@ -310,9 +350,10 @@ static NSString *MM3FormatTime(double seconds) {
     CGRect inter = CGRectIntersection(rect, win.bounds);
     if (CGRectIsNull(inter) || CGRectGetWidth(inter) < 80.0 ||
         CGRectGetHeight(inter) < 45.0) return NO;
-    CGFloat area = CGRectGetWidth(rect) * CGRectGetHeight(rect);
-    CGFloat interArea = CGRectGetWidth(inter) * CGRectGetHeight(inter);
-    return area > 0 && interArea / area > 0.5;
+    // 放大裁切/翻页过渡中部分出屏也算可见:中心在窗口内即可,
+    // 不再要求交集面积过半(原版 presentationSize+相交判断)。
+    CGPoint center = CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
+    return CGRectContainsPoint(win.bounds, center);
 }
 
 - (void)findPlayerLayerInLayer:(CALayer *)layer
@@ -366,12 +407,24 @@ static NSString *MM3FormatTime(double seconds) {
     self.player = player;
     if (!best || !player) {
         self.container.hidden = YES;
-        // 连续 20 次(约 10s)无播放器停轮询,不在相册内永久全窗口扫描;
-        // 播放器出现时 setPlayer/requestRefresh 会重新唤醒
-        if (++self.emptyScans >= 20) [self hideAndStop];
+        // 不自停轮询(对齐原版常驻 refreshTimer):相册 player layer
+        // 多经 initWithPlayer:/复用出现,不保证走 setPlayer: 唤醒;
+        // 自停后停留网格再进视频进度条永不出现。无播放器时只停
+        // displayLink 省电,0.5s timer 常驻扫描,退后台由通知停。
+        if (++self.emptyScans >= 20 && self.displayLink) {
+            [self.displayLink invalidate];
+            self.displayLink = nil;
+        }
         return;
     }
     self.emptyScans = 0;
+    if (!self.displayLink) {
+        self.displayLink =
+            [CADisplayLink displayLinkWithTarget:self
+                                        selector:@selector(displayLinkTick:)];
+        [self.displayLink addToRunLoop:[NSRunLoop mainRunLoop]
+                               forMode:NSRunLoopCommonModes];
+    }
     [self buildBarIfNeeded];
     [self layoutBar];
     [self updateUI];
@@ -434,9 +487,11 @@ static NSString *MM3FormatTime(double seconds) {
     ((void (*)(id, SEL, CMTime, CMTime, CMTime, id))objc_msgSend)(
         player, sel, target, kCMTimeZero, kCMTimeZero,
         ^(BOOL finished) {
-            // session 防竞态:旧 seek 的完成回调不许覆盖新一轮拖动状态。
-            if (weakSelf.seekSession != session) return;
-            if (completion) completion(finished);
+            // session 防竞态:旧 seek 回调传 NO,不覆盖新拖动状态;
+            // 但 completion 必须调用,否则 sliderTouchUp 的 finish
+            // 永不执行,scrubbing 卡住、松手不恢复播放。
+            if (completion)
+                completion(weakSelf.seekSession == session && finished);
         });
 }
 
@@ -494,11 +549,40 @@ static void MM3AVPlayerLayerSetPlayer(id self, SEL _cmd, id player) {
         [[MM3SlideshowManager shared] requestRefresh];
 }
 
+static id MM3AVPlayerLayerInitWithPlayer(id self, SEL _cmd, id player) {
+    IMP orig = MM3Orig(self, _cmd, (IMP)MM3AVPlayerLayerInitWithPlayer);
+    id result = orig ? ((id (*)(id, SEL, id))orig)(self, _cmd, player) : self;
+    if (MMOn(@"slideshowProgressEnabled"))
+        [[MM3SlideshowManager shared] requestRefresh];
+    return result;
+}
+
 static void MM3InstallSlideshow(void) {
     // 横屏靠 autoresizing+layoutBar 重算;点按屏幕切换显隐从简不做(原版细节)。
     Class cls = MM3Cls("AVPlayerLayer");
-    if (cls) MM3Swizzle(cls, @selector(setPlayer:),
-                        (IMP)MM3AVPlayerLayerSetPlayer);
+    if (cls) {
+        MM3Swizzle(cls, @selector(setPlayer:),
+                   (IMP)MM3AVPlayerLayerSetPlayer);
+        // 相册多经 initWithPlayer: 建 layer,不走 setPlayer: 也要唤醒。
+        MM3Swizzle(cls, NSSelectorFromString(@"initWithPlayer:"),
+                   (IMP)MM3AVPlayerLayerInitWithPlayer);
+    }
+    // 常驻轮询只在 app 活跃期:退后台停,回前台重启(对齐原版)。
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserverForName:UIApplicationDidBecomeActiveNotification
+                        object:nil queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(__unused NSNotification *n) {
+            if (MMOn(@"slideshowProgressEnabled"))
+                [[MM3SlideshowManager shared] requestRefresh];
+        }];
+        [nc addObserverForName:UIApplicationWillResignActiveNotification
+                        object:nil queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(__unused NSNotification *n) {
+            [[MM3SlideshowManager shared] hideAndStop];
+        }];
+    });
     if (MMOn(@"slideshowProgressEnabled"))
         [[MM3SlideshowManager shared] requestRefresh];
 }
@@ -579,10 +663,70 @@ static BOOL MM3WidgetHit(id self) {
 
 #pragma mark 小组件 SpringBoard 支
 
+static char mm3KeyWidgetAlphaZero;   // view -> @YES(alpha 被我们置 0)
+static char mm3KeyWidgetSavedBG;     // view -> UIColor/NSNull(原背景色)
+static NSHashTable *mm3WidgetHostVCs; // 弱表:命中 host VC,关时重刷材质
+
+static void MM3WidgetRegisterHost(id vc) {
+    if (!vc) return;
+    if (!mm3WidgetHostVCs)
+        mm3WidgetHostVCs = [NSHashTable weakObjectsHashTable];
+    [mm3WidgetHostVCs addObject:vc];
+}
+static void MM3WidgetZeroAlpha(UIView *view) {
+    if (!view) return;
+    objc_setAssociatedObject(view, &mm3KeyWidgetAlphaZero, @YES,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    view.alpha = 0.0;
+}
+static void MM3WidgetRestoreAlphaTree(UIView *view) {
+    if (objc_getAssociatedObject(view, &mm3KeyWidgetAlphaZero)) {
+        view.alpha = 1.0;
+        objc_setAssociatedObject(view, &mm3KeyWidgetAlphaZero, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    id saved = objc_getAssociatedObject(view, &mm3KeyWidgetSavedBG);
+    if (saved) {
+        view.backgroundColor =
+            [saved isKindOfClass:[UIColor class]] ? saved : nil;
+        objc_setAssociatedObject(view, &mm3KeyWidgetSavedBG, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [view setNeedsLayout];
+    [view setNeedsDisplay];
+    for (UIView *sub in view.subviews) MM3WidgetRestoreAlphaTree(sub);
+}
+// 开->关:还原 alpha/背景色/窗口深色,重刷 host 材质与快照,逼重绘。
+static void MM3WidgetRestoreAll(void) {
+    for (UIWindow *win in MM3AllWindows()) {
+        if ([win respondsToSelector:@selector(setOverrideUserInterfaceStyle:)])
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(
+                win, @selector(setOverrideUserInterfaceStyle:), 0);
+        MM3WidgetRestoreAlphaTree(win);
+    }
+    for (id vc in [mm3WidgetHostVCs allObjects]) {
+        for (NSString *name in @[@"_updateBackgroundMaterialAndColor",
+                                 @"_updatePersistedSnapshotContentIfNecessary",
+                                 @"_updatePersistedSnapshotContent"]) {
+            SEL sel = NSSelectorFromString(name);
+            if ([vc respondsToSelector:sel])
+                ((void (*)(id, SEL))objc_msgSend)(vc, sel);
+        }
+        UIView *view = MM3Prop(vc, @"view");
+        if ([view isKindOfClass:[UIView class]]) {
+            MM3WidgetRestoreAlphaTree(view);
+            [view setNeedsLayout];
+        }
+    }
+}
+
 // _updateBackgroundMaterialAndColor / _updatePersistedSnapshotContent /
 // _updatePersistedSnapshotContentIfNecessary:命中吞掉。
 static void MM3WidgetSwallowVoid(id self, SEL _cmd) {
-    if (mm3CacheWidgetOn && MM3WidgetHit(self)) return;
+    if (mm3CacheWidgetOn && MM3WidgetHit(self)) {
+        MM3WidgetRegisterHost(self);
+        return;
+    }
     IMP orig = MM3Orig(self, _cmd, (IMP)MM3WidgetSwallowVoid);
     if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
 }
@@ -611,7 +755,7 @@ static NSInteger MM3WidgetColorScheme(id self, SEL _cmd) {
 }
 
 static void MM3ClearMaterialViews(UIView *view) {
-    if (MM3IsKind(view, "MTMaterialView")) view.alpha = 0.0;
+    if (MM3IsKind(view, "MTMaterialView")) MM3WidgetZeroAlpha(view);
     for (UIView *sub in view.subviews) MM3ClearMaterialViews(sub);
 }
 
@@ -621,14 +765,18 @@ static void MM3ClearMaterialViews(UIView *view) {
 static void MM3WidgetViewWillAppear(id self, SEL _cmd, BOOL animated) {
     IMP orig = MM3Orig(self, _cmd, (IMP)MM3WidgetViewWillAppear);
     if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, animated);
-    if (!mm3CacheWidgetOn) return;
     UIView *view = MM3Prop(self, @"view");
     if (![view isKindOfClass:[UIView class]]) return;
+    if (!mm3CacheWidgetOn) { // 关:还原此前置 0 的 alpha
+        MM3WidgetRestoreAlphaTree(view);
+        return;
+    }
+    MM3WidgetRegisterHost(self);
     if (MM3NameContains(self, @"SBHWidgetViewController") &&
         !MM3NameContains(self, @"Stack") && MM3WidgetHit(self)) {
         UIView *first = view.subviews.firstObject;
         if ([first isKindOfClass:[UIVisualEffectView class]])
-            first.alpha = 0.0;
+            MM3WidgetZeroAlpha(first);
     }
     if (mm3CacheWidgetMaterialOn &&
         (MM3NameContains(self, @"SBHWidgetStackViewController") ||
@@ -721,12 +869,21 @@ static void MM3WidgetLayoutSubviews(id self, SEL _cmd) {
     if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
     // 热路径:先查缓存 BOOL;偶尔刷新缓存防 prefs 通知丢失。
     static NSUInteger counter;
-    if ((++counter % 900) == 0) MM3RefreshCaches();
+    if ((++counter % 900) == 0) { // 真重读,防通知丢失缓存锁死在开
+        MMGateReload();
+        MM3RefreshCaches();
+    }
     if (!mm3CacheWidgetOn || !mm3IsRenderer) return;
     Class hosting = MM3Cls("UIHostingView");
     if (hosting && [self isKindOfClass:hosting]) return;
     if (!hosting && MM3NameContains(self, @"UIHostingView")) return;
-    ((UIView *)self).backgroundColor = [UIColor clearColor];
+    UIView *view = (UIView *)self;
+    if (!objc_getAssociatedObject(view, &mm3KeyWidgetSavedBG))
+        objc_setAssociatedObject(
+            view, &mm3KeyWidgetSavedBG,
+            view.backgroundColor ?: [NSNull null],
+            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    view.backgroundColor = [UIColor clearColor];
 }
 
 // RBLayer display / RBShape setRect:(CGRect):线程字典计数,
@@ -1587,6 +1744,7 @@ static void MM3PrefsChanged(CFNotificationCenterRef center, void *observer,
                             CFStringRef name, const void *object,
                             CFDictionaryRef userInfo) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        MMGateReload(); // 先清缓存再刷新,消 observer 顺序竞态
         MM3RefreshCaches();
         MMInstallMore3();
         NSString *bundleID = MMBundleID() ?:

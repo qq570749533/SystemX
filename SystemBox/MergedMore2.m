@@ -120,12 +120,39 @@ static UIImage *MM2TVScreenshot(void) {
     @try { return fn(); } @catch (__unused NSException *e) { return nil; }
 }
 
-// 懒建窗口:首次锁屏时才建,比 hook applicationDidFinishLaunching: 更稳
-// (不依赖 SpringBoard 启动时序,gate 关时零开销)。
+// 取当前前台 UIWindowScene(仿录屏悬浮球已验证做法,兜底 keyWindow)。
+// 原包在 applicationDidFinishLaunching 时显式 setWindowScene:
+// keyWindow.windowScene;无 scene 的窗口在 iOS 16 SpringBoard 不上屏,
+// 是老电视动画完全不显示的根因。
+static UIWindowScene *MM2TVScene(void) {
+    UIWindowScene *fallback = nil;
+    for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+        if (![s isKindOfClass:[UIWindowScene class]]) continue;
+        if (s.activationState == UISceneActivationStateForegroundActive)
+            return (UIWindowScene *)s;
+        if (!fallback) fallback = (UIWindowScene *)s;
+    }
+    if (!fallback) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        fallback = [UIApplication sharedApplication].keyWindow.windowScene;
+#pragma clang diagnostic pop
+    }
+    return fallback;
+}
+
+// 建窗并绑 scene;已建但 scene 失效/变化时重新赋值,不缓存无 scene 窗口。
 static void MM2TVEnsureWindow(void) {
-    if (tvWindow) return;
+    UIWindowScene *scene = MM2TVScene();
+    if (tvWindow) {
+        if (scene && tvWindow.windowScene != scene)
+            tvWindow.windowScene = scene;
+        return;
+    }
     CGRect bounds = [UIScreen mainScreen].bounds;
-    tvWindow = [[UIWindow alloc] initWithFrame:bounds];
+    tvWindow = scene ? [[UIWindow alloc] initWithWindowScene:scene]
+                     : [[UIWindow alloc] initWithFrame:bounds];
+    tvWindow.frame = bounds;
     tvWindow.windowLevel = UIWindowLevelAlert + 2;
     tvWindow.backgroundColor = [UIColor blackColor];
     tvWindow.userInteractionEnabled = NO;
@@ -140,7 +167,7 @@ static void MM2TVEnsureWindow(void) {
     [tvWindow addSubview:tvContainer];
 
     tvImageView = [[UIImageView alloc] initWithFrame:bounds];
-    tvImageView.contentMode = UIViewContentModeScaleToFill;
+    tvImageView.contentMode = UIViewContentModeScaleAspectFill;
     tvImageView.backgroundColor = [UIColor blackColor];
     [tvContainer addSubview:tvImageView];
 
@@ -185,9 +212,9 @@ static void MM2TVPlay(id self, SEL _cmd, id arg, BOOL hasArg, BOOL playSound,
         });
         return;
     }
-    if (tvAnimating) return; // 已有延迟 orig 在途,不重复调
+    if (tvAnimating) { callOrig(); return; } // 动画中再锁屏直接 orig,不吞请求
+    // 截不到图也播(原包 setImage:nil 仍播黑底白线),不整段放弃。
     UIImage *shot = MM2TVScreenshot();
-    if (!shot) { callOrig(); return; } // 截不到图不拖延锁屏
 
     MM2TVEnsureWindow();
     CGRect bounds = [UIScreen mainScreen].bounds;
@@ -196,14 +223,7 @@ static void MM2TVPlay(id self, SEL _cmd, id arg, BOOL hasArg, BOOL playSound,
     // 横屏(子选项开):旋转容器使横线沿长边。近似实现:_UICreateScreenUIImage
     // 返回图的朝向未真机确认,旋转方向/尺寸互换可能需按真机微调。
     UIInterfaceOrientation orient = UIInterfaceOrientationPortrait;
-    UIWindowScene *scene = tvWindow.windowScene;
-    if (!scene) {
-        for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
-            if ([s isKindOfClass:[UIWindowScene class]]) {
-                scene = (UIWindowScene *)s; break;
-            }
-        }
-    }
+    UIWindowScene *scene = tvWindow.windowScene ?: MM2TVScene();
     if (scene) orient = scene.interfaceOrientation;
     BOOL landscape = UIInterfaceOrientationIsLandscape(orient);
     if (landscape) {
@@ -248,8 +268,7 @@ static void MM2TVPlay(id self, SEL _cmd, id arg, BOOL hasArg, BOOL playSound,
 
     // 平滑=开: easeInOut;多段:截图 scaleY 压成横线(高约线宽)→
     // scaleX 压成点(宽约点大小)→ 发光/截图淡出。白色 overlay alpha 同步。
-    UIViewAnimationOptions opts = UIViewAnimationOptionCurveEaseInOut |
-                                  UIViewAnimationOptionBeginFromCurrentState;
+    UIViewAnimationOptions opts = UIViewAnimationOptionCurveEaseInOut;
     CGFloat sy = kTVLineWidth / MAX(cBounds.size.height, 1.0);
     CGFloat sx = kTVDotSize / MAX(cBounds.size.width, 1.0);
     [UIView animateWithDuration:kTVAnim1 delay:0 options:opts animations:^{
@@ -302,14 +321,21 @@ static void MM2InstallTVLock(void) {
     Class sleepCls = objc_getClass("SBSleepWakeHardwareButtonInteraction");
     Class idleCls = objc_getClass("SBIdleTimerPolicyAggregator");
     if (!sleepCls && !idleCls) return; // 类还没加载,等 gate 回调/重试再装
-    // 两类齐全才置位;缺一时已装的先装,未置位靠重试补(MMSwizzle 幂等)。
-    if (sleepCls && idleCls) mm2TVInstalled = YES;
-    if (sleepCls)
-        MMSwizzle(sleepCls, NSSelectorFromString(@"_performSleep"),
-                  (IMP)MM2TVPerformSleep, &tvOrigPerformSleep);
-    if (idleCls)
-        MMSwizzle(idleCls, NSSelectorFromString(@"idleTimerDidExpire:"),
-                  (IMP)MM2TVIdleExpire, &tvOrigIdleExpire);
+    // 两处 swizzle 都成功才置位;缺一/失败靠重试补(MMSwizzle 幂等)。
+    BOOL sleepOK = sleepCls && MMSwizzle(
+        sleepCls, NSSelectorFromString(@"_performSleep"),
+        (IMP)MM2TVPerformSleep, &tvOrigPerformSleep);
+    BOOL idleOK = idleCls && MMSwizzle(
+        idleCls, NSSelectorFromString(@"idleTimerDidExpire:"),
+        (IMP)MM2TVIdleExpire, &tvOrigIdleExpire);
+    if (sleepOK && idleOK) {
+        mm2TVInstalled = YES;
+        // 预建窗口并绑 scene(贴近原包启动时预建),首帧不赶工;
+        // scene 未就绪时 Ensure 内留无 scene 窗口,Play 前会重绑。
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MM2TVEnsureWindow();
+        });
+    }
 }
 
 #pragma mark - 2. 相机增强(psCameraEnabled,com.apple.camera)
