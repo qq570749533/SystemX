@@ -952,13 +952,19 @@ static void B1SetNumberOfActiveBars(id self, SEL _cmd, NSInteger bars) {
     if (B1StatusOn()) B1RenderSignal(self);
     else B1RestoreSignal(self);
 }
-// Wi-Fi item:捕获 networkIconView/signalView 与 VPN 变色后的颜色
-static void B1WifiItemApply(id self, SEL _cmd, id update, id item) {
+static void B1ImageLayout(id self, SEL _cmd);
+// Wi-Fi item:原版 applyUpdate:toDisplayItem: 返回 id(更新结果对象),
+// 调用方 _UIStatusBarDisplayItemState updateWithData: 会继续用返回值;
+// 写成 void 丢弃返回值会让状态栏更新拿到垃圾对象抛异常注销
+// (CI #123 真机日志:_copyDescription forwarding)。networkIconView/
+// signalView 在 self(_UIStatusBarWifiItem)上,不在 displayItem 参数上。
+static id B1WifiItemApply(id self, SEL _cmd, id update, id item) {
     IMP orig = B1Orig(@"_UIStatusBarWifiItem", @"applyUpdate:toDisplayItem:");
-    if (orig)
-        ((void (*)(id, SEL, id, id))orig)(self, _cmd, update, item);
-    if (!B1StatusOn()) return;
-    id icon = B1Prop(item, @"networkIconView");
+    id result = orig
+        ? ((id (*)(id, SEL, id, id))orig)(self, _cmd, update, item)
+        : nil;
+    if (!B1StatusOn()) return result;
+    id icon = B1Prop(self, @"networkIconView");
     if ([icon isKindOfClass:[UIImageView class]]) {
         objc_setAssociatedObject(icon, kB1NetworkIconKey, @YES,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -966,12 +972,18 @@ static void B1WifiItemApply(id self, SEL _cmd, id update, id item) {
         id entry = B1Prop(data, @"wifiEntry");
         BOOL found = NO;
         NSInteger display = B1IntProp(entry, @"displayValue", &found);
-        if (found)
-            objc_setAssociatedObject(icon, kB1BarsKey, @(display),
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!found || display < 0 || display >= 4) {
+            // 同原版:displayValue 缺失/越界时用 signalView 当前格数兜底
+            id signal = B1Prop(self, @"signalView");
+            display = [signal isKindOfClass:[UIView class]]
+                          ? B1ActiveBars(signal) : 3;
+        }
+        objc_setAssociatedObject(icon, kB1BarsKey,
+                                 @(MAX(0, MIN(display, 3))),
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        B1ImageLayout(icon, @selector(layoutSubviews));
     }
-    id signal = B1Prop(item, @"signalView");
-    if ([signal isKindOfClass:[UIView class]]) B1RenderSignal(signal);
+    return result;
 }
 // _UIStatusBarImageView:仅处理被标记的 networkIconView,防原生覆盖
 static BOOL B1IsNetworkIcon(id self) {
@@ -1172,9 +1184,17 @@ static void B1InstallStatusBar(void) {
             unsigned count = 0;
             Method *methods = class_copyMethodList(c, &count);
             NSMutableSet<NSString *> *own = [NSMutableSet set];
-            for (unsigned i = 0; i < count; i++)
+            for (unsigned i = 0; i < count; i++) {
+                // 同原版原生更新钩子守卫:own 方法、参数恰为 self/_cmd、
+                // 返回类型恰为 void 才装,防标量/对象返回误写 void
+                if (method_getNumberOfArguments(methods[i]) != 2) continue;
+                char *ret = method_copyReturnType(methods[i]);
+                BOOL voidRet = ret && ret[0] == 'v' && ret[1] == '\0';
+                if (ret) free(ret);
+                if (!voidRet) continue;
                 [own addObject:NSStringFromSelector(
                                    method_getName(methods[i]))];
+            }
             if (methods) free(methods);
             IMP nativeImp =
                 [cls isEqualToString:@"_UIStatusBarSignalView"]
