@@ -1372,8 +1372,8 @@ static void MM2NFEnsureWindow(void) {
     for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
         if ([s isKindOfClass:[UIWindowScene class]]) { scene = (UIWindowScene *)s; break; }
     }
-    MM2NFWin = scene ? [[MM2NFWindow alloc] initWithWindowScene:scene]
-                     : [[MM2NFWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    if (!scene) return;
+    MM2NFWin = [[MM2NFWindow alloc] initWithWindowScene:scene];
     MM2NFController *vc = [MM2NFController new];
     vc.view.backgroundColor = [UIColor clearColor];
     MM2NFWin.rootViewController = vc;

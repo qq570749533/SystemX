@@ -50,7 +50,7 @@ static NSString *const kMM5ELiquidSiri = @"liquidSiriEnabled";
 // 绝不当 id 读(ARC 会 retain/autorelease 伪对象,pool pop 时崩)。
 static char MM5EReturnType(id obj, SEL sel) {
     if (!obj || !sel) return 0;
-    Method m = class_getInstanceMethod([obj class], sel);
+    Method m = class_getInstanceMethod(object_getClass(obj), sel);
     const char *enc = m ? method_getTypeEncoding(m) : NULL;
     if (!enc) return 0;
     while (*enc == 'r' || *enc == 'n' || *enc == 'N' || *enc == 'o' ||
@@ -535,8 +535,20 @@ static BOOL MM5EIsFullEraseRow(id controller, UITableViewCell *cell,
 }
 static UITableViewCell *MM5EAttachFullEraseTap(
     id controller, UITableViewCell *cell, NSIndexPath *indexPath) {
-    if (!cell || !MMOnDefaultOff(kMM5EHideSerial)) return cell;
-    if (!MM5EIsFullEraseRow(controller, cell, indexPath)) return cell;
+    if (!cell) return cell;
+    if (!MMOnDefaultOff(kMM5EHideSerial) ||
+        !MM5EIsFullEraseRow(controller, cell, indexPath)) {
+        // cell 复用给其它行/关开关:摘掉旧手势防串行弹窗
+        UIGestureRecognizer *old =
+            objc_getAssociatedObject(cell, &kMM5EFullEraseGestureKey);
+        if (old) {
+            [cell removeGestureRecognizer:old];
+            objc_setAssociatedObject(cell, &kMM5EFullEraseGestureKey,
+                                     nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return cell;
+    }
     if (objc_getAssociatedObject(cell, &kMM5EFullEraseGestureKey))
         return cell; // 已加过,防 cell 复用叠加手势
     UITapGestureRecognizer *gesture = [[UITapGestureRecognizer alloc]

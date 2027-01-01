@@ -60,7 +60,7 @@ static BOOL B5CIsSafari(void) {
 // 绝不当 id 读(ARC 会 retain/autorelease 伪对象,pool pop 时崩)。
 static char B5CReturnType(id obj, SEL sel) {
     if (!obj || !sel) return 0;
-    Method m = class_getInstanceMethod([obj class], sel);
+    Method m = class_getInstanceMethod(object_getClass(obj), sel);
     const char *enc = m ? method_getTypeEncoding(m) : NULL;
     if (!enc) return 0;
     while (*enc == 'r' || *enc == 'n' || *enc == 'N' || *enc == 'o' ||
@@ -1809,7 +1809,13 @@ static void B5CInstallSBInternal(void) {
     B5CInstallCrane();
     B5CInstallCC();
     B5CRefreshCraneGestures();
-    B5CApplyAnimationSpeed();
+    // ctor 期不写偏好/kill cfprefsd:app 未就绪延迟应用
+    UIApplication *app = [UIApplication sharedApplication];
+    if (app && app.windows.count > 0) B5CApplyAnimationSpeed();
+    else dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                       (int64_t)(2.0 * NSEC_PER_SEC)),
+                         dispatch_get_main_queue(),
+                         ^{ B5CApplyAnimationSpeed(); });
 }
 static void B5CPrefsChanged(CFNotificationCenterRef center, void *observer,
                             CFStringRef name, const void *object,

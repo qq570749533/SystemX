@@ -154,7 +154,10 @@ static UIWindowScene *MM2TVScene(void) {
 
 // 建窗并绑 scene;已建但 scene 失效/变化时重新赋值,不缓存无 scene 窗口。
 static void MM2TVEnsureWindow(void) {
+    UIApplication *app = [UIApplication sharedApplication];
+    if (!app || app.windows.count == 0) return;
     UIWindowScene *scene = MM2TVScene();
+    if (!scene) return; // 无 scene 不建死窗,Play 前再试
     if (tvWindow) {
         if (scene && tvWindow.windowScene != scene)
             tvWindow.windowScene = scene;
@@ -343,9 +346,10 @@ static void MM2InstallTVLock(void) {
         mm2TVInstalled = YES;
         // 预建窗口并绑 scene(贴近原包启动时预建),首帧不赶工;
         // scene 未就绪时 Ensure 内留无 scene 窗口,Play 前会重绑。
-        dispatch_async(dispatch_get_main_queue(), ^{
-            MM2TVEnsureWindow();
-        });
+        if (MMOn(@"tvLockEnabled"))
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (MMOn(@"tvLockEnabled")) MM2TVEnsureWindow();
+            });
     }
 }
 

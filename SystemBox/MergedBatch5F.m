@@ -78,7 +78,7 @@ static BOOL FIsAppStore(void) {
 // 绝不当 id 读(ARC 会 retain/autorelease 伪对象,pool pop 时崩)。
 static char FReturnType(id obj, SEL sel) {
     if (!obj || !sel) return 0;
-    Method m = class_getInstanceMethod([obj class], sel);
+    Method m = class_getInstanceMethod(object_getClass(obj), sel);
     const char *enc = m ? method_getTypeEncoding(m) : NULL;
     if (!enc) return 0;
     while (*enc == 'r' || *enc == 'n' || *enc == 'N' || *enc == 'o' ||
@@ -455,6 +455,10 @@ static void FPopEnsureWindow(void) {
         return;
     }
     if (!gPopWindow) {
+        // ctor/启动早期无 scene 建窗会断言或建无 scene 死窗:
+        // app/窗口未就绪不建,launch hook 与按键路径会再调。
+        UIApplication *app = [UIApplication sharedApplication];
+        if (!app || app.windows.count == 0) return;
         Class windowSuper = objc_getClass("SBSecureWindow");
         if (!windowSuper) windowSuper = [UIWindow class];
         Class windowClass =

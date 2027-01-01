@@ -882,6 +882,10 @@ static void MTAuth(id self, SEL _cmd, void (^handler)(BOOL)) {
 static BOOL mtRecordSBInstalled;
 static void MTInstallRecordSB(void) {
     if (mtRecordSBInstalled) return;
+    // ctor 期不 load ReplayKitModule bundle(跑其初始化);
+    // app 未就绪延迟,0.5/2s 重试与 prefschanged 会再调。
+    UIApplication *app = [UIApplication sharedApplication];
+    if (!app || app.windows.count == 0) return;
     NSBundle *bundle = [NSBundle bundleWithPath:
         @"/System/Library/ControlCenter/Bundles/ReplayKitModule.bundle"];
     [bundle load];

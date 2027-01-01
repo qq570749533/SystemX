@@ -107,7 +107,7 @@ static double HNum(NSString *key, double solidified) {
 // 绝不当 id 读(ARC 会 retain/autorelease 伪对象,pool pop 时崩)。
 static char HReturnType(id obj, SEL sel) {
     if (!obj || !sel) return 0;
-    Method m = class_getInstanceMethod([obj class], sel);
+    Method m = class_getInstanceMethod(object_getClass(obj), sel);
     const char *enc = m ? method_getTypeEncoding(m) : NULL;
     if (!enc) return 0;
     while (*enc == 'r' || *enc == 'n' || *enc == 'N' || *enc == 'o' ||
@@ -1094,6 +1094,7 @@ static void HPackageLayout(UIView *self, SEL _cmd) {
         return;
     }
     if (HCowIsTarget(self)) HCowApply(self);
+    else HCowRestore(self); // 复用为非目标时恢复子视图
 }
 static int hCowRetries;
 static void HInstallCowbell(void) {

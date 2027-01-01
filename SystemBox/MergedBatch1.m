@@ -367,10 +367,8 @@ static void B1TouchEnsureWindow(void) {
             break;
         }
     }
-    B1TouchWindow *win = scene
-        ? [[B1TouchWindow alloc] initWithWindowScene:scene]
-        : [[B1TouchWindow alloc]
-              initWithFrame:[UIScreen mainScreen].bounds];
+    if (!scene) return; // 无 scene 不建死窗/UIScreen 断言
+    B1TouchWindow *win = [[B1TouchWindow alloc] initWithWindowScene:scene];
     B1TouchRootVC *vc = [[B1TouchRootVC alloc] init];
     vc.view.backgroundColor = [UIColor clearColor];
     vc.view.userInteractionEnabled = NO;

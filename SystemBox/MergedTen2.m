@@ -1398,7 +1398,10 @@ static void MT2FullscreenZoomVisible(id self, SEL _cmd, BOOL visible, BOOL anima
 }
 static BOOL mt2LensInstalled;
 static void MT2InstallLens(void) {
-    if (mt2LensInstalled) return;
+    if (mt2LensInstalled) {
+        MT2ApplyLensState(); // prefschanged 关开关走恢复路径
+        return;
+    }
     dlopen("/System/Library/PrivateFrameworks/CameraUI.framework/CameraUI", RTLD_LAZY);
     dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", RTLD_LAZY);
     Class viewfinder = objc_getClass("CAMViewfinderViewController");

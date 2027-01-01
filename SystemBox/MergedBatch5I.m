@@ -209,7 +209,7 @@ static BOOL MM5ISwizzleOnce(Class cls, SEL sel, IMP imp, IMP *origOut,
 // 绝不当 id 读(ARC 会 retain/autorelease 伪对象,pool pop 时崩)。
 static char MM5IReturnType(id obj, SEL sel) {
     if (!obj || !sel) return 0;
-    Method m = class_getInstanceMethod([obj class], sel);
+    Method m = class_getInstanceMethod(object_getClass(obj), sel);
     const char *enc = m ? method_getTypeEncoding(m) : NULL;
     if (!enc) return 0;
     while (*enc == 'r' || *enc == 'n' || *enc == 'N' || *enc == 'o' ||

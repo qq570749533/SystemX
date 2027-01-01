@@ -1444,10 +1444,8 @@ static void MMSyncCCMute(void) {
                 }
             }
         }
-        if (changed || !forcedRefreshDone) {
-            forcedRefreshDone = YES;
-            MMKillCfprefsd();
-        }
+        forcedRefreshDone = YES;
+        if (changed) MMKillCfprefsd(); // 无变化不杀 cfprefsd
     });
 }
 

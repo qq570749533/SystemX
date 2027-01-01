@@ -62,7 +62,7 @@ static BOOL B5DIsAppStored(void) {
 // 绝不当 id 读(ARC 会 retain/autorelease 伪对象,pool pop 时崩)。
 static char B5DMsgReturnType(id obj, SEL sel) {
     if (!obj || !sel) return 0;
-    Method m = class_getInstanceMethod([obj class], sel);
+    Method m = class_getInstanceMethod(object_getClass(obj), sel);
     const char *enc = m ? method_getTypeEncoding(m) : NULL;
     if (!enc) return 0;
     while (*enc == 'r' || *enc == 'n' || *enc == 'N' || *enc == 'o' ||
@@ -390,7 +390,7 @@ static BOOL B5DGradientShouldRamp(id descriptor) {
         for (NSString *name in @[@"preview", @"isPreview"]) {
             SEL sel = NSSelectorFromString(name);
             if (![obj respondsToSelector:sel]) continue;
-            Method pm = class_getInstanceMethod([obj class], sel);
+            Method pm = class_getInstanceMethod(object_getClass(obj), sel);
             NSArray<NSString *> *pt =
                 pm ? B5DTypeList(method_getTypeEncoding(pm)) : nil;
             if (pt.count == 3 &&
@@ -420,7 +420,7 @@ static NSTimeInterval B5DAssetDuration(id player) {
             continue;
         SEL sel = NSSelectorFromString(@"duration");
         if (![obj respondsToSelector:sel]) continue;
-        Method m = class_getInstanceMethod([obj class], sel);
+        Method m = class_getInstanceMethod(object_getClass(obj), sel);
         const char *enc = m ? method_getTypeEncoding(m) : NULL;
         if (!enc || enc[0] != '{' || !strstr(enc, "CMTime")) continue;
         B5DCMTime t = ((B5DCMTime (*)(id, SEL))objc_msgSend)(obj, sel);
@@ -487,8 +487,9 @@ static void B5DGradientBegin(id controller, id descriptor, id player,
     [state.timer invalidate];
     state.timer = nil;
     if (duration <= 0) {
-        // asset 时长取不到:不压音量,恢复旧 target 后放行。
-        if (state.hasTarget && state.player)
+        // asset 时长取不到:恢复本次压低的 player 到 target。
+        if (player) B5DSetVolume(player, target);
+        else if (state.hasTarget && state.player)
             B5DSetVolume(state.player, state.targetVolume);
         state.hasTarget = NO;
         [b5dGradientActive removeObject:state];
@@ -545,7 +546,11 @@ static void B5DGradientInitiate(id self, SEL _cmd, id descriptor,
     }
     ((void (*)(id, SEL, id, double))orig)(self, _cmd, descriptor, 0);
     id player = B5DQueuePlayer(self);
-    if (!player) return;
+    if (!player) {
+        if (playerBefore && haveTarget)
+            B5DSetVolume(playerBefore, target);
+        return;
+    }
     if (player != playerBefore || !haveTarget)
         target = B5DGetVolume(player); // 新播放器:记录其 target
     if (B5DGradientOn())
@@ -854,11 +859,12 @@ static id B5DSPWrapCompletion(id completion) {
         void (^origBlock)(id) = (void (^)(id))completion;
         return ^(id x) { origBlock(B5DFilterCollection(x)); };
     }
-    if (argc == 2) {
+    if (argc == 2 && [types[3] isEqualToString:@"@"]) {
         void (^origBlock)(id, id) = (void (^)(id, id))completion;
         return ^(id x, id y) { origBlock(B5DFilterCollection(x), y); };
     }
-    if (argc == 3) {
+    if (argc == 3 && [types[3] isEqualToString:@"@"] &&
+        [types[4] isEqualToString:@"@"]) {
         void (^origBlock)(id, id, id) =
             (void (^)(id, id, id))completion;
         return ^(id x, id y, id z) {
@@ -1200,7 +1206,7 @@ static void B5DInstallStayPutFilters(void) {
                   "date:accountIdentifier:storefrontIdentifier:"
                   "completion:"]) {
             B5DSwizzleReturnVariants(txn, name, (IMP)B5DSPMerge7,
-                                     @"*******",
+                                     @"@@*****",
                                      (IMP)B5DSPMerge7Void);
         }
         Class session = objc_getClass("AppUpdatesDatabaseSession");

@@ -68,7 +68,7 @@ static NSString *const kTikTok = @"tiktokNoCreateButtonEnabled";
 // 绝不当 id 读(ARC 会 retain/autorelease 伪对象,pool pop 时崩)。
 static char MM5GReturnType(id obj, SEL sel) {
     if (!obj || !sel) return 0;
-    Method m = class_getInstanceMethod([obj class], sel);
+    Method m = class_getInstanceMethod(object_getClass(obj), sel);
     const char *enc = m ? method_getTypeEncoding(m) : NULL;
     if (!enc) return 0;
     while (*enc == 'r' || *enc == 'n' || *enc == 'N' || *enc == 'o' ||
@@ -387,9 +387,10 @@ static BOOL MM5GDisablePrediction(id self, SEL _cmd) {
         ? ((BOOL (*)(id, SEL))mm5gOrigDisablePrediction)(self, _cmd) : NO;
 }
 static void MM5GSetDisablePrediction(id self, SEL _cmd, BOOL disable) {
+    if (MM5GPredictionOn()) return; // getter 已强制 NO,不污染原存储
     if (mm5gOrigSetDisablePrediction)
         ((void (*)(id, SEL, BOOL))mm5gOrigSetDisablePrediction)(
-            self, _cmd, MM5GPredictionOn() ? NO : disable);
+            self, _cmd, disable);
 }
 
 static char MM5GClassReturnType(Class cls, SEL sel) {
@@ -554,6 +555,7 @@ static void MM5GAppLockAuthenticate(NSString *reason,
     if (!can) { completion(YES); return; }
     __block BOOL replied = NO;
     void (^reply)(BOOL, NSError *) = ^(BOOL success, NSError *error) {
+        (void)ctx; // 强捕获 LAContext,防认证中途释放取消
         dispatch_async(dispatch_get_main_queue(), ^{
             if (replied) return;
             replied = YES;
@@ -569,6 +571,7 @@ static void MM5GAppLockAuthenticate(NSString *reason,
     // 兜底超时:30 秒无回复放行并清 pending,防卡死在拦截态。
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC),
                    dispatch_get_main_queue(), ^{
+        (void)ctx;
         if (replied) return;
         replied = YES;
         completion(YES);
@@ -703,7 +706,7 @@ static void MM5GSetCurrentTransaction(id self, SEL _cmd, id transaction) {
     MM5GAppLockAuthenticate(reason, ^(BOOL success) {
         BOOL wasPending = [mm5gAppLockPending isEqualToString:bundleID];
         if (wasPending) mm5gAppLockPending = nil;
-        if (!success) return;
+        if (!success || !wasPending) return; // 锁屏清 pending 后不放行
         [MM5GAppLockUnlocked() addObject:bundleID];
         if (transaction && mm5gOrigSetCurrentTransaction) {
             ((void (*)(id, SEL, id))mm5gOrigSetCurrentTransaction)(
