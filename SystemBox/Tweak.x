@@ -3273,22 +3273,6 @@ static void SBXSetSliderValue(id slider, float value) {
     if ([slider respondsToSelector:@selector(setValue:)])
         ((void (*)(id, SEL, float))objc_msgSend)(slider, @selector(setValue:), value);
 }
-static UIView *SBXFindNativeBrightnessSlider(UIView *view) {
-    UIView *best = nil;
-    CGFloat bestArea = 0;
-    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:view];
-    while (stack.count) {
-        UIView *v = stack.lastObject;
-        [stack removeLastObject];
-        for (UIView *sub in v.subviews) [stack addObject:sub];
-        if (v == view || objc_getAssociatedObject(v, kSBXOurSliderTag)) continue;
-        Class sliderCls = NSClassFromString(@"CCUIContinuousSliderView");
-        if (!sliderCls || ![v isKindOfClass:sliderCls]) continue;
-        CGFloat area = v.bounds.size.width * v.bounds.size.height;
-        if (area > bestArea) { bestArea = area; best = v; }
-    }
-    return best;
-}
 // 原包滑条就是 [CCUIContinuousSliderView new],外观全靠 -init 默认构造,
 // 不用 initWithFrame:,滑条内不加任何 glyph(图标只在上方原生圆钮里)
 static id SBXMakeSideSlider(id vc, SEL changeSel) {

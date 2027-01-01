@@ -24,7 +24,6 @@ double MMNumber(NSString *key);
 void MMGateInit(void);
 // 强制重读偏好文件/notify gate 并清缓存(防通知丢失后缓存锁死)。
 void MMGateReload(void);
-NSString *MMGateDebug(NSString *key);
 // own 方法换 IMP,继承方法 class_addMethod 覆盖,不碰父类(仿
 // MergedTen.m MTInstall)。origOut 非空且为空时写入原 IMP(继承时为
 // 父类 IMP);已装同一 IMP 时直接返回 YES 且不覆盖 origOut。

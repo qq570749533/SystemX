@@ -53,25 +53,6 @@ static BOOL B1Hook(NSString *clsName, NSString *selName, IMP imp) {
 }
 // STUI 分支专用:方法须 own、返回 void、参数个数与预期一致才装,
 // 防标量/对象返回误写 void(id,SEL)(同原生分支守卫)。
-static BOOL B1HookVoid(NSString *clsName, NSString *selName, IMP imp,
-                       unsigned argCount) {
-    Class cls = NSClassFromString(clsName);
-    SEL sel = NSSelectorFromString(selName);
-    if (!cls || !sel) return NO;
-    unsigned count = 0;
-    Method *methods = class_copyMethodList(cls, &count);
-    BOOL ok = NO;
-    for (unsigned i = 0; i < count; i++) {
-        if (method_getName(methods[i]) != sel) continue;
-        if (method_getNumberOfArguments(methods[i]) != argCount) break;
-        char *ret = method_copyReturnType(methods[i]);
-        ok = ret && ret[0] == 'v' && ret[1] == '\0';
-        if (ret) free(ret);
-        break;
-    }
-    if (methods) free(methods);
-    return ok && B1Hook(clsName, selName, imp);
-}
 static IMP B1Orig(NSString *clsName, NSString *selName) {
     NSValue *v = b1Origs[B1Key(clsName, selName)];
     return v ? (IMP)[v pointerValue] : NULL;

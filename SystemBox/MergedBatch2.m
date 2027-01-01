@@ -71,17 +71,6 @@ static BOOL MM2IsKind(id obj, NSString *clsName) {
     Class c = NSClassFromString(clsName);
     return c && obj && [obj isKindOfClass:c];
 }
-static id MM2KVC(id obj, NSArray<NSString *> *keys) {
-    if (!obj) return nil;
-    for (NSString *key in keys) {
-        id v = nil;
-        @try { v = [obj valueForKey:key]; } @catch (__unused NSException *e) {}
-        if (v) return v;
-        v = MM2Ivar(obj, key.UTF8String);
-        if (v) return v;
-    }
-    return nil;
-}
 static NSInteger MM2OSMajor(void) {
     return [NSProcessInfo processInfo].operatingSystemVersion.majorVersion;
 }
