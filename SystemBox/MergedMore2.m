@@ -393,6 +393,18 @@ static IMP camOrigFramesPerSecond;  // CAMFramerateIndicatorView -_framesPerSeco
 static IMP camOrigFramerateSetStyle;// CAMFramerateIndicatorView -setStyle:
 
 static BOOL MM2CamOn(void) { return MMOn(@"psCameraEnabled"); }
+// camerafullscreen 原版弱引用 + mode 谓词:mode0照片/1视频才全屏,
+// 其他 mode(慢动作/全景等)不全屏。VC 未存/不响应时放行(防钩子
+// 在 didLoad 前命中被误杀,原版此处返回 NO)。
+static __weak id mm2WeakVC, mm2WeakView, mm2WeakPreviewVC;
+static BOOL MM2ShouldFullscreen(void) {
+    if (!MM2CamOn()) return NO;
+    id vc = mm2WeakVC;
+    SEL sel = NSSelectorFromString(@"currentCaptureMode");
+    if (!vc || ![vc respondsToSelector:sel]) return YES;
+    NSInteger mode = ((NSInteger (*)(id, SEL))objc_msgSend)(vc, sel);
+    return mode == 0 || mode == 1;
+}
 
 // 快速手电谓词:device!=1 && device<=7 && mode∈{1,2,5}。
 // device/mode 经 KVC 从 config 或 VC 取(_currentDevice/_currentMode 等);
@@ -494,7 +506,7 @@ static void MM2ApplyAspectFillLayer(CALayer *layer, NSInteger depth) {
     @try {
         SEL sel = NSSelectorFromString(@"setVideoGravity:");
         if ([layer respondsToSelector:sel]) {
-            NSString *gravity = MM2CamOn()
+            NSString *gravity = MM2ShouldFullscreen()
                 ? @"AVLayerVideoGravityResizeAspectFill"
                 : @"AVLayerVideoGravityResizeAspect";
             ((void (*)(id, SEL, id))objc_msgSend)(layer, sel, gravity);
@@ -527,8 +539,11 @@ static void MM2ApplyPreviewGravity(id videoPreviewView) {
     @try {
         id layer = MM2KVC(videoPreviewView,
                           @[@"videoPreviewLayer", @"_videoPreviewLayer"]);
-        if ([layer isKindOfClass:[CALayer class]])
+        if ([layer isKindOfClass:[CALayer class]]) {
             MM2ApplyAspectFillLayer(layer, 0);
+            // 原版 gravity 路径无条件补调 OverCapture,此前漏调
+            MM2ApplyOverCaptureSettings(layer);
+        }
     } @catch (__unused NSException *e) {}
 }
 // 原版 camerafullscreen: setPrimaryCaptureRectAspectRatio:centerPoint:
@@ -540,9 +555,20 @@ static IMP MM2PrimaryOrig(id self, NSString *key) {
         NSStringFromClass(object_getClass(self)), key]];
     return v ? (IMP)[v pointerValue] : NULL;
 }
+static char mm2KeyOrigPrimaryAspect, mm2KeyOrigPrimaryCenter,
+    mm2KeyOrigCompositing, mm2KeyOrigDims;
 static void MM2SetPrimaryCaptureRect(id self, SEL _cmd, double aspect,
                                      CGPoint center) {
-    if (MM2CamOn()) {
+    BOOL fs = MM2ShouldFullscreen();
+    if (fs && !objc_getAssociatedObject(self, &mm2KeyOrigPrimaryAspect)) {
+        // 原版:先保存系统请求值,Apply 时凭此判断系统已请求过
+        objc_setAssociatedObject(self, &mm2KeyOrigPrimaryAspect, @(aspect),
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(self, &mm2KeyOrigPrimaryCenter,
+                                 [NSValue valueWithCGPoint:center],
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (fs) {
         CGRect b = CGRectZero;
         if ([self isKindOfClass:[UIView class]]) b = [(UIView *)self bounds];
         else if ([self isKindOfClass:[CALayer class]]) b = [(CALayer *)self bounds];
@@ -554,6 +580,7 @@ static void MM2SetPrimaryCaptureRect(id self, SEL _cmd, double aspect,
     }
     IMP orig = MM2PrimaryOrig(self, @"primary");
     if (orig) ((void (*)(id, SEL, double, CGPoint))orig)(self, _cmd, aspect, center);
+    if (fs) MM2ApplyOverCaptureSettings(self); // 原版 orig 后再强制
 }
 static BOOL mm2ApplyingOverCapture;
 static void MM2ApplyOverCaptureSettings(id layer) {
@@ -562,20 +589,64 @@ static void MM2ApplyOverCaptureSettings(id layer) {
     if (!oc || ![layer isKindOfClass:oc]) return;
     @try {
         mm2ApplyingOverCapture = YES;
-        if (MM2CamOn()) {
-            for (NSString *key in @[@"setPrimaryAndOverCaptureCompositingEnabled:",
-                                    @"setAutomaticallyDimsOverCaptureRegion:"]) {
-                IMP orig = MM2PrimaryOrig(layer, key);
-                if (orig) ((void (*)(id, SEL, BOOL))orig)
-                    (layer, NSSelectorFromString(key), NO);
+        // 原版:保存原值(只存一次),仅当前为 YES 才设 NO;primary
+        // 仅系统先请求过(assoc 存在)才强制,避免 bounds 仍是
+        // letterbox 时把 primary 锁成 0.75 裁回 4:3;非全屏恢复。
+        struct { NSString *setSel; NSString *getSel; char *key; } bools[] = {
+            {@"setPrimaryAndOverCaptureCompositingEnabled:",
+             @"isPrimaryAndOverCaptureCompositingEnabled", &mm2KeyOrigCompositing},
+            {@"setAutomaticallyDimsOverCaptureRegion:",
+             @"automaticallyDimsOverCaptureRegion", &mm2KeyOrigDims},
+        };
+        if (MM2ShouldFullscreen()) {
+            for (unsigned i = 0; i < 2; i++) {
+                SEL getSel = NSSelectorFromString(bools[i].getSel);
+                BOOL cur = YES;
+                if ([layer respondsToSelector:getSel])
+                    cur = ((BOOL (*)(id, SEL))objc_msgSend)(layer, getSel);
+                if (!objc_getAssociatedObject(layer, bools[i].key))
+                    objc_setAssociatedObject(layer, bools[i].key, @(cur),
+                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                IMP orig = MM2PrimaryOrig(layer, bools[i].setSel);
+                if (orig && cur)
+                    ((void (*)(id, SEL, BOOL))orig)
+                        (layer, NSSelectorFromString(bools[i].setSel), NO);
             }
-            CGRect b = [(CALayer *)layer bounds];
-            CGFloat w = CGRectGetWidth(b), h = CGRectGetHeight(b);
+            if (objc_getAssociatedObject(layer, &mm2KeyOrigPrimaryAspect)) {
+                CGRect b = [(CALayer *)layer bounds];
+                CGFloat w = CGRectGetWidth(b), h = CGRectGetHeight(b);
+                IMP orig = MM2PrimaryOrig(layer, @"primary");
+                if (orig && w > 1 && h > 1)
+                    ((void (*)(id, SEL, double, CGPoint))orig)(layer,
+                        NSSelectorFromString(@"setPrimaryCaptureRectAspectRatio:centerPoint:"),
+                        MIN(w, h) / MAX(w, h), CGPointMake(0.5, 0.5));
+            }
+        } else {
+            for (unsigned i = 0; i < 2; i++) {
+                NSNumber *saved = objc_getAssociatedObject(layer, bools[i].key);
+                IMP orig = MM2PrimaryOrig(layer, bools[i].setSel);
+                if (saved && orig)
+                    ((void (*)(id, SEL, BOOL))orig)
+                        (layer, NSSelectorFromString(bools[i].setSel),
+                         saved.boolValue);
+                objc_setAssociatedObject(layer, bools[i].key, nil,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            NSNumber *savedAspect =
+                objc_getAssociatedObject(layer, &mm2KeyOrigPrimaryAspect);
+            NSValue *savedCenter =
+                objc_getAssociatedObject(layer, &mm2KeyOrigPrimaryCenter);
             IMP orig = MM2PrimaryOrig(layer, @"primary");
-            if (orig && w > 1 && h > 1)
+            if (savedAspect && orig)
                 ((void (*)(id, SEL, double, CGPoint))orig)(layer,
                     NSSelectorFromString(@"setPrimaryCaptureRectAspectRatio:centerPoint:"),
-                    MIN(w, h) / MAX(w, h), CGPointMake(0.5, 0.5));
+                    savedAspect.doubleValue,
+                    savedCenter ? savedCenter.CGPointValue
+                                : CGPointMake(0.5, 0.5));
+            objc_setAssociatedObject(layer, &mm2KeyOrigPrimaryAspect, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(layer, &mm2KeyOrigPrimaryCenter, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         mm2ApplyingOverCapture = NO;
     } @catch (__unused NSException *e) { mm2ApplyingOverCapture = NO; }
@@ -587,7 +658,14 @@ static void MM2OverCaptureLayoutSublayers(id self, SEL _cmd) {
 }
 static void MM2SetOverCaptureBool(id self, SEL _cmd, BOOL v) {
     NSString *key = NSStringFromSelector(_cmd);
-    if (MM2CamOn()) v = NO;
+    if (MM2ShouldFullscreen()) {
+        char *assocKey = [key containsString:@"Compositing"]
+            ? &mm2KeyOrigCompositing : &mm2KeyOrigDims;
+        if (!objc_getAssociatedObject(self, assocKey))
+            objc_setAssociatedObject(self, assocKey, @(v),
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        v = NO;
+    }
     IMP orig = MM2PrimaryOrig(self, key);
     if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, v);
 }
@@ -597,21 +675,19 @@ static IMP camOrigPreviewVCUpdateAspect, camOrigViewfinderLayout,
 static void MM2PreviewVCUpdateAspect(id self, SEL _cmd) {
     if (camOrigPreviewVCUpdateAspect)
         ((void (*)(id, SEL))camOrigPreviewVCUpdateAspect)(self, _cmd);
-    if (MM2CamOn()) MM2ApplyAspectFillRecursively(self);
+    // 原版对 gViewfinderView 递归,不是对 preview VC 自身
+    if (MM2CamOn())
+        MM2ApplyAspectFillRecursively(mm2WeakView ?: self);
 }
 static void MM2PreviewVCDidLoad(id self, SEL _cmd) {
     if (camOrigPreviewVCDidLoad)
         ((void (*)(id, SEL))camOrigPreviewVCDidLoad)(self, _cmd);
-    if (MM2CamOn()) MM2ApplyAspectFillRecursively(self);
+    mm2WeakPreviewVC = self; // 原版只存弱引用
 }
 static void MM2PreviewVCDidAppear(id self, SEL _cmd, BOOL animated) {
     if (camOrigPreviewVCDidAppear)
         ((void (*)(id, SEL, BOOL))camOrigPreviewVCDidAppear)(self, _cmd, animated);
-    if (MM2CamOn()) {
-        MM2ApplyAspectFillRecursively(self);
-        [[(UIViewController *)self view] setNeedsLayout];
-        [[(UIViewController *)self view] layoutIfNeeded];
-    }
+    mm2WeakPreviewVC = self;
 }
 // camerafullscreen 原版 RelayoutCameraUI:viewfinder view 与 preview
 // VC view 双布局(setNeedsLayout+layoutIfNeeded 两遍)+ aspectFill。
@@ -623,11 +699,16 @@ static void MM2RelayoutCamera(id vc) {
             ? [(UIViewController *)vc view]
             : ([vc isKindOfClass:[UIView class]] ? (UIView *)vc : nil);
         if (!view) return;
-        for (int i = 0; i < 2; i++) {
-            [view setNeedsLayout];
-            [view layoutIfNeeded];
-            MM2ApplyAspectFillRecursively(view);
-        }
+        // 原版 Relayout:双布局夹 previewVC _updatePreviewViewAspectMode
+        [view setNeedsLayout];
+        [view layoutIfNeeded];
+        id previewVC = mm2WeakPreviewVC;
+        SEL updSel = NSSelectorFromString(@"_updatePreviewViewAspectMode");
+        if (previewVC && [previewVC respondsToSelector:updSel])
+            ((void (*)(id, SEL))objc_msgSend)(previewVC, updSel);
+        MM2ApplyAspectFillRecursively(view);
+        [view setNeedsLayout];
+        [view layoutIfNeeded];
     } @catch (__unused NSException *e) {}
 }
 static void MM2RelayoutCameraDelayed(id vc, NSTimeInterval delay) {
@@ -642,7 +723,8 @@ static void MM2RelayoutCameraDelayed(id vc, NSTimeInterval delay) {
 // __contentClippingContainer/__contentView ivar。两类都装同一逻辑,
 // 否则 iOS16 全屏扩容器永不执行、预览恒4:3。
 static void MM2ExpandViewfinder(id self) {
-    if (!MM2CamOn() || ![self isKindOfClass:[UIView class]]) return;
+    mm2WeakView = self;
+    if (!MM2ShouldFullscreen() || ![self isKindOfClass:[UIView class]]) return;
     @try {
         UIView *v = (UIView *)self;
         id clip = MM2Ivar(self, "__contentClippingContainer");
@@ -672,7 +754,7 @@ static void MM2FullscreenLayout(id self, SEL _cmd) {
 }
 static void MM2HideReticleMasks(id reticle) {
     if (!reticle) return;
-    BOOL hide = MM2CamOn();
+    BOOL hide = MM2ShouldFullscreen();
     for (NSString *key in @[@"__topMaskingView", @"__bottomMaskingView"]) {
         id mask = MM2Ivar(reticle, key.UTF8String);
         if (!mask) mask = MM2KVC(reticle, @[key]);
@@ -683,14 +765,14 @@ static void MM2HideReticleMasks(id reticle) {
         ((UIView *)reticle).hidden = hide; // 原版藏 reticle 本身,关时恢复
 }
 static void MM2SetViewportFrame(id self, SEL _cmd, CGRect frame) {
-    if (MM2CamOn() && [self isKindOfClass:[UIView class]])
+    if (MM2ShouldFullscreen() && [self isKindOfClass:[UIView class]])
         frame = [(UIView *)self bounds];
     if (camOrigSetViewportFrame)
         ((void (*)(id, SEL, CGRect))camOrigSetViewportFrame)
             (self, _cmd, frame);
 }
 static void MM2SetOverlayFrame(id self, SEL _cmd, CGRect frame) {
-    if (MM2CamOn() && [self isKindOfClass:[UIView class]])
+    if (MM2ShouldFullscreen() && [self isKindOfClass:[UIView class]])
         frame = [(UIView *)self bounds];
     if (camOrigSetOverlayFrame)
         ((void (*)(id, SEL, CGRect))camOrigSetOverlayFrame)
@@ -698,7 +780,7 @@ static void MM2SetOverlayFrame(id self, SEL _cmd, CGRect frame) {
 }
 static void MM2ReticleInsets(id self, SEL _cmd, double top, double bottom,
                              BOOL animated) {
-    if (MM2CamOn()) { top = 0; bottom = 0; }
+    if (MM2ShouldFullscreen()) { top = 0; bottom = 0; }
     if (camOrigReticleInsets)
         ((void (*)(id, SEL, double, double, BOOL))camOrigReticleInsets)
             (self, _cmd, top, bottom, animated);
@@ -1893,6 +1975,8 @@ static NSInteger MM2AspectForModeDevice(id self, SEL _cmd, NSInteger mode, NSInt
 }
 static void MM2CamViewDidLoad(id self, SEL _cmd) {
     if (camOrigViewDidLoad) ((void (*)(id, SEL))camOrigViewDidLoad)(self, _cmd);
+    mm2WeakVC = self;
+    mm2WeakView = [(UIViewController *)self view];
     // 原版 didLoad 重置一次性标志再延迟应用;不重置则第二次进相机
     // 标志残留、crop 永不重调。
     mm2Aspect169Applied = NO;
@@ -1901,6 +1985,8 @@ static void MM2CamViewDidLoad(id self, SEL _cmd) {
     MM2RelayoutCameraDelayed(self, 0.3);
 }
 static void MM2ViewDidAppear(id self, SEL _cmd, BOOL animated) {
+    mm2WeakVC = self;
+    mm2WeakView = [(UIViewController *)self view];
     MMGateReload(); // 重开相机读最新开关,16:9 随总开关生效/恢复
     if (camOrigViewDidAppear)
         ((void (*)(id, SEL, BOOL))camOrigViewDidAppear)(self, _cmd, animated);
@@ -1914,6 +2000,8 @@ static void MM2ViewDidAppear(id self, SEL _cmd, BOOL animated) {
     MM2RelayoutCameraDelayed(self, 0.15);
 }
 static void MM2ViewWillAppear(id self, SEL _cmd, BOOL animated) {
+    mm2WeakVC = self;
+    mm2Aspect169Applied = NO; // 原版 willAppear 重置标志
     MM2InstallCamera(); // 晚加载类补装全屏钩子
     MMGateReload();
     if (camOrigViewWillAppear)
@@ -1927,6 +2015,7 @@ static void MM2CamViewWillDisappear(id self, SEL _cmd, BOOL animated) {
 }
 static void MM2ChangeMode(id self, SEL _cmd, NSInteger mode,
                           NSInteger device, BOOL animated) {
+    mm2WeakVC = self;
     if (camOrigChangeMode)
         ((void (*)(id, SEL, NSInteger, NSInteger, BOOL))camOrigChangeMode)
             (self, _cmd, mode, device, animated);
