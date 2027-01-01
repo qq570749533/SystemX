@@ -382,12 +382,6 @@ static NSArray<NSDictionary *> *MT2IconOffsets(UIView *scrollView, BOOL windowCe
     }
     return result;
 }
-static void MT2SetIconTranslation(UIView *icon, CGPoint translation) {
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    icon.layer.transform = CATransform3DMakeTranslation(translation.x, translation.y, 0);
-    [CATransaction commit];
-}
 static void MT2ApplyFollowItem(NSDictionary *item, CGPoint translation) {
     UIView *icon = item[@"view"];
     CATransform3D orig = [item[@"origTransform"] CATransform3DValue];

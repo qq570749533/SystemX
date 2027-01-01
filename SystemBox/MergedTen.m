@@ -96,10 +96,6 @@ static id MTCall(id obj, SEL sel) {
     return (obj && [obj respondsToSelector:sel])
         ? ((id (*)(id, SEL))objc_msgSend)(obj, sel) : nil;
 }
-static BOOL MTCallBool(id obj, SEL sel) {
-    return (obj && [obj respondsToSelector:sel])
-        ? ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel) : NO;
-}
 
 #pragma mark - App Store 去广告(com.zero.appstoread 机制)
 static char mtKeyTaskBuffer, mtKeyTaskTarget, mtKeyXPCBlocked;

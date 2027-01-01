@@ -1363,7 +1363,3 @@ SBX_FEATURE_PAGE(FeaturesSystem, @"FeaturesSystem", @"设置与系统")
 SBX_FEATURE_PAGE(FeaturesRecord, @"FeaturesRecord", @"录屏与画中画")
 #undef SBX_FEATURE_PAGE
 
-@interface SystemBoxHideListController : SystemBoxRootListController @end
-@implementation SystemBoxHideListController
-- (NSString *)sb_specifierPlistName { return @"Hide"; } // 0x938c
-@end

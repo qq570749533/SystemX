@@ -85,8 +85,6 @@ static void SBXSetWeak(id __weak *slot, id obj) {
 // __const double 真值:2026-12-31 从原包 com.wkk.systembox_1.5-8-23end deb 解出
 // SystemBox.dylib arm64e slice(base 0x80000,__TEXT,__const addr=offset=0x5b0e8,size 0x1a8)
 // 逐 8 字节读回;模糊半径为 __DATA_CONST,__objc_doubleobj 对象 0x6cec8 的值槽(+8)=3.0。
-static const double SBConst_0x5b0e8 = 900.0;   // 下滑呈现速度阈值
-static const double SBConst_0x5b0f0 = -900.0;  // 上滑呈现速度阈值
 static const double SBConst_0x5b110 = 0.01;    // alpha 阈值
 static const double SBConst_0x5b158 = 9999.0;  // unlockZoomScale 最大缩放
 static const double SBConst_0x5b1b8 = 450.0;   // folderSize 宽度
@@ -101,9 +99,6 @@ static id sbx_twoFingerClearGesture_743b8;
 
 // ---- reconstruction declarations (batch1-3, helper prototypes) ----
 // ---- 本批新增声明（进程/状态全局）----
-static BOOL sb_dndWasActiveBeforeRecording;  // 0x75898
-static BOOL sb_dndAssertionTaken;            // 0x75899
-static NSString *sb_dndModeBeforeRecording; // 录屏前专注模式标识,停止后恢复
 
 // ---- 内部 helper 原型（命名为语义推断,地址为反汇编实址）----
 BOOL SBIsDNDActive(void);                                       // 0x3cd54
@@ -139,7 +134,6 @@ typedef struct { CGSize size; CGFloat scale; CGFloat continuousCornerRadius; } S
 
 // 状态全局（地址为原二进制 vmaddr）
 static __thread NSInteger sbx_chargingWakeDepth;      // TLS 0x74330
-static __thread NSInteger sbx_cardSwitcherDepth;      // TLS 0x74348
 static BOOL sbx_passcodeVisible_75778;                // 0x75778
 static __weak id sbx_coverSheetVC2_743f8;
 static __weak id sbx_notifListVC_74400, sbx_masterList_74408;
@@ -151,8 +145,6 @@ static const void *kSBXBundleIdentifierKey_742f8 = &kSBXBundleIdentifierKey_742f
 // __const double(真值已从原包 arm64e slice __const 读回,定义见下方 extern 定义段)
 // block 字面量/invoke 本体未展开者（近似占位）
 extern dispatch_block_t SBXLaunchDelayedBlock_68d50;
-// selector 名未解出者（近似占位）
-extern SEL SBXSel_72008, SBXSel_72768;
 
 // 内部 helper（地址后缀为原 IMP；签名按调用点寄存器推断）
 id SBXIvarValue_3ce44(id obj, const char *ivarName);
@@ -164,8 +156,6 @@ void SBXInstallTwoFingerClearOnView_375a4(UIView *view);
 void SBXRemoveTwoFingerClear_37798(id vc);
 static NSHashTable *sb_batteryPercentViews; // 0x74448:弱引用表(UIStatusBarBatteryPercentItemView)
 static id sb_lastTappedIcon;           // 0x74528:上次点击的 icon(iconTapped 防连点)
-static BOOL sb_zoomUpAnimatorFlag;     // 0x7d968:_newAnimatorForZoomUp: 写入 !arg
-static BOOL sb_folderOpenFlag;         // 0x7d969:openFolderIcon: 清零
 // 状态栏数据(0x47xxx-0x49xxx)
 // 角标/标签
 static void SBHelper_0x390d8(id sliderView);                 // 控制中心滑杆百分比标签(968B,串 '%ld%%')
@@ -216,7 +206,6 @@ static BOOL sbx_springBoardLaunched; // applicationDidFinishLaunching 后才置�
 static void SBXRefreshBrightnessEnhance(void);
 static BOOL sb_pipHookEnabled; // pipHookEnabled default=NO
 static BOOL sb_fiveGAEnabled; // fiveGAEnabled default=NO
-static BOOL sb_kbDefaultEnabled = YES; // 原 KBDefault 无开关常开;沙盒读不到门控时默认开,显式关才关
 static BOOL sb_photoHideEnabled; // photoHideEnabled default=NO
 static BOOL sb_noLockAfterRespring; // noLockAfterRespring default=NO
 static BOOL sb_markAlbumsAsNotUserCreated; // markAlbumsAsNotUserCreated default=NO global=0x75842
@@ -558,7 +547,6 @@ static void SBLoadPrefs(void) {
     sb_brightnessEnhanceEnabled = SBBool(d, @"brightnessEnhanceEnabled");
     sb_pipHookEnabled = SBBool(d, @"pipHookEnabled");
     sb_fiveGAEnabled = SBBool(d, @"fiveGAEnabled");
-    sb_kbDefaultEnabled = d[@"kbDefaultEnabled"] ? SBBool(d, @"kbDefaultEnabled") : YES;
     sb_photoHideEnabled = SBBool(d, @"photoHideEnabled");
     sb_noLockAfterRespring = SBBool(d, @"noLockAfterRespring");
     sb_markAlbumsAsNotUserCreated = SBBool(d, @"markAlbumsAsNotUserCreated");
@@ -634,10 +622,6 @@ static BOOL SBXMsgBool(id obj, SEL sel) {
     return (obj && sel && [obj respondsToSelector:sel])
         ? ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel) : NO;
 }
-static id SBXMsgId(id obj, SEL sel, id arg) {
-    return (obj && sel && [obj respondsToSelector:sel])
-        ? ((id (*)(id, SEL, id))objc_msgSend)(obj, sel, arg) : nil;
-}
 static void SBXMsgVoidId(id obj, SEL sel, id arg) {
     if (obj && sel && [obj respondsToSelector:sel])
         ((void (*)(id, SEL, id))objc_msgSend)(obj, sel, arg);
@@ -680,8 +664,6 @@ static char sbxKeyGestureTarget, sbxKeySliderPercentLabel;
 // block 字面量（0x68d50/0x68d70/0x68de0/0x68dc0）：invoke 本体未展开，
  // 此处给空块占位避免链接缺失，近似(低)；真实行为见对应 hook 注释。
 dispatch_block_t SBXLaunchDelayedBlock_68d50 = ^{};
-// selector/class 名未解出者：置 NULL/nil，调用点均有 respondsToSelector 守卫。
-SEL SBXSel_72008 = NULL, SBXSel_72768 = NULL;
 
 // SBIsDNDActive 0x3cd54(240B)：近似。经 DND 状态服务/UIApplication 私有
 // 接口判断专注模式是否激活（报告 selector 仅 sharedApplication 可见）。
@@ -3265,32 +3247,6 @@ static UIView *SBXFindNativeBrightnessSlider(UIView *view) {
     }
     return best;
 }
-// 原生亮度滑条不在展开页 VC 子树里(在模块容器层),只搜 root 永远
-// 找不到、三滑条永不出现。改从 window 全树找与展开页相交的最大滑条。
-static UIView *SBXFindNativeBrightnessSliderInWindow(UIView *root) {
-    UIView *found = SBXFindNativeBrightnessSlider(root);
-    if (found) return found;
-    UIWindow *window = root.window;
-    if (!window) return nil;
-    CGRect rootInWindow = [root convertRect:root.bounds toView:window];
-    UIView *best = nil;
-    CGFloat bestArea = 0;
-    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:window];
-    Class sliderCls = NSClassFromString(@"CCUIContinuousSliderView");
-    if (!sliderCls) return nil;
-    while (stack.count) {
-        UIView *v = stack.lastObject;
-        [stack removeLastObject];
-        for (UIView *sub in v.subviews) [stack addObject:sub];
-        if (objc_getAssociatedObject(v, kSBXOurSliderTag)) continue;
-        if (![v isKindOfClass:sliderCls] || v.hidden || v.alpha < 0.01) continue;
-        CGRect inWindow = [v convertRect:v.bounds toView:window];
-        if (!CGRectIntersectsRect(inWindow, rootInWindow)) continue;
-        CGFloat area = inWindow.size.width * inWindow.size.height;
-        if (area > bestArea) { bestArea = area; best = v; }
-    }
-    return best;
-}
 // 原包滑条就是 [CCUIContinuousSliderView new],外观全靠 -init 默认构造,
 // 不用 initWithFrame:,滑条内不加任何 glyph(图标只在上方原生圆钮里)
 static id SBXMakeSideSlider(id vc, SEL changeSel) {
@@ -4102,127 +4058,7 @@ static NSString *SBXFiveGAText(id text) {
 // 合并版内部详情/汉化整段失效。主 dylib 不再装 fishhook/UI 钩子防双份,
 // 开关经单键 gate com.wkk.systembox.gate.internalStorageEnabled 发布。
 
-// KBDefault 第三方输入法优先(按用户 KBDefault 机制):键盘收起后把
-// 下一次输入法预置为第三方输入法,下次唤起直接构建无切换白帧;
-// 地球键切换照旧,密码/安全输入框不干预。
-static BOOL sb_kbSecureShowing = NO;
-static BOOL sb_kbPresetDoneForCycle = NO;
-// 偏好竞态/沙盒读不到 jbroot 文件:直读 CFPreferences 域,限频重读,
-// 开关即时生效,不依赖 ctor 时 SBLoadPrefs 的合并结果
-static BOOL SBXKBEnabled(void) {
-    static NSTimeInterval last = 0;
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (now - last >= 0.5) {
-        last = now;
-        // 沙盒 App 域读被拒,notify 状态优先
-        static int gateToken = -1;
-        if (gateToken == -1 &&
-                notify_register_check("com.wkk.systembox.gate.kbDefaultEnabled", &gateToken) != NOTIFY_STATUS_OK)
-                gateToken = -1;
-        uint64_t gateState = 0;
-        if (gateToken != -1 &&
-            notify_get_state(gateToken, &gateState) == NOTIFY_STATUS_OK &&
-            (gateState == 1 || gateState == 2)) {
-            sb_kbDefaultEnabled = gateState == 2;
-            return sb_kbDefaultEnabled;
-        }
-        CFPreferencesAppSynchronize(CFSTR("com.wkk.systembox"));
-        CFPropertyListRef v = CFPreferencesCopyAppValue(
-            CFSTR("kbDefaultEnabled"), CFSTR("com.wkk.systembox"));
-        id value = (__bridge id)v;
-        if ([value isKindOfClass:[NSNumber class]] ||
-            [value isKindOfClass:[NSString class]])
-            sb_kbDefaultEnabled = [value boolValue];
-        // 域/门控都读不到(沙盒)时保持默认开,与原版常开一致,不恒关
-        if (v) CFRelease(v);
-    }
-    return sb_kbDefaultEnabled;
-}
-static BOOL SBXKBIsThirdParty(id mode) {
-    return mode && [NSStringFromClass(object_getClass(mode))
-        containsString:@"Extension"];
-}
-static NSString *SBXKBIdentifier(id mode) {
-    id v = SBXMsg(mode, NSSelectorFromString(@"identifier"));
-    return [v isKindOfClass:[NSString class]] ? v : nil;
-}
-static id SBXKBController(void) {
-    Class cls = NSClassFromString(@"UIKeyboardInputModeController");
-    return SBXMsg(cls, NSSelectorFromString(@"sharedInputModeController"));
-}
-static id SBXKBThirdPartyMode(void) {
-    Class cls = NSClassFromString(@"UITextInputMode");
-    id modes = SBXMsg(cls, NSSelectorFromString(@"activeInputModes"));
-    if ([modes isKindOfClass:[NSArray class]])
-        for (id mode in modes) if (SBXKBIsThirdParty(mode)) return mode;
-    id list = SBXMsg(SBXKBController(), NSSelectorFromString(@"inputModeList"));
-    if ([list isKindOfClass:[NSArray class]])
-        for (id mode in list) if (SBXKBIsThirdParty(mode)) return mode;
-    return nil;
-}
-static UIView *SBXKBFirstResponder(UIView *view) {
-    if (!view) return nil;
-    if ([view isFirstResponder]) return view;
-    for (UIView *sub in [view subviews]) {
-        UIView *found = SBXKBFirstResponder(sub);
-        if (found) return found;
-    }
-    return nil;
-}
-static BOOL SBXKBSecureActive(void) {
-    for (UIWindow *window in [[UIApplication sharedApplication] windows]) {
-        UIView *responder = SBXKBFirstResponder(window);
-        if (!responder) continue;
-        return SBXMsgBool(responder, NSSelectorFromString(@"isSecureTextEntry"));
-    }
-    return NO;
-}
-static void SBXKBPreset(void) {
-    BOOL secure = sb_kbSecureShowing;
-    sb_kbSecureShowing = NO;
-    sb_kbPresetDoneForCycle = YES;
-    if (!SBXKBEnabled() || secure) return;
-    // 原版只认弹出时记录的安全判定,收起时不再现场复查(响应者已 resign 易误判)
-    id controller = SBXKBController();
-    SEL setSel = NSSelectorFromString(@"setCurrentInputModeInPreference:");
-    if (!controller || ![controller respondsToSelector:setSel]) return;
-    id thirdParty = SBXKBThirdPartyMode();
-    if (!thirdParty) return;
-    id current = SBXMsg(controller,
-        NSSelectorFromString(@"currentInputModeInPreference"));
-    if (SBXKBIsThirdParty(current)) return;
-    NSString *curID = SBXKBIdentifier(current);
-    NSString *targetID = SBXKBIdentifier(thirdParty);
-    if (curID && targetID && [curID isEqualToString:targetID]) return;
-    @try {
-        ((void (*)(id, SEL, id))objc_msgSend)(controller, setSel, thirdParty);
-    } @catch (__unused NSException *e) {}
-}
-static void SBXInstallKBDefault(void) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
-        [center addObserverForName:UIKeyboardWillShowNotification object:nil
-            queue:[NSOperationQueue mainQueue]
-            usingBlock:^(__unused NSNotification *note) {
-                sb_kbPresetDoneForCycle = NO;
-                sb_kbSecureShowing = SBXKBSecureActive();
-                (void)SBXKBEnabled(); // 弹出时刷新开关,收起时判定最新
-            }];
-        [center addObserverForName:UIKeyboardDidHideNotification object:nil
-            queue:[NSOperationQueue mainQueue]
-            usingBlock:^(__unused NSNotification *note) {
-                // willHide 漏发时 didHide 兜底预置;正常路径已预置则只清标志
-                if (!sb_kbPresetDoneForCycle) SBXKBPreset();
-                else sb_kbSecureShowing = NO;
-            }];
-        [center addObserverForName:UIKeyboardWillHideNotification object:nil
-            queue:[NSOperationQueue mainQueue]
-            usingBlock:^(__unused NSNotification *note) {
-                SBXKBPreset();
-            }];
-    });
-}
+// KBDefault 第三方输入法优先在 KBDefault.m(已并入主 dylib),此处不重复实现。
 
 // segment=SpringBoard gate=(常驻)
 %group G148_CSCoverSheetViewController
