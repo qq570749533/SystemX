@@ -470,6 +470,14 @@ static void MM2ApplyAspect169(id vc) {
         if (cur != 2)
             ((void (*)(id, SEL, NSInteger))objc_msgSend)(vc, setSel, 2);
         MM2ApplyAspectFillRecursively(vc);
+        // 原版 ApplyDefaults 后 Relayout 双布局,否则帧不刷新
+        if ([vc isKindOfClass:[UIViewController class]]) {
+            UIView *view = [(UIViewController *)vc view];
+            [view setNeedsLayout];
+            [view layoutIfNeeded];
+            [view setNeedsLayout];
+            [view layoutIfNeeded];
+        }
     } @catch (__unused NSException *e) {}
 }
 static void MM2ApplyAspect169Delayed(id vc, NSTimeInterval delay) {
@@ -605,20 +613,38 @@ static void MM2PreviewVCDidAppear(id self, SEL _cmd, BOOL animated) {
         [[(UIViewController *)self view] layoutIfNeeded];
     }
 }
-static void MM2ViewfinderLayout(id self, SEL _cmd) {
-    if (camOrigViewfinderLayout)
-        ((void (*)(id, SEL))camOrigViewfinderLayout)(self, _cmd);
-    if (MM2CamOn()) MM2ApplyAspectFillRecursively(self);
+// camerafullscreen 原版 RelayoutCameraUI:viewfinder view 与 preview
+// VC view 双布局(setNeedsLayout+layoutIfNeeded 两遍)+ aspectFill。
+// 只改 crop/gravity 不重布局,graph 按旧画幅的帧不会刷新(恒4:3)。
+static void MM2RelayoutCamera(id vc) {
+    if (!MM2CamOn() || !vc) return;
+    @try {
+        UIView *view = [vc isKindOfClass:[UIViewController class]]
+            ? [(UIViewController *)vc view]
+            : ([vc isKindOfClass:[UIView class]] ? (UIView *)vc : nil);
+        if (!view) return;
+        for (int i = 0; i < 2; i++) {
+            [view setNeedsLayout];
+            [view layoutIfNeeded];
+            MM2ApplyAspectFillRecursively(view);
+        }
+    } @catch (__unused NSException *e) {}
 }
-static void MM2FullscreenLayout(id self, SEL _cmd) {
-    // camerafullscreen 原版 CAMFullscreenViewfinder layoutSubviews:
-    // 扩 __contentClippingContainer/__contentView 到 bounds,藏 __reticleView
-    if (camOrigFullscreenLayout)
-        ((void (*)(id, SEL))camOrigFullscreenLayout)(self, _cmd);
+static void MM2RelayoutCameraDelayed(id vc, NSTimeInterval delay) {
+    __weak id weakVC = vc;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+        (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (weakVC) MM2RelayoutCamera(weakVC);
+    });
+}
+// 扩容器:原版钩 CAMFullscreenViewfinder(iOS17 类名);iOS16.5 上
+// 该类可能不存在,取景器是 CAMViewfinderView,同一套
+// __contentClippingContainer/__contentView ivar。两类都装同一逻辑,
+// 否则 iOS16 全屏扩容器永不执行、预览恒4:3。
+static void MM2ExpandViewfinder(id self) {
     if (!MM2CamOn() || ![self isKindOfClass:[UIView class]]) return;
     @try {
         UIView *v = (UIView *)self;
-        // 原版带 superview 身份校验,防扩错容器
         id clip = MM2Ivar(self, "__contentClippingContainer");
         if ([clip isKindOfClass:[UIView class]] &&
             [(UIView *)clip superview] == v)
@@ -633,6 +659,16 @@ static void MM2FullscreenLayout(id self, SEL _cmd) {
             [(UIView *)reticle setHidden:YES];
         MM2ApplyAspectFillRecursively(v);
     } @catch (__unused NSException *e) {}
+}
+static void MM2ViewfinderLayout(id self, SEL _cmd) {
+    if (camOrigViewfinderLayout)
+        ((void (*)(id, SEL))camOrigViewfinderLayout)(self, _cmd);
+    MM2ExpandViewfinder(self);
+}
+static void MM2FullscreenLayout(id self, SEL _cmd) {
+    if (camOrigFullscreenLayout)
+        ((void (*)(id, SEL))camOrigFullscreenLayout)(self, _cmd);
+    MM2ExpandViewfinder(self);
 }
 static void MM2HideReticleMasks(id reticle) {
     if (!reticle) return;
@@ -810,8 +846,23 @@ static void MM2ElapsedUpdateText(id self, SEL _cmd) {
         if ([self respondsToSelector:labelSel])
             label = ((id (*)(id, SEL))objc_msgSend)(self, labelSel);
         if (!label) label = MM2KVC(self, @[@"_timeLabel", @"__timeLabel"]);
-        if (label && [label respondsToSelector:@selector(setText:)])
+        if (label && [label respondsToSelector:@selector(setText:)]) {
+            NSString *oldText = [label respondsToSelector:@selector(text)]
+                ? ((id (*)(id, SEL))objc_msgSend)(label, @selector(text)) : nil;
             ((void (*)(id, SEL, id))objc_msgSend)(label, @selector(setText:), text);
+            // 首次录像定宽:短文本->12字符毫秒文本时失效 intrinsic 并让
+            // 父视图重布局,否则胶囊按短文本定宽塌成小红白条(第二次
+            // 残留长文本才正常)。长度不变的 tick 不触发,无 1kHz 开销。
+            if (!oldText || oldText.length != text.length) {
+                if ([self isKindOfClass:[UIView class]]) {
+                    [(UIView *)self invalidateIntrinsicContentSize];
+                    [[(UIView *)self superview] setNeedsLayout];
+                    [(UIView *)self setNeedsLayout];
+                }
+                if ([label isKindOfClass:[UIView class]])
+                    [(UIView *)label invalidateIntrinsicContentSize];
+            }
+        }
     } @catch (__unused NSException *e) {}
 }
 
@@ -843,24 +894,88 @@ static void MM2ElapsedStartTimer(id self, SEL _cmd) {
                                                   selector:tickSel
                                                   userInfo:nil
                                                    repeats:YES];
+        // pscamera 原版顺序:先写 __updateTimer 再 addTimer
+        MM2ElapsedSetTimer(self, timer);
         NSRunLoop *loop = [NSRunLoop mainRunLoop];
         [loop addTimer:timer forMode:NSDefaultRunLoopMode];
         [loop addTimer:timer forMode:UITrackingRunLoopMode];
-        MM2ElapsedSetTimer(self, timer);
+        // 首次定宽补偿:同步预置毫秒长文本并失效布局,赶在原生按
+        // 短文本定宽之前;下一 runloop 再 layout 一次兜底。
+        MM2ElapsedUpdateText(self, NSSelectorFromString(@"_updateText"));
+        if ([self isKindOfClass:[UIView class]]) {
+            UIView *v = (UIView *)self;
+            [v invalidateIntrinsicContentSize];
+            [v setNeedsLayout];
+            [v.superview setNeedsLayout];
+            __weak UIView *weakV = v;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [weakV invalidateIntrinsicContentSize];
+                [weakV.superview setNeedsLayout];
+                [weakV.superview layoutIfNeeded];
+            });
+        }
     } @catch (__unused NSException *e) {}
 }
-// 兜底:自建 timer 若没写进 ivar,orig stopTimer 停不掉它,这里先停再 orig。
-static void MM2ElapsedStopTimer(id self, SEL _cmd) {
-    // 原版 endTimer:清暂停 assoc 后调 orig(原生负责 invalidate ivar timer)
+// pscamera 原版 updateUI:recording:(0x5b30 新增方法):只改颜色。
+// badge 外观:_backgroundView tint 暂停黄/录制红/结束透明;
+// 非 badge:_timeLabel 文字色 + _recordingImageView/_backgroundView
+// 用 _flatImageWithColor: 换图。当前版此前没加此方法,暂停/结束
+// 颜色复位一直是 no-op。
+static void MM2ElapsedUpdateUI(id self, SEL _cmd, BOOL paused, BOOL recording) {
     @try {
-        NSTimer *timer = MM2ElapsedTimer(self);
-        if (timer) {
+        BOOL badge = NO;
+        SEL badgeSel = NSSelectorFromString(@"usingBadgeAppearance");
+        if ([self respondsToSelector:badgeSel])
+            badge = ((BOOL (*)(id, SEL))objc_msgSend)(self, badgeSel);
+        id bg = MM2KVC(self, @[@"_backgroundView", @"backgroundView"]);
+        id label = MM2KVC(self, @[@"_timeLabel", @"timeLabel"]);
+        UIColor *color = paused ? [UIColor systemYellowColor]
+            : (recording ? [UIColor systemRedColor] : [UIColor clearColor]);
+        if (badge) {
+            if ([bg isKindOfClass:[UIView class]])
+                ((UIView *)bg).tintColor = color;
+            return;
+        }
+        UIColor *textColor = paused ? [UIColor systemYellowColor]
+            : [UIColor whiteColor];
+        if (label && [label respondsToSelector:@selector(setTextColor:)])
+            ((void (*)(id, SEL, id))objc_msgSend)
+                (label, @selector(setTextColor:), textColor);
+        SEL flatSel = NSSelectorFromString(@"_flatImageWithColor:");
+        for (id host in @[MM2KVC(self, @[@"_recordingImageView",
+                                         @"recordingImageView"]) ?: [NSNull null],
+                          bg ?: [NSNull null]]) {
+            if (host == [NSNull null]) continue;
+            id img = nil;
+            @try {
+                if ([host respondsToSelector:flatSel])
+                    img = ((id (*)(id, SEL, id))objc_msgSend)(host, flatSel, color);
+            } @catch (__unused NSException *e) {}
+            if (img && [host respondsToSelector:@selector(setImage:)])
+                ((void (*)(id, SEL, id))objc_msgSend)
+                    (host, @selector(setImage:), img);
+        }
+    } @catch (__unused NSException *e) {}
+}
+// pscamera 原版 endTimer(0x5de8):timer=nil 时什么都不做、连 orig
+// 都不调(首次录制前原生复位被吞,避免文本/帧被压回短宽);非 nil
+// 清暂停 assoc -> updateUI:NO recording:NO -> orig。
+static void MM2ElapsedStopTimer(id self, SEL _cmd) {
+    if (MM2CamOn()) {
+        NSTimer *timer = nil;
+        @try { timer = MM2ElapsedTimer(self); } @catch (__unused NSException *e) {}
+        if (!timer) return;
+        @try {
             objc_setAssociatedObject(timer, &mm2KeyElapsedPauseDate, nil,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(timer, &mm2KeyTimerPrevFire, nil,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-    } @catch (__unused NSException *e) {}
+            SEL uiSel = NSSelectorFromString(@"updateUI:recording:");
+            if ([self respondsToSelector:uiSel])
+                ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)
+                    (self, uiSel, NO, NO);
+        } @catch (__unused NSException *e) {}
+    }
     if (camOrigElapsedStop)
         ((void (*)(id, SEL))camOrigElapsedStop)(self, _cmd);
 }
@@ -1770,14 +1885,20 @@ static NSInteger MM2AspectForMode(id self, SEL _cmd, NSInteger mode) {
         ? ((NSInteger (*)(id, SEL, NSInteger))camOrigAspectForMode)(self, _cmd, mode) : 0;
 }
 static NSInteger MM2AspectForModeDevice(id self, SEL _cmd, NSInteger mode, NSInteger device) {
-    if (MM2CamOn()) return 2;
+    // iOS16.5 若走双参版,单参钩永不被调(CI149 只装单参仍4:3);
+    // 双参同样返回 pscamera 全屏枚举4,方法不存在时 swizzle 跳过。
+    if (MM2CamOn()) return 4;
     return camOrigAspectForModeDevice
         ? ((NSInteger (*)(id, SEL, NSInteger, NSInteger))camOrigAspectForModeDevice)(self, _cmd, mode, device) : 0;
 }
 static void MM2CamViewDidLoad(id self, SEL _cmd) {
     if (camOrigViewDidLoad) ((void (*)(id, SEL))camOrigViewDidLoad)(self, _cmd);
+    // 原版 didLoad 重置一次性标志再延迟应用;不重置则第二次进相机
+    // 标志残留、crop 永不重调。
+    mm2Aspect169Applied = NO;
     if (!MM2CamOn()) return;
     MM2ApplyAspect169Delayed(self, 0.25); // 原版 didLoad 后0.25s
+    MM2RelayoutCameraDelayed(self, 0.3);
 }
 static void MM2ViewDidAppear(id self, SEL _cmd, BOOL animated) {
     MMGateReload(); // 重开相机读最新开关,16:9 随总开关生效/恢复
@@ -1788,10 +1909,9 @@ static void MM2ViewDidAppear(id self, SEL _cmd, BOOL animated) {
     MM2EnsureDoubleTap(self);
     MM2EnsurePauseButton(self, _cmd);
     MM2EnsureTapConfigGesture(self);
-    // 16:9 立即生效:强制取景器重新布局,不等切模式。
-    UIView *view = [(UIViewController *)self view];
-    [view setNeedsLayout];
-    [view layoutIfNeeded];
+    // 16:9 立即生效:原版 Relayout 双布局,不等切模式。
+    MM2RelayoutCamera(self);
+    MM2RelayoutCameraDelayed(self, 0.15);
 }
 static void MM2ViewWillAppear(id self, SEL _cmd, BOOL animated) {
     MM2InstallCamera(); // 晚加载类补装全屏钩子
@@ -1811,9 +1931,13 @@ static void MM2ChangeMode(id self, SEL _cmd, NSInteger mode,
         ((void (*)(id, SEL, NSInteger, NSInteger, BOOL))camOrigChangeMode)
             (self, _cmd, mode, device, animated);
     if (MM2CamOn()) {
-        // 原版 changeMode 不重调 crop
+        // 原版 changeMode 不重调 crop,但 Relayout 刷新帧;
+        // 切到视频模式后容器/gravity 需重刷,否则视频恒4:3。
         MM2EnsurePauseButton(self, _cmd);
         MM2EnsureTapConfigGesture(self);
+        MM2RelayoutCamera(self);
+        MM2RelayoutCameraDelayed(self, 0.1);
+        MM2RelayoutCameraDelayed(self, 0.35);
     }
 }
 static void MM2CreateControls(id self, SEL _cmd) {
@@ -1982,8 +2106,13 @@ static void MM2InstallCamera(void) {
               (IMP)MM2CamViewWillDisappear, &camOrigViewWillDisappear);
     MMSwizzle(vc, @selector(viewDidLoad),
               (IMP)MM2CamViewDidLoad, &camOrigViewDidLoad);
-    // camerafullscreen 原版无 _aspectRatioForMode: 钩子,不钩
-    // (pscamera 返回4 与全屏容器机制冲突,真机恒4:3 已证伪)
+    // pscamera iOS16 全屏路径:_aspectRatioForMode: 恒返回4。
+    // camerafullscreen 的容器机制是 iOS17 类名,iOS16.5 上单靠它
+    // 不生效;两条一起装,单/双参都装(不存在自动跳过)。
+    MMSwizzle(vc, NSSelectorFromString(@"_aspectRatioForMode:"),
+              (IMP)MM2AspectForMode, &camOrigAspectForMode);
+    MMSwizzle(vc, NSSelectorFromString(@"_aspectRatioForMode:devicePosition:"),
+              (IMP)MM2AspectForModeDevice, &camOrigAspectForModeDevice);
     MMSwizzle(vc, NSSelectorFromString(@"changeToMode:device:animated:"),
               (IMP)MM2ChangeMode, &camOrigChangeMode);
     MMSwizzle(vc, NSSelectorFromString(@"_startCapturingVideoWithRequest:"),
@@ -2021,6 +2150,8 @@ static void MM2InstallCamera(void) {
                     (IMP)MM2ElapsedResumeTimer, "v@:");
         MMAddMethod(elapsed, NSSelectorFromString(@"mm2ElapsedTick:"),
                     (IMP)MM2ElapsedTick, "v@:@");
+        MMAddMethod(elapsed, NSSelectorFromString(@"updateUI:recording:"),
+                    (IMP)MM2ElapsedUpdateUI, "v@:BB");
         MMSwizzle(elapsed, NSSelectorFromString(@"_updateText"),
                   (IMP)MM2ElapsedUpdateText, &camOrigElapsedUpdate);
         MMSwizzle(elapsed, NSSelectorFromString(@"startTimer"),
