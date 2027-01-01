@@ -714,7 +714,7 @@ static void MM2ProbeCamera(NSString *where) {
             gravity = ((id (*)(id, SEL))objc_msgSend)(
                 layer, NSSelectorFromString(@"videoGravity")) ?: @"-";
         NSString *text = [NSString stringWithFormat:
-            @"PROBE CI173 %@ mode=%ld last=%ld fsP=%d fsV=%d should=%d mute=%d wx=%d\n"
+            @"PROBE CI174 %@ mode=%ld last=%ld fsP=%d fsV=%d should=%d mute=%d wx=%d\n"
             @"vc=%@ view=%@\nfinder=%@ %@\nclip=%@ %@\ncontent=%@ %@\n"
             @"preview=%@ %@ vp=%@\nvideoPreview=%@ %@ layer=%@ %@ g=%@",
             where, (long)MM2CurrentCaptureMode(), (long)mm2LastCaptureMode,
@@ -2077,12 +2077,17 @@ static void MM2InstallAudioMute(int process) {
     // (录像提示音/微信快门仍响、sound sid 日志一行没有)。
     // dlsym 取 MSHookFunction(ElleKit 提供),取不到才 fishhook。
     typedef void (*MM2MSHookFn)(void *, void *, void **);
-    // 微信 CI167 fishhook 最小集不闪退,CI169 加 getter/AVPlayer、
-    // CI170 改 MSHookFunction 后又崩(同一 preparePhotoSettings
-    // 异常)。微信内回退 fishhook,系统相机/SpringBoard 保持
-    // MSHookFunction(CI170 真机静音已验证勿动)。
-    MM2MSHookFn msHook = process == 2 ? NULL
-        : (MM2MSHookFn)dlsym(RTLD_DEFAULT, "MSHookFunction");
+    // 隔离史:CI167/171 微信 fishhook only 不崩但静音无效(GOT
+    // 覆盖不到 CameraUI 内部调用);CI172 单加 shutterSound
+    // getter 崩、CI173 单加 AVAudioPlayer 崩——两次 culprit
+    // 都是 ObjC 方法 swizzle。CI174 微信只改 MSHookFunction
+    // 内联钩 AudioServices 五个 C 函数(含 CreateSystemSoundID
+    // 登记),无任何 ObjC 方法钩;原版 camerafullscreen 即此
+    // 机制。SpringBoard 代播静音 CI169 起已装、微信仍响,
+    // 证明声音在微信进程内播,单靠代播不够。系统相机/
+    // SpringBoard 保持 MSHookFunction 不变(已验证勿动)。
+    MM2MSHookFn msHook =
+        (MM2MSHookFn)dlsym(RTLD_DEFAULT, "MSHookFunction");
     if (msHook) {
         struct { const char *name; void *repl; void **orig; } hooks[] = {
             {"AudioServicesPlaySystemSound", (void *)MM2PlaySystemSound,
@@ -2186,16 +2191,15 @@ static void MM2InstallWeChatMute(void) {
     // 组合);getter/AVAudioPlayer/MSHookFunction 全部撤出微信,
     // 微信快门可能仍响,不崩优先。
     MM2InstallAudioMute(2);
-    // CI172 隔离实锤:只加回 shutterSound getter 微信即崩(新 ips
-    // 与旧版同形 preparePhotoSettings/isBeingConfigured 异常),
-    // getter 是 culprit,微信内永久撤出,不再加回。
-    // CI173 隔离单加下一项:AVAudioPlayer play/playAtTime:(只按
-    // url 路径判定,不打日志、不碰 capture session/settings)。
-    // MSHookFunction/探针窗/capturePhoto/getter 仍不装。崩则
-    // culprit 锁定 AVAudioPlayer;不崩无声则静音达成;不崩仍响
-    // 说明微信快门不走 AVAudioPlayer,下轮再议其它不崩路径。
-    mm2AudioProcess = 2;
-    MM2InstallAVPlayerMute();
+    // CI172 隔离实锤:只加回 shutterSound getter 微信即崩;
+    // CI173 隔离实锤:只加 AVAudioPlayer 微信也崩(新 ips 与
+    // 旧版同形 preparePhotoSettings/isBeingConfigured 异常)。
+    // 两者都是 ObjC 方法 swizzle,微信内永久撤出。CI174 只
+    // MSHookFunction 内联钩 AudioServices C 函数(见
+    // MM2InstallAudioMute),探针窗/capturePhoto/getter/
+    // AVAudioPlayer 仍不装。崩则 C 内联钩也排除、只剩
+    // SpringBoard 代播;不崩无声则静音达成;不崩仍响说明
+    // 快门声不走 AudioServices。
 }
 // 相机内偏好变化即时重布局(控件偏移/全屏开关改后切回相机生效,
 // 不等下次进相机);回前台重置默认模式/16:9 一次性标志并重应用。
@@ -4283,7 +4287,7 @@ void MMInstallMore2(void) {
         [bundleID isEqualToString:@"com.apple.camera"] ||
         [bundleID isEqualToString:@"com.tencent.xin"])
     MM2ProbeLog([NSString stringWithFormat:
-        @"install CI173 bundle=%@ fsP=%d fsV=%d mute=%d wx=%d finder=%d fsFinder=%d "
+        @"install CI174 bundle=%@ fsP=%d fsV=%d mute=%d wx=%d finder=%d fsFinder=%d "
         @"preview=%d videoPreview=%d photoSettings=%d photoOutput=%d",
         bundleID, MM2FullscreenPhotoOn(), MM2FullscreenVideoOn(),
         MM2ShutterMuteOn(), MM2WeChatMuteOn(),
@@ -4302,7 +4306,7 @@ void MMInstallMore2(void) {
         MM2InstallResumeRec();
         // 进相机即显示探针(独立窗口,scene 未就绪靠重试补建)
         MM2ProbeShow(nil, [NSString stringWithFormat:
-            @"PROBE CI173 install camera fsP=%d fsV=%d mute=%d wx=%d mode=%ld",
+            @"PROBE CI174 install camera fsP=%d fsV=%d mute=%d wx=%d mode=%ld",
             MM2FullscreenPhotoOn(), MM2FullscreenVideoOn(),
             MM2ShutterMuteOn(), MM2WeChatMuteOn(),
             (long)MM2CurrentCaptureMode()]);
