@@ -1280,7 +1280,7 @@ static void MMSyncCCMute(void) {
                              options:0 error:&error];
             if (data && [data writeToFile:path
                                   options:NSDataWritingAtomic error:&error]) {
-                chmod(path.UTF8String, 0600); // 对齐原包权限
+                chmod(path.UTF8String, 0644); // cfprefsd 须可读,root 预写后 mobile 读不到会不显示
                 NSDictionary *readback =
                     [NSDictionary dictionaryWithContentsOfFile:path];
                 if ([readback[@"SBIconVisibility"] boolValue] == want)
