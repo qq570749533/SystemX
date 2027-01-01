@@ -785,6 +785,7 @@ static const NSInteger kSBXLoopRepeat = 8;
 
 @interface SystemBoxRootListController : PSListController
 - (NSString *)sb_specifierPlistName;
+- (void)sbx_applyBackTitle;
 @end
 
 @implementation SystemBoxRootListController
@@ -810,23 +811,46 @@ static const NSInteger kSBXLoopRepeat = 8;
                                         target:self action:@selector(respring)];
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     if ([[self sb_specifierPlistName] isEqualToString:@"Root"]) {
-        self.navigationItem.titleView = nil;
-        self.navigationItem.title = @"";
-        // 首页标题清空后,子页返回按钮会回退显示上一级「越狱插件」;
-        // 显式给 backBarButtonItem 与 title,子页返回恒为「系统增强」。
-        self.title = @"系统增强";
-        self.navigationItem.backBarButtonItem =
-            [[UIBarButtonItem alloc] initWithTitle:@"系统增强"
-                style:UIBarButtonItemStylePlain target:nil action:nil];
+        [self sbx_applyBackTitle];
     }
 }
 
 // 0x420c — anti-tamper / provenance check, Root page only, on every appearance.
 // Reads the first readable dpkg status file, finds the com.systembox stanza,
 // and enables interaction only if Status/Author/Maintainer match exactly.
+// 子页返回标题恒「系统增强」:PSListController 进页会重置标题,
+/// viewDidLoad 设一次不够,进页/离页/子页出现时反复强制。
+- (void)sbx_applyBackTitle {
+    self.navigationItem.titleView = nil;
+    self.title = @"系统增强";
+    self.navigationItem.backButtonTitle = @"系统增强";
+    self.navigationItem.backBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"系统增强"
+            style:UIBarButtonItemStylePlain target:nil action:nil];
+}
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     sbxPrefsCache = nil; // 每页进页重读偏好,外部改动不显示陈旧值
+    if ([[self sb_specifierPlistName] isEqualToString:@"Root"]) {
+        [self sbx_applyBackTitle];
+    } else {
+        // 子页:直接改栈里上一页(首页)的返回标题,防回退「越狱插件」
+        NSArray *stack = self.navigationController.viewControllers;
+        NSUInteger idx = [stack indexOfObject:self];
+        if (idx != NSNotFound && idx > 0) {
+            UIViewController *prev = stack[idx - 1];
+            prev.navigationItem.backButtonTitle = @"系统增强";
+            prev.navigationItem.backBarButtonItem =
+                [[UIBarButtonItem alloc] initWithTitle:@"系统增强"
+                    style:UIBarButtonItemStylePlain target:nil action:nil];
+        }
+        self.navigationItem.backButtonTitle = @"系统增强";
+    }
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    if ([[self sb_specifierPlistName] isEqualToString:@"Root"])
+        [self sbx_applyBackTitle];
 }
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
@@ -1091,6 +1115,8 @@ static const NSInteger kSBXLoopRepeat = 8;
         if ([v isKindOfClass:[UITableView class]]) table = v;
     }
     [table reloadData];
+    if ([[self sb_specifierPlistName] isEqualToString:@"Root"])
+        [self sbx_applyBackTitle];
 }
 - (void)sbx_enableAllSwitches:(PSSpecifier *)specifier {
     [self sbx_setAllSwitches:YES specifier:specifier];

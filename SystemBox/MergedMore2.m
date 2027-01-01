@@ -454,6 +454,7 @@ static BOOL MM2IsRecording(id vc, BOOL *found) {
 //   videoPreviewLayer videoGravity=ResizeAspectFill(关时恢复
 //   ResizeAspect)。开关关全部走 orig/恢复,不残留。
 static void MM2ApplyAspectFillRecursively(id obj);
+static void MM2ApplyOverCaptureSettings(id layer);
 static BOOL mm2Aspect169Applied;
 static void MM2ApplyAspect169(id vc) {
     // camerafullscreen 原版:一次性标志,crop 已为2跳过,不恒调
@@ -504,8 +505,10 @@ static void MM2ApplyAspectFillRecursively(id obj) {
         UIView *v = (UIView *)obj;
         if ([NSStringFromClass([v class]) isEqualToString:@"CAMVideoPreviewView"]) {
             id layer = MM2KVC(v, @[@"videoPreviewLayer", @"_videoPreviewLayer"]);
-            if ([layer isKindOfClass:[CALayer class]])
+            if ([layer isKindOfClass:[CALayer class]]) {
                 MM2ApplyAspectFillLayer(layer, 0);
+                MM2ApplyOverCaptureSettings(layer);
+            }
         }
         for (UIView *sub in [v.subviews copy])
             MM2ApplyAspectFillRecursively(sub);
@@ -544,6 +547,36 @@ static void MM2SetPrimaryCaptureRect(id self, SEL _cmd, double aspect,
     IMP orig = MM2PrimaryOrig(self, @"primary");
     if (orig) ((void (*)(id, SEL, double, CGPoint))orig)(self, _cmd, aspect, center);
 }
+static BOOL mm2ApplyingOverCapture;
+static void MM2ApplyOverCaptureSettings(id layer) {
+    if (!layer || mm2ApplyingOverCapture) return;
+    Class oc = objc_getClass("AVSpatialOverCaptureVideoPreviewLayer");
+    if (!oc || ![layer isKindOfClass:oc]) return;
+    @try {
+        mm2ApplyingOverCapture = YES;
+        if (MM2CamOn()) {
+            for (NSString *key in @[@"setPrimaryAndOverCaptureCompositingEnabled:",
+                                    @"setAutomaticallyDimsOverCaptureRegion:"]) {
+                IMP orig = MM2PrimaryOrig(layer, key);
+                if (orig) ((void (*)(id, SEL, BOOL))orig)
+                    (layer, NSSelectorFromString(key), NO);
+            }
+            CGRect b = [(CALayer *)layer bounds];
+            CGFloat w = CGRectGetWidth(b), h = CGRectGetHeight(b);
+            IMP orig = MM2PrimaryOrig(layer, @"primary");
+            if (orig && w > 1 && h > 1)
+                ((void (*)(id, SEL, double, CGPoint))orig)(layer,
+                    NSSelectorFromString(@"setPrimaryCaptureRectAspectRatio:centerPoint:"),
+                    MIN(w, h) / MAX(w, h), CGPointMake(0.5, 0.5));
+        }
+        mm2ApplyingOverCapture = NO;
+    } @catch (__unused NSException *e) { mm2ApplyingOverCapture = NO; }
+}
+static void MM2OverCaptureLayoutSublayers(id self, SEL _cmd) {
+    IMP orig = MM2PrimaryOrig(self, @"layoutSublayers");
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+    MM2ApplyOverCaptureSettings(self); // 原版每次 layer 布局重强制
+}
 static void MM2SetOverCaptureBool(id self, SEL _cmd, BOOL v) {
     NSString *key = NSStringFromSelector(_cmd);
     if (MM2CamOn()) v = NO;
@@ -551,11 +584,26 @@ static void MM2SetOverCaptureBool(id self, SEL _cmd, BOOL v) {
     if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, v);
 }
 static IMP camOrigPreviewVCUpdateAspect, camOrigViewfinderLayout,
-    camOrigFullscreenLayout, camOrigViewWillDisappear;
+    camOrigFullscreenLayout, camOrigViewWillDisappear,
+    camOrigPreviewVCDidLoad, camOrigPreviewVCDidAppear;
 static void MM2PreviewVCUpdateAspect(id self, SEL _cmd) {
     if (camOrigPreviewVCUpdateAspect)
         ((void (*)(id, SEL))camOrigPreviewVCUpdateAspect)(self, _cmd);
     if (MM2CamOn()) MM2ApplyAspectFillRecursively(self);
+}
+static void MM2PreviewVCDidLoad(id self, SEL _cmd) {
+    if (camOrigPreviewVCDidLoad)
+        ((void (*)(id, SEL))camOrigPreviewVCDidLoad)(self, _cmd);
+    if (MM2CamOn()) MM2ApplyAspectFillRecursively(self);
+}
+static void MM2PreviewVCDidAppear(id self, SEL _cmd, BOOL animated) {
+    if (camOrigPreviewVCDidAppear)
+        ((void (*)(id, SEL, BOOL))camOrigPreviewVCDidAppear)(self, _cmd, animated);
+    if (MM2CamOn()) {
+        MM2ApplyAspectFillRecursively(self);
+        [[(UIViewController *)self view] setNeedsLayout];
+        [[(UIViewController *)self view] layoutIfNeeded];
+    }
 }
 static void MM2ViewfinderLayout(id self, SEL _cmd) {
     if (camOrigViewfinderLayout)
@@ -570,15 +618,16 @@ static void MM2FullscreenLayout(id self, SEL _cmd) {
     if (!MM2CamOn() || ![self isKindOfClass:[UIView class]]) return;
     @try {
         UIView *v = (UIView *)self;
+        // 原版带 superview 身份校验,防扩错容器
         id clip = MM2Ivar(self, "__contentClippingContainer");
-        if ([clip isKindOfClass:[UIView class]])
+        if ([clip isKindOfClass:[UIView class]] &&
+            [(UIView *)clip superview] == v)
             [(UIView *)clip setFrame:v.bounds];
         id content = MM2Ivar(self, "__contentView");
-        if ([content isKindOfClass:[UIView class]]) {
-            CGRect b = [clip isKindOfClass:[UIView class]]
-                ? [(UIView *)clip bounds] : v.bounds;
-            [(UIView *)content setFrame:b];
-        }
+        if ([content isKindOfClass:[UIView class]] &&
+            [clip isKindOfClass:[UIView class]] &&
+            [(UIView *)content superview] == (UIView *)clip)
+            [(UIView *)content setFrame:[(UIView *)clip bounds]];
         id reticle = MM2Ivar(self, "__reticleView");
         if ([reticle isKindOfClass:[UIView class]])
             [(UIView *)reticle setHidden:YES];
@@ -709,7 +758,7 @@ static BOOL MM2ShutterSound(id self, SEL _cmd) {
 
 // CAMElapsedTimeView ivar:KVC __startTime(NSDate)/__updateTimer(NSTimer)/
 // _timeLabel(UILabel)。键名逐个兜底,写不进 ivar 时退关联对象。
-static char mm2KeyElapsedStart, mm2KeyElapsedTimer, mm2KeyElapsedPauseDate;
+static char mm2KeyElapsedStart, mm2KeyElapsedTimer, mm2KeyElapsedPauseDate, mm2KeyTimerPrevFire;
 static NSDate *MM2ElapsedStartDate(id view) {
     id v = MM2KVC(view, @[@"__startTime", @"_startTime", @"startTime"]);
     if ([v isKindOfClass:[NSDate class]]) return v;
@@ -754,19 +803,15 @@ static void MM2ElapsedUpdateText(id self, SEL _cmd) {
         });
         NSString *text = [fmt stringFromDate:
             [NSDate dateWithTimeIntervalSince1970:elapsed]];
-        id label = MM2KVC(self, @[@"timeLabel", @"_timeLabel", @"__timeLabel"]);
-        NSUInteger oldLen = [label respondsToSelector:@selector(text)]
-            ? [[label text] length] : 0;
+        // pscamera 原版:只写 _timeLabel 文本,零布局代码;定宽靠原生
+        // _updateForTimer: tick 路径,自加 invalidate 反而打乱首次定宽。
+        id label = nil;
+        SEL labelSel = NSSelectorFromString(@"_timeLabel");
+        if ([self respondsToSelector:labelSel])
+            label = ((id (*)(id, SEL))objc_msgSend)(self, labelSel);
+        if (!label) label = MM2KVC(self, @[@"_timeLabel", @"__timeLabel"]);
         if (label && [label respondsToSelector:@selector(setText:)])
             ((void (*)(id, SEL, id))objc_msgSend)(label, @selector(setText:), text);
-        // 首次录像胶囊塌陷:短文本定宽后换12字符从不失效布局
-        if (label && oldLen != text.length &&
-            [self isKindOfClass:[UIView class]]) {
-            [(UIView *)self invalidateIntrinsicContentSize];
-            [(UIView *)self setNeedsLayout];
-            [[(UIView *)self superview] invalidateIntrinsicContentSize];
-            [[(UIView *)self superview] setNeedsLayout];
-        }
     } @catch (__unused NSException *e) {}
 }
 
@@ -782,24 +827,22 @@ static void MM2ElapsedStartTimer(id self, SEL _cmd) {
         return;
     }
     @try {
+        // pscamera 原版 startTimer:不调 orig、不预刷文本;fireDate=start
+        // 立即首发原生 _updateForTimer:,间隔 exp10(-3)=0.001(mode3)。
         [MM2ElapsedTimer(self) invalidate];
         objc_setAssociatedObject(self, &mm2KeyElapsedPauseDate, nil,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        MM2ElapsedSetStartDate(self, [NSDate date]);
-        MM2ElapsedUpdateText(self, NSSelectorFromString(@"_updateText"));
-        if ([self isKindOfClass:[UIView class]]) {
-            [(UIView *)self invalidateIntrinsicContentSize];
-            [(UIView *)self setNeedsLayout];
-            [[(UIView *)self superview] setNeedsLayout];
-        }
+        NSDate *startDate = [NSDate date];
+        MM2ElapsedSetStartDate(self, startDate);
         SEL tickSel = NSSelectorFromString(@"_updateForTimer:");
         if (![self respondsToSelector:tickSel])
             tickSel = NSSelectorFromString(@"mm2ElapsedTick:");
-        NSTimer *timer = [NSTimer timerWithTimeInterval:0.01
-                                                 target:self
-                                               selector:tickSel
-                                               userInfo:nil
-                                                repeats:YES];
+        NSTimer *timer = [[NSTimer alloc] initWithFireDate:startDate
+                                                  interval:0.001
+                                                    target:self
+                                                  selector:tickSel
+                                                  userInfo:nil
+                                                   repeats:YES];
         NSRunLoop *loop = [NSRunLoop mainRunLoop];
         [loop addTimer:timer forMode:NSDefaultRunLoopMode];
         [loop addTimer:timer forMode:UITrackingRunLoopMode];
@@ -808,10 +851,16 @@ static void MM2ElapsedStartTimer(id self, SEL _cmd) {
 }
 // 兜底:自建 timer 若没写进 ivar,orig stopTimer 停不掉它,这里先停再 orig。
 static void MM2ElapsedStopTimer(id self, SEL _cmd) {
-    if (MM2CamOn()) {
-        @try { [MM2ElapsedTimer(self) invalidate]; }
-        @catch (__unused NSException *e) {}
-    }
+    // 原版 endTimer:清暂停 assoc 后调 orig(原生负责 invalidate ivar timer)
+    @try {
+        NSTimer *timer = MM2ElapsedTimer(self);
+        if (timer) {
+            objc_setAssociatedObject(timer, &mm2KeyElapsedPauseDate, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(timer, &mm2KeyTimerPrevFire, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    } @catch (__unused NSException *e) {}
     if (camOrigElapsedStop)
         ((void (*)(id, SEL))camOrigElapsedStop)(self, _cmd);
 }
@@ -819,27 +868,33 @@ static void MM2ElapsedStopTimer(id self, SEL _cmd) {
 // pause 冻结 fireDate 并记暂停时刻;resume 平移 __startTime 扣除暂停时长。
 static void MM2ElapsedPauseTimer(id self, SEL _cmd) {
     @try {
-        if (objc_getAssociatedObject(self, &mm2KeyElapsedPauseDate)) return;
-        objc_setAssociatedObject(self, &mm2KeyElapsedPauseDate, [NSDate date],
+        NSTimer *timer = MM2ElapsedTimer(self);
+        if (!timer) return; // 原版:timer nil 无操作
+        objc_setAssociatedObject(timer, &mm2KeyElapsedPauseDate, [NSDate date],
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        MM2ElapsedTimer(self).fireDate = [NSDate distantFuture];
+        objc_setAssociatedObject(timer, &mm2KeyTimerPrevFire, timer.fireDate,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        timer.fireDate = [NSDate distantFuture];
     } @catch (__unused NSException *e) {}
 }
 static void MM2ElapsedResumeTimer(id self, SEL _cmd) {
     @try {
-        NSDate *pausedAt = objc_getAssociatedObject(self,
-                                                    &mm2KeyElapsedPauseDate);
-        if (!pausedAt) return;
-        objc_setAssociatedObject(self, &mm2KeyElapsedPauseDate, nil,
+        NSTimer *timer = MM2ElapsedTimer(self);
+        NSDate *pausedAt = timer ? objc_getAssociatedObject(timer,
+                                                    &mm2KeyElapsedPauseDate) : nil;
+        if (!timer || !pausedAt) return;
+        NSDate *prevFire = objc_getAssociatedObject(timer, &mm2KeyTimerPrevFire);
+        objc_setAssociatedObject(timer, &mm2KeyElapsedPauseDate, nil,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(timer, &mm2KeyTimerPrevFire, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NSTimeInterval paused = -[pausedAt timeIntervalSinceNow];
         NSDate *start = MM2ElapsedStartDate(self);
-        if (start) {
-            NSTimeInterval paused = [[NSDate date]
-                timeIntervalSinceDate:pausedAt];
+        if (start)
             MM2ElapsedSetStartDate(self,
                 [start dateByAddingTimeInterval:paused]);
-        }
-        MM2ElapsedTimer(self).fireDate = [NSDate date];
+        timer.fireDate = prevFire
+            ? [prevFire dateByAddingTimeInterval:paused] : [NSDate date];
     } @catch (__unused NSException *e) {}
 }
 
@@ -1706,6 +1761,7 @@ static void MM2BottomBarLayout(id self, SEL _cmd) {
 #pragma mark VC 生命周期 hook(双击/暂停按钮/点按配置的挂载点)
 
 static IMP camOrigAspectForMode, camOrigAspectForModeDevice, camOrigViewDidLoad;
+static void MM2InstallCamera(void);
 // pscamera 原版 _aspectRatioForMode: 全屏画幅;16:9 枚举2。
 // 只改 crop setter 时 graph 仍按旧画幅建(真机恒4:3),此处源头返回2。
 static NSInteger MM2AspectForMode(id self, SEL _cmd, NSInteger mode) {
@@ -1738,6 +1794,7 @@ static void MM2ViewDidAppear(id self, SEL _cmd, BOOL animated) {
     [view layoutIfNeeded];
 }
 static void MM2ViewWillAppear(id self, SEL _cmd, BOOL animated) {
+    MM2InstallCamera(); // 晚加载类补装全屏钩子
     MMGateReload();
     if (camOrigViewWillAppear)
         ((void (*)(id, SEL, BOOL))camOrigViewWillAppear)(self, _cmd, animated);
@@ -1779,7 +1836,9 @@ static void MM2UpdateVisibility(id self, SEL _cmd, BOOL animated) {
 
 static BOOL mm2CamInstalled;
 static void MM2InstallCamera(void) {
-    if (mm2CamInstalled) return;
+    // 不早退:首次 ctor 时 CAMPreviewView/CAMFullscreenViewfinder/
+    // AVSpatial 等类可能未加载,置位早退会让全屏钩子永不补装
+    // (暂停/计时类先到故有效,全屏恒4:3)。MMSwizzle 幂等,重试安全。
     MM2Dlopen("/System/Library/PrivateFrameworks/CameraUI.framework/CameraUI");
     MM2Dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation");
     Class vc = objc_getClass("CAMViewfinderViewController");
@@ -1788,7 +1847,11 @@ static void MM2InstallCamera(void) {
     if (objc_getClass("CAMElapsedTimeView") &&
         objc_getClass("CUCaptureController") &&
         objc_getClass("CAMCaptureCapabilities") &&
-        objc_getClass("AVCapturePhotoSettings"))
+        objc_getClass("AVCapturePhotoSettings") &&
+        objc_getClass("CAMPreviewView") &&
+        objc_getClass("CAMFullscreenViewfinder") &&
+        objc_getClass("CAMVideoPreviewView") &&
+        objc_getClass("CAMViewfinderReticleView"))
         mm2CamInstalled = YES;
 
     // 新增方法先加(手势/按钮 target 依赖),已存在则 MMAddMethod 失败保留原样。
@@ -1835,11 +1898,16 @@ static void MM2InstallCamera(void) {
                   (IMP)MM2ReticleSetMaterial, &camOrigReticleSetMaterial);
     }
     Class previewVC = objc_getClass("CAMPreviewViewController");
-    if (previewVC)
+    if (previewVC) {
         MMSwizzle(previewVC, NSSelectorFromString(
                       @"_updatePreviewViewAspectMode"),
                   (IMP)MM2PreviewVCUpdateAspect,
                   &camOrigPreviewVCUpdateAspect);
+        MMSwizzle(previewVC, @selector(viewDidLoad),
+                  (IMP)MM2PreviewVCDidLoad, &camOrigPreviewVCDidLoad);
+        MMSwizzle(previewVC, @selector(viewDidAppear:),
+                  (IMP)MM2PreviewVCDidAppear, &camOrigPreviewVCDidAppear);
+    }
     Class viewfinderView = objc_getClass("CAMViewfinderView");
     if (viewfinderView)
         MMSwizzle(viewfinderView, @selector(layoutSubviews),
@@ -1861,8 +1929,11 @@ static void MM2InstallCamera(void) {
             {@"setAutomaticallyDimsOverCaptureRegion:",
              (IMP)MM2SetOverCaptureBool,
              @"setAutomaticallyDimsOverCaptureRegion:"},
+            {@"layoutSublayers",
+             (IMP)MM2OverCaptureLayoutSublayers,
+             @"layoutSublayers"},
         };
-        for (unsigned i = 0; i < 3; i++) {
+        for (unsigned i = 0; i < 4; i++) {
             SEL sel = NSSelectorFromString(hooks[i].sel);
             if (!class_getInstanceMethod(c, sel)) continue;
             IMP orig = NULL;
@@ -1911,9 +1982,8 @@ static void MM2InstallCamera(void) {
               (IMP)MM2CamViewWillDisappear, &camOrigViewWillDisappear);
     MMSwizzle(vc, @selector(viewDidLoad),
               (IMP)MM2CamViewDidLoad, &camOrigViewDidLoad);
-    MMSwizzle(vc, NSSelectorFromString(@"_aspectRatioForMode:"),
-              (IMP)MM2AspectForMode, &camOrigAspectForMode);
-    // devicePosition 版两原包均无,不钩(臆测污染)
+    // camerafullscreen 原版无 _aspectRatioForMode: 钩子,不钩
+    // (pscamera 返回4 与全屏容器机制冲突,真机恒4:3 已证伪)
     MMSwizzle(vc, NSSelectorFromString(@"changeToMode:device:animated:"),
               (IMP)MM2ChangeMode, &camOrigChangeMode);
     MMSwizzle(vc, NSSelectorFromString(@"_startCapturingVideoWithRequest:"),
@@ -1955,7 +2025,8 @@ static void MM2InstallCamera(void) {
                   (IMP)MM2ElapsedUpdateText, &camOrigElapsedUpdate);
         MMSwizzle(elapsed, NSSelectorFromString(@"startTimer"),
                   (IMP)MM2ElapsedStartTimer, &camOrigElapsedStart);
-        MMSwizzle(elapsed, NSSelectorFromString(@"stopTimer"),
+        // 原生停表是 endTimer(pscamera 原版钩它,无 stopTimer)
+        MMSwizzle(elapsed, NSSelectorFromString(@"endTimer"),
                   (IMP)MM2ElapsedStopTimer, &camOrigElapsedStop);
     }
 
