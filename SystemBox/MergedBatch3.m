@@ -617,7 +617,9 @@ static id B3AlarmInit(id self, SEL _cmd, NSInteger style, id reuse) {
                                                          style, reuse)
                 : self;
 }
-static void B3AlarmDealloc(id self, SEL _cmd) {
+// 同 Batch5A:dealloc 的 self 必须 __unsafe_unretained,防 ARC
+// 参数 retain/release 在 orig 释放后踩已释放内存。
+static void B3AlarmDealloc(__unsafe_unretained id self, SEL _cmd) {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     IMP orig = B3Orig(self, _cmd, (IMP)B3AlarmDealloc);
     // 原版 hook 只 removeObserver 不调 orig(靠 Logos ARC dealloc 语义

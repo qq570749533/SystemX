@@ -90,8 +90,27 @@ static BOOL MM5BHook(Class cls, SEL sel, IMP imp, IMP *origOut,
     return YES;
 }
 
+// 返回类型校验:通用 getter 只认真实返回类型,标量/结构体返回值
+// 绝不当 id 读(ARC 会 retain/autorelease 伪对象,pool pop 时崩)。
+static char MM5BReturnType(id obj, SEL sel) {
+    if (!obj || !sel) return 0;
+    Method m = class_getInstanceMethod([obj class], sel);
+    const char *enc = m ? method_getTypeEncoding(m) : NULL;
+    if (!enc) return 0;
+    while (*enc == 'r' || *enc == 'n' || *enc == 'N' || *enc == 'o' ||
+           *enc == 'O' || *enc == 'R' || *enc == 'V')
+        enc++;
+    return *enc;
+}
+static BOOL MM5BReturnsObject(id obj, SEL sel) {
+    return MM5BReturnType(obj, sel) == '@';
+}
+static BOOL MM5BReturnsBool(id obj, SEL sel) {
+    char t = MM5BReturnType(obj, sel);
+    return t == 'B' || t == 'c';
+}
 static id MM5BMsg(id obj, SEL sel) {
-    if (!obj || !sel || ![obj respondsToSelector:sel]) return nil;
+    if (!MM5BReturnsObject(obj, sel)) return nil;
     @try { return ((id (*)(id, SEL))objc_msgSend)(obj, sel); }
     @catch (__unused NSException *e) { return nil; }
 }

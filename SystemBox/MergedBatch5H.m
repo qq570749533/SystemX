@@ -103,12 +103,31 @@ static BOOL HCowbellOn(void) { return MMOnDefaultOff(kHCowbell); }
 static double HNum(NSString *key, double solidified) {
     return MMNumberOr(key, solidified); // 显式 0 不当缺键
 }
+// 返回类型校验:通用 getter 只认真实返回类型,标量/结构体返回值
+// 绝不当 id 读(ARC 会 retain/autorelease 伪对象,pool pop 时崩)。
+static char HReturnType(id obj, SEL sel) {
+    if (!obj || !sel) return 0;
+    Method m = class_getInstanceMethod([obj class], sel);
+    const char *enc = m ? method_getTypeEncoding(m) : NULL;
+    if (!enc) return 0;
+    while (*enc == 'r' || *enc == 'n' || *enc == 'N' || *enc == 'o' ||
+           *enc == 'O' || *enc == 'R' || *enc == 'V')
+        enc++;
+    return *enc;
+}
+static BOOL HReturnsObject(id obj, SEL sel) {
+    return HReturnType(obj, sel) == '@';
+}
+static BOOL HReturnsBool(id obj, SEL sel) {
+    char t = HReturnType(obj, sel);
+    return t == 'B' || t == 'c';
+}
 static id HMsg(id obj, SEL sel) {
-    return (obj && [obj respondsToSelector:sel])
+    return HReturnsObject(obj, sel)
         ? ((id (*)(id, SEL))objc_msgSend)(obj, sel) : nil;
 }
 static BOOL HMsgBool(id obj, SEL sel) {
-    return (obj && [obj respondsToSelector:sel])
+    return HReturnsBool(obj, sel)
         ? ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel) : NO;
 }
 
@@ -235,24 +254,35 @@ static const void *kHAnimZero = &kHAnimZero;
 static const void *kHCenterX = &kHCenterX;
 static const void *kHCenterY = &kHCenterY;
 
-// VC 原生 _size/_center(valueForKey,原版同法);取不到为 0。
+// VC 原生 _size/_center:按 ivar 类型编码直读,不走裸 KVC
+// (KVC 对未知键/结构体 ivar 的装箱行为不可控);取不到为 0。
 static double HIndNativeSize(void) {
     id vc = hIndVC;
     if (!vc) return 0;
-    @try {
-        id v = [vc valueForKey:@"_size"];
-        return [v respondsToSelector:@selector(floatValue)]
-            ? (double)[v floatValue] : 0;
-    } @catch (__unused NSException *e) { return 0; }
+    Ivar ivar = class_getInstanceVariable([vc class], "_size");
+    if (!ivar) return 0;
+    const char *type = ivar_getTypeEncoding(ivar);
+    if (!type) return 0;
+    const void *slot = (const char *)(__bridge void *)vc +
+                       ivar_getOffset(ivar);
+    if (type[0] == 'd') { double v; memcpy(&v, slot, sizeof(v)); return v; }
+    if (type[0] == 'f') { float v; memcpy(&v, slot, sizeof(v)); return v; }
+    if (type[0] == '{') { // CGSize{dd} 取宽
+        double v; memcpy(&v, slot, sizeof(v)); return v;
+    }
+    return 0;
 }
 static CGPoint HIndNativeCenter(void) {
     id vc = hIndVC;
     if (!vc) return CGPointZero;
-    @try {
-        id v = [vc valueForKey:@"_center"];
-        return [v respondsToSelector:@selector(CGPointValue)]
-            ? [v CGPointValue] : CGPointZero;
-    } @catch (__unused NSException *e) { return CGPointZero; }
+    Ivar ivar = class_getInstanceVariable([vc class], "_center");
+    if (!ivar) return CGPointZero;
+    const char *type = ivar_getTypeEncoding(ivar);
+    if (!type || type[0] != '{') return CGPointZero;
+    CGPoint v;
+    memcpy(&v, (const char *)(__bridge void *)vc +
+           ivar_getOffset(ivar), sizeof(v));
+    return v;
 }
 
 static void HIndStopAnimations(UIView *dot) {
@@ -371,11 +401,20 @@ static void HIndQueryBluetooth(void) {
     Class cls = objc_getClass("BluetoothManager");
     id mgr = HMsg(cls, @selector(sharedInstance));
     NSInteger state = 0;
-    @try {
-        id v = mgr ? [mgr valueForKey:@"_state"] : nil;
-        state = [v respondsToSelector:@selector(intValue)]
-            ? [v intValue] : 0;
-    } @catch (__unused NSException *e) { state = 0; }
+    if (mgr) { // _state 整数 ivar 按类型直读,不走裸 KVC
+        Ivar ivar = class_getInstanceVariable([mgr class], "_state");
+        const char *type = ivar ? ivar_getTypeEncoding(ivar) : NULL;
+        if (type && strchr("qQiIlLsScCB", type[0])) {
+            const void *slot = (const char *)(__bridge void *)mgr +
+                               ivar_getOffset(ivar);
+            if (type[0] == 'q' || type[0] == 'Q' ||
+                type[0] == 'l' || type[0] == 'L') {
+                NSInteger v; memcpy(&v, slot, sizeof(v)); state = v;
+            } else {
+                int v; memcpy(&v, slot, sizeof(v)); state = v;
+            }
+        }
+    }
     HIndSetActive(HIndBluetooth, state == 3);
 }
 static void HIndQueryLowPower(void) {

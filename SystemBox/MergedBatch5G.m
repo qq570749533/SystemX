@@ -64,8 +64,27 @@ static NSString *const kTikTok = @"tiktokNoCreateButtonEnabled";
 
 #pragma mark - 通用工具
 
+// 返回类型校验:通用 getter 只认真实返回类型,标量/结构体返回值
+// 绝不当 id 读(ARC 会 retain/autorelease 伪对象,pool pop 时崩)。
+static char MM5GReturnType(id obj, SEL sel) {
+    if (!obj || !sel) return 0;
+    Method m = class_getInstanceMethod([obj class], sel);
+    const char *enc = m ? method_getTypeEncoding(m) : NULL;
+    if (!enc) return 0;
+    while (*enc == 'r' || *enc == 'n' || *enc == 'N' || *enc == 'o' ||
+           *enc == 'O' || *enc == 'R' || *enc == 'V')
+        enc++;
+    return *enc;
+}
+static BOOL MM5GReturnsObject(id obj, SEL sel) {
+    return MM5GReturnType(obj, sel) == '@';
+}
+static BOOL MM5GReturnsBool(id obj, SEL sel) {
+    char t = MM5GReturnType(obj, sel);
+    return t == 'B' || t == 'c';
+}
 static id MM5GMsg(id obj, SEL sel) {
-    return (obj && [obj respondsToSelector:sel])
+    return MM5GReturnsObject(obj, sel)
         ? ((id (*)(id, SEL))objc_msgSend)(obj, sel) : nil;
 }
 static NSString *MM5GString(id obj, SEL sel) {
@@ -373,6 +392,21 @@ static void MM5GSetDisablePrediction(id self, SEL _cmd, BOOL disable) {
             self, _cmd, MM5GPredictionOn() ? NO : disable);
 }
 
+static char MM5GClassReturnType(Class cls, SEL sel) {
+    Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
+    const char *enc = m ? method_getTypeEncoding(m) : NULL;
+    if (!enc) return 0;
+    while (*enc == 'r' || *enc == 'n' || *enc == 'N' || *enc == 'o' ||
+           *enc == 'O' || *enc == 'R' || *enc == 'V')
+        enc++;
+    return *enc;
+}
+static void MM5GSwizzleChecked(Class cls, SEL sel, IMP imp, IMP *orig,
+                               const char *retChars) {
+    char t = MM5GClassReturnType(cls, sel);
+    if (!t || !strchr(retChars, t)) return;
+    MMSwizzle(cls, sel, imp, orig);
+}
 static void MM5GInstallBoardSwipe(void) {
     // SpringBoard/Preferences 等无键盘输入的进程装了也无害,但
     // UIInputViewController 只在键盘进程/应用内出现;类不存在跳过。
@@ -382,24 +416,26 @@ static void MM5GInstallBoardSwipe(void) {
                   (IMP)MM5GViewDidAppear, &mm5gOrigViewDidAppear);
     Class impl = objc_getClass("UIKeyboardImpl");
     if (impl) {
-        MMSwizzle(impl, @selector(canUseCandidateBarAsSupplementToInlineView),
-                  (IMP)MM5GCanUseCandidateBar, &mm5gOrigCanUseCandidateBar);
-        MMSwizzle(impl, @selector(_shouldLoadPredictionsBasedOnCurrentTraits),
-                  (IMP)MM5GShouldLoadPredictions, &mm5gOrigShouldLoadPredictions);
-        MMSwizzle(impl, @selector(shouldShowCandidateBar),
-                  (IMP)MM5GShouldShowCandidateBar, &mm5gOrigShouldShowCandidateBar);
-        MMSwizzle(impl, @selector(showsCandidateBar),
-                  (IMP)MM5GShowsCandidateBar, &mm5gOrigShowsCandidateBar);
-        MMSwizzle(impl, @selector(showsCandidateInline),
-                  (IMP)MM5GShowsCandidateInline, &mm5gOrigShowsCandidateInline);
-        MMSwizzle(impl, @selector(candidateSelectionPredictionForTraits),
-                  (IMP)MM5GCandidateSelection, &mm5gOrigCandidateSelection);
-        MMSwizzle(impl, NSSelectorFromString(@"_shouldSuppressSoftwareKeyboard"),
+        // 返回类型与 hook 签名不符一律不装(标量误 id/反之都会崩)。
+        // 下方逐个 MMSwizzle 前以 MM5GReturnType 校验。
+        MM5GSwizzleChecked(impl, @selector(canUseCandidateBarAsSupplementToInlineView),
+                  (IMP)MM5GCanUseCandidateBar, &mm5gOrigCanUseCandidateBar, "Bc");
+        MM5GSwizzleChecked(impl, @selector(_shouldLoadPredictionsBasedOnCurrentTraits),
+                  (IMP)MM5GShouldLoadPredictions, &mm5gOrigShouldLoadPredictions, "Bc");
+        MM5GSwizzleChecked(impl, @selector(shouldShowCandidateBar),
+                  (IMP)MM5GShouldShowCandidateBar, &mm5gOrigShouldShowCandidateBar, "Bc");
+        MM5GSwizzleChecked(impl, @selector(showsCandidateBar),
+                  (IMP)MM5GShowsCandidateBar, &mm5gOrigShowsCandidateBar, "Bc");
+        MM5GSwizzleChecked(impl, @selector(showsCandidateInline),
+                  (IMP)MM5GShowsCandidateInline, &mm5gOrigShowsCandidateInline, "Bc");
+        MM5GSwizzleChecked(impl, @selector(candidateSelectionPredictionForTraits),
+                  (IMP)MM5GCandidateSelection, &mm5gOrigCandidateSelection, "qQiIlL");
+        MM5GSwizzleChecked(impl, NSSelectorFromString(@"_shouldSuppressSoftwareKeyboard"),
                   (IMP)MM5GSuppressSoftwareKeyboard,
-                  &mm5gOrigSuppressSoftwareKeyboard);
-        MMSwizzle(impl, NSSelectorFromString(@"autocorrectionController"),
+                  &mm5gOrigSuppressSoftwareKeyboard, "Bc");
+        MM5GSwizzleChecked(impl, NSSelectorFromString(@"autocorrectionController"),
                   (IMP)MM5GAutocorrectionController,
-                  &mm5gOrigAutocorrectionController);
+                  &mm5gOrigAutocorrectionController, "@");
     }
     Class remoteWindow = objc_getClass("UIRemoteKeyboardWindow");
     if (remoteWindow)

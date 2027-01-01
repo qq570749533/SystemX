@@ -56,23 +56,42 @@ static BOOL B5CIsSB(void) {
 static BOOL B5CIsSafari(void) {
     return [MMBundleID() isEqualToString:@"com.apple.mobilesafari"];
 }
+// 返回类型校验:通用 getter 只认真实返回类型,标量/结构体返回值
+// 绝不当 id 读(ARC 会 retain/autorelease 伪对象,pool pop 时崩)。
+static char B5CReturnType(id obj, SEL sel) {
+    if (!obj || !sel) return 0;
+    Method m = class_getInstanceMethod([obj class], sel);
+    const char *enc = m ? method_getTypeEncoding(m) : NULL;
+    if (!enc) return 0;
+    while (*enc == 'r' || *enc == 'n' || *enc == 'N' || *enc == 'o' ||
+           *enc == 'O' || *enc == 'R' || *enc == 'V')
+        enc++;
+    return *enc;
+}
+static BOOL B5CReturnsObject(id obj, SEL sel) {
+    return B5CReturnType(obj, sel) == '@';
+}
+static BOOL B5CReturnsBool(id obj, SEL sel) {
+    char t = B5CReturnType(obj, sel);
+    return t == 'B' || t == 'c';
+}
 static id B5CMsgId(id obj, SEL sel) {
-    if (!obj || ![obj respondsToSelector:sel]) return nil;
+    if (!B5CReturnsObject(obj, sel)) return nil;
     @try { return ((id (*)(id, SEL))objc_msgSend)(obj, sel); }
     @catch (__unused NSException *e) { return nil; }
 }
 static id B5CMsgId1(id obj, SEL sel, id arg) {
-    if (!obj || ![obj respondsToSelector:sel]) return nil;
+    if (!B5CReturnsObject(obj, sel)) return nil;
     @try { return ((id (*)(id, SEL, id))objc_msgSend)(obj, sel, arg); }
     @catch (__unused NSException *e) { return nil; }
 }
 static BOOL B5CMsgBool(id obj, SEL sel) {
-    if (!obj || ![obj respondsToSelector:sel]) return NO;
+    if (!B5CReturnsBool(obj, sel)) return NO;
     @try { return ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel); }
     @catch (__unused NSException *e) { return NO; }
 }
 static BOOL B5CMsgBool1(id obj, SEL sel, id arg) {
-    if (!obj || ![obj respondsToSelector:sel]) return NO;
+    if (!B5CReturnsBool(obj, sel)) return NO;
     @try { return ((BOOL (*)(id, SEL, id))objc_msgSend)(obj, sel, arg); }
     @catch (__unused NSException *e) { return NO; }
 }

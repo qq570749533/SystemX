@@ -205,10 +205,29 @@ static BOOL MM5ISwizzleOnce(Class cls, SEL sel, IMP imp, IMP *origOut,
     *installedFlag = YES;
     return YES;
 }
+// 返回类型校验:通用 getter 只认真实返回类型,标量/结构体返回值
+// 绝不当 id 读(ARC 会 retain/autorelease 伪对象,pool pop 时崩)。
+static char MM5IReturnType(id obj, SEL sel) {
+    if (!obj || !sel) return 0;
+    Method m = class_getInstanceMethod([obj class], sel);
+    const char *enc = m ? method_getTypeEncoding(m) : NULL;
+    if (!enc) return 0;
+    while (*enc == 'r' || *enc == 'n' || *enc == 'N' || *enc == 'o' ||
+           *enc == 'O' || *enc == 'R' || *enc == 'V')
+        enc++;
+    return *enc;
+}
+static BOOL MM5IReturnsObject(id obj, SEL sel) {
+    return MM5IReturnType(obj, sel) == '@';
+}
+static BOOL MM5IReturnsBool(id obj, SEL sel) {
+    char t = MM5IReturnType(obj, sel);
+    return t == 'B' || t == 'c';
+}
 static id MM5IProp(id obj, NSString *name) {
     if (!obj || !name) return nil;
     SEL sel = NSSelectorFromString(name);
-    if (![obj respondsToSelector:sel]) return nil;
+    if (!MM5IReturnsObject(obj, sel)) return nil;
     @try { return ((id (*)(id, SEL))objc_msgSend)(obj, sel); }
     @catch (__unused NSException *e) { return nil; }
 }
@@ -2748,6 +2767,7 @@ typedef struct {
 static MM5IDirectionalInsets MM5IPreferredEdgeOutsets(
     id self, SEL _cmd, NSInteger mode, MM5IDirectionalInsets suggested,
     MM5IDirectionalInsets maximum) {
+    if (!origPreferredEdgeOutsets) return suggested;
     MM5IDirectionalInsets result =
         ((MM5IDirectionalInsets (*)(id, SEL, NSInteger,
                                     MM5IDirectionalInsets,
@@ -2773,8 +2793,9 @@ static MM5IDirectionalInsets MM5IPreferredEdgeOutsets(
     return result;
 }
 static void MM5ILayoutHostContainer(id self, SEL _cmd, UIView *container) {
-    ((void (*)(id, SEL, UIView *))origLayoutHostContainer)(self, _cmd,
-                                                           container);
+    if (origLayoutHostContainer)
+        ((void (*)(id, SEL, UIView *))origLayoutHostContainer)(self, _cmd,
+                                                               container);
     MM5INativeCoordinator *coordinator =
         MM5ICoordinatorForElement(self, NO);
     if (!MM5INativeActive(self) || MM5ILayoutMode(self) != 3 ||
@@ -2787,31 +2808,36 @@ static void MM5ILayoutHostContainer(id self, SEL _cmd, UIView *container) {
     [coordinator attachToHost:container];
 }
 static void MM5ISetLayoutMode(id self, SEL _cmd, NSInteger mode, id reason) {
-    ((void (*)(id, SEL, NSInteger, id))origSetLayoutMode)(self, _cmd, mode,
-                                                          reason);
+    if (origSetLayoutMode)
+        ((void (*)(id, SEL, NSInteger, id))origSetLayoutMode)(self, _cmd,
+                                                              mode, reason);
     if (mode != 3)
         [MM5ICoordinatorForElement(self, NO) detach];
 }
 static void MM5ISetActivityHost(id self, SEL _cmd, id host) {
-    ((void (*)(id, SEL, id))origSetActivityHost)(self, _cmd, host);
+    if (origSetActivityHost)
+        ((void (*)(id, SEL, id))origSetActivityHost)(self, _cmd, host);
     if (!host) [MM5ICoordinatorForElement(self, NO) detach];
 }
 static void MM5ISetLayoutHost(id self, SEL _cmd, id host) {
     id oldHost = MM5IProp(self, @"layoutHost");
-    ((void (*)(id, SEL, id))origSetLayoutHost)(self, _cmd, host);
+    if (origSetLayoutHost)
+        ((void (*)(id, SEL, id))origSetLayoutHost)(self, _cmd, host);
     if (oldHost && oldHost != host)
         [MM5ICoordinatorForElement(self, NO) detach];
 }
 static void MM5ISetFlashlightOn(id self, SEL _cmd, BOOL on) {
-    ((void (*)(id, SEL, BOOL))origSetFlashlightOn)(self, _cmd, on);
+    if (origSetFlashlightOn)
+        ((void (*)(id, SEL, BOOL))origSetFlashlightOn)(self, _cmd, on);
     if (on && MM5IAutoExpand())
         dispatch_async(dispatch_get_main_queue(),
                        ^{ MM5IRequestNativeExpansion(); });
     if (!on) [MM5ICoordinatorForElement(self, NO) detach];
 }
 static NSInteger MM5IPreferredLayoutMode(id self, SEL _cmd) {
-    NSInteger mode =
-        ((NSInteger (*)(id, SEL))origPreferredLayoutMode)(self, _cmd);
+    NSInteger mode = origPreferredLayoutMode
+        ? ((NSInteger (*)(id, SEL))origPreferredLayoutMode)(self, _cmd)
+        : 0;
     if (MM5IAutoExpand() && MM5INativeActive(self)) {
         // 手电筒开着时偏好展开(mode=3),同原版自动展开。
         id controller = MM5IFlashlightController();
@@ -2851,8 +2877,10 @@ static BOOL MM5IInteractiveDismissal(id self, SEL _cmd) {
 }
 static BOOL MM5IGestureShouldBegin(id self, SEL _cmd,
                                    UIGestureRecognizer *recognizer) {
-    BOOL result = ((BOOL (*)(id, SEL, id))origGestureShouldBegin)(
-        self, _cmd, recognizer);
+    BOOL result = origGestureShouldBegin
+        ? ((BOOL (*)(id, SEL, id))origGestureShouldBegin)(
+              self, _cmd, recognizer)
+        : YES;
     if (!result || !MM5IOn()) return result;
     for (MM5INativeCoordinator *coordinator in
          MM5ICoordinators().allObjects) {
@@ -2878,7 +2906,8 @@ static BOOL MM5ICollapseExpandedBool(id self, SEL _cmd) {
             }
         }
     }
-    return ((BOOL (*)(id, SEL))origCollapseExpanded)(self, _cmd);
+    return origCollapseExpanded
+        ? ((BOOL (*)(id, SEL))origCollapseExpanded)(self, _cmd) : YES;
 }
 static void MM5ICollapseExpandedVoid(id self, SEL _cmd) {
     if (MM5IOn()) {
@@ -2890,7 +2919,8 @@ static void MM5ICollapseExpandedVoid(id self, SEL _cmd) {
             }
         }
     }
-    ((void (*)(id, SEL))origCollapseExpanded)(self, _cmd);
+    if (origCollapseExpanded)
+        ((void (*)(id, SEL))origCollapseExpanded)(self, _cmd);
 }
 
 // 自动展开:经 activityHost 请求 alert(原版路径),失败则靠
@@ -2970,26 +3000,33 @@ void MM5IRequestNativeExpansion(void) {
 #pragma mark - 状态同步 hook
 
 static void MM5IPostLevel(id self, SEL _cmd, NSUInteger level) {
-    ((void (*)(id, SEL, NSUInteger))origPostLevel)(self, _cmd, level);
+    if (origPostLevel)
+        ((void (*)(id, SEL, NSUInteger))origPostLevel)(self, _cmd, level);
     if (MM5IOn()) [[MM5IOverlay shared] nativeStateChanged];
 }
 static void MM5IPostAvailability(id self, SEL _cmd, BOOL available) {
-    ((void (*)(id, SEL, BOOL))origPostAvailability)(self, _cmd, available);
+    if (origPostAvailability)
+        ((void (*)(id, SEL, BOOL))origPostAvailability)(self, _cmd,
+                                                        available);
     if (MM5IOn()) [[MM5IOverlay shared] nativeStateChanged];
 }
 static void MM5IPostOverheated(id self, SEL _cmd, BOOL overheated) {
-    ((void (*)(id, SEL, BOOL))origPostOverheated)(self, _cmd, overheated);
+    if (origPostOverheated)
+        ((void (*)(id, SEL, BOOL))origPostOverheated)(self, _cmd,
+                                                      overheated);
     if (MM5IOn()) [[MM5IOverlay shared] nativeStateChanged];
 }
 static void MM5IContainerLayout(id self, SEL _cmd) {
-    ((void (*)(id, SEL))origContainerLayout)(self, _cmd);
+    if (origContainerLayout)
+        ((void (*)(id, SEL))origContainerLayout)(self, _cmd);
     if (MM5IOn() && [self isKindOfClass:[UIView class]])
         [[MM5IOverlay shared] updateNativeAnchor:(UIView *)self];
 }
 static BOOL MM5IContainsAnyContent(id self, SEL _cmd, id viewController) {
-    BOOL result =
-        ((BOOL (*)(id, SEL, id))origContainsAnyContent)(self, _cmd,
-                                                        viewController);
+    BOOL result = origContainsAnyContent
+        ? ((BOOL (*)(id, SEL, id))origContainsAnyContent)(self, _cmd,
+                                                          viewController)
+        : NO;
     if (MM5IOn()) {
         // 判断当前第一元素是否为手电筒活动(岛被占用)。
         BOOL occupied = NO;

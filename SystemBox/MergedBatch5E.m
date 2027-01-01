@@ -46,12 +46,31 @@ static NSString *const kMM5ELiquidSiri = @"liquidSiriEnabled";
 
 #pragma mark - 通用工具
 
+// 返回类型校验:通用 getter 只认真实返回类型,标量/结构体返回值
+// 绝不当 id 读(ARC 会 retain/autorelease 伪对象,pool pop 时崩)。
+static char MM5EReturnType(id obj, SEL sel) {
+    if (!obj || !sel) return 0;
+    Method m = class_getInstanceMethod([obj class], sel);
+    const char *enc = m ? method_getTypeEncoding(m) : NULL;
+    if (!enc) return 0;
+    while (*enc == 'r' || *enc == 'n' || *enc == 'N' || *enc == 'o' ||
+           *enc == 'O' || *enc == 'R' || *enc == 'V')
+        enc++;
+    return *enc;
+}
+static BOOL MM5EReturnsObject(id obj, SEL sel) {
+    return MM5EReturnType(obj, sel) == '@';
+}
+static BOOL MM5EReturnsBool(id obj, SEL sel) {
+    char t = MM5EReturnType(obj, sel);
+    return t == 'B' || t == 'c';
+}
 static id MM5EMsg(id obj, SEL sel) {
-    return (obj && [obj respondsToSelector:sel])
+    return MM5EReturnsObject(obj, sel)
         ? ((id (*)(id, SEL))objc_msgSend)(obj, sel) : nil;
 }
 static BOOL MM5EMsgBool(id obj, SEL sel) {
-    return (obj && [obj respondsToSelector:sel])
+    return MM5EReturnsBool(obj, sel)
         ? ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel) : NO;
 }
 // 依次试 sharedInstance/sharedManager/defaultManager/sharedController
@@ -63,7 +82,7 @@ static id MM5EShared(Class cls) {
                              @"sharedViewController", @"defaultWorkspace",
                              @"sharedWorkspace", @"sharedApplication"]) {
         SEL sel = NSSelectorFromString(name);
-        if ([cls respondsToSelector:sel]) {
+        if (MM5EReturnsObject(cls, sel)) {
             id obj = ((id (*)(id, SEL))objc_msgSend)(cls, sel);
             if (obj) return obj;
         }
@@ -1009,12 +1028,16 @@ static double MM5EDXElementGenericDouble(id self, SEL _cmd) {
     return 0;
 }
 static void MM5EDXElementGenericVoid(id self, SEL _cmd) {}
-static void MM5EDXElementGenericVoid1(id self, SEL _cmd, id arg) {
-    // setSuppressed: 类单参 void:BOOL 以指针宽传入,低字节即值。
+static void MM5EDXElementGenericVoid1(id self, SEL _cmd, void *arg) {
+    // 参数类型未知(BOOL/整数/对象/指针都可能):用 void* 原样
+    // 接收,禁止写 id——ARC 会 retain 标量伪对象直接崩。
     NSString *name = NSStringFromSelector(_cmd);
     if ([name isEqualToString:@"setSuppressed:"])
         MM5EDXElementSetSuppressed(
-            self, _cmd, (BOOL)(uintptr_t)(__bridge void *)arg);
+            self, _cmd, (BOOL)(uintptr_t)arg);
+}
+static CGRect MM5EDXElementGenericRect(id self, SEL _cmd) {
+    return CGRectMake(0, 0, 120, 32);
 }
 static BOOL MM5EDXElementSuppressed(id self, SEL _cmd) {
     Ivar ivar = class_getInstanceVariable([self class], "_mm5eSuppressed");
@@ -1175,9 +1198,10 @@ static Class MM5EDXMakeElementClass(void) {
             else if ([ret isEqualToString:@"d"] ||
                      [ret isEqualToString:@"f"])
                 imp = (IMP)MM5EDXElementGenericDouble;
+            else if ([ret hasPrefix:@"{CGRect"])
+                imp = (IMP)MM5EDXElementGenericRect;
             else if ([ret hasPrefix:@"{CGSize"] ||
-                     [ret hasPrefix:@"{CGPoint"] ||
-                     [ret hasPrefix:@"{CGRect"])
+                     [ret hasPrefix:@"{CGPoint"])
                 imp = (IMP)MM5EDXElementSize;
             else if ([ret isEqualToString:@"v"])
                 imp = tokens.count > 3
@@ -1374,12 +1398,19 @@ static BOOL MM5EDXBluetoothState(NSString **text, NSString **symbol) {
     SEL stateSel = NSSelectorFromString(@"bluetoothState");
     if (MM5ESignatureMatches([manager class], stateSel, @[@"i"]))
         state = ((int (*)(id, SEL))objc_msgSend)(manager, stateSel);
-    else {
-        @try {
-            id v = [manager valueForKey:@"_state"];
-            if ([v isKindOfClass:[NSNumber class]])
-                state = [v integerValue];
-        } @catch (__unused NSException *e) {}
+    else if (manager) { // _state 整数 ivar 按类型直读,不走裸 KVC
+        Ivar ivar = class_getInstanceVariable([manager class], "_state");
+        const char *type = ivar ? ivar_getTypeEncoding(ivar) : NULL;
+        if (type && strchr("qQiIlLsScCB", type[0])) {
+            const void *slot = (const char *)(__bridge void *)manager +
+                               ivar_getOffset(ivar);
+            if (type[0] == 'q' || type[0] == 'Q' ||
+                type[0] == 'l' || type[0] == 'L') {
+                NSInteger v; memcpy(&v, slot, sizeof(v)); state = v;
+            } else {
+                int v; memcpy(&v, slot, sizeof(v)); state = v;
+            }
+        }
     }
     if (state != -1 && state != 3) {
         MM5EDXNoteState(MM5EDXBluetooth, @0, 3.0);

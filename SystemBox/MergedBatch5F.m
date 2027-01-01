@@ -74,20 +74,46 @@ static BOOL FIsAppStore(void) {
 
 #pragma mark - 通用工具
 
+// 返回类型校验:通用 getter 只认真实返回类型,标量/结构体返回值
+// 绝不当 id 读(ARC 会 retain/autorelease 伪对象,pool pop 时崩)。
+static char FReturnType(id obj, SEL sel) {
+    if (!obj || !sel) return 0;
+    Method m = class_getInstanceMethod([obj class], sel);
+    const char *enc = m ? method_getTypeEncoding(m) : NULL;
+    if (!enc) return 0;
+    while (*enc == 'r' || *enc == 'n' || *enc == 'N' || *enc == 'o' ||
+           *enc == 'O' || *enc == 'R' || *enc == 'V')
+        enc++;
+    return *enc;
+}
+static BOOL FReturnsObject(id obj, SEL sel) {
+    return FReturnType(obj, sel) == '@';
+}
+static BOOL FReturnsBool(id obj, SEL sel) {
+    char t = FReturnType(obj, sel);
+    return t == 'B' || t == 'c';
+}
 static id FMsg(id obj, SEL sel) {
-    return (obj && [obj respondsToSelector:sel])
+    return FReturnsObject(obj, sel)
         ? ((id (*)(id, SEL))objc_msgSend)(obj, sel) : nil;
 }
 static BOOL FMsgBool(id obj, SEL sel) {
-    return (obj && [obj respondsToSelector:sel])
+    return FReturnsBool(obj, sel)
         ? ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel) : NO;
 }
 static NSInteger FMsgInt(id obj, SEL sel) {
-    return (obj && [obj respondsToSelector:sel])
-        ? ((NSInteger (*)(id, SEL))objc_msgSend)(obj, sel) : 0;
+    char t = FReturnType(obj, sel);
+    if (!t || !strchr("qQiIlLsScCB", t)) return 0;
+    if (t == 'i' || t == 'I' || t == 's' || t == 'S' ||
+        t == 'c' || t == 'C' || t == 'B')
+        return ((int (*)(id, SEL))objc_msgSend)(obj, sel);
+    return ((NSInteger (*)(id, SEL))objc_msgSend)(obj, sel);
 }
 static double FMsgDouble(id obj, SEL sel) {
-    return (obj && [obj respondsToSelector:sel])
+    char t = FReturnType(obj, sel);
+    if (t == 'f')
+        return (double)((float (*)(id, SEL))objc_msgSend)(obj, sel);
+    return t == 'd'
         ? ((double (*)(id, SEL))objc_msgSend)(obj, sel) : 0;
 }
 // 对象型 ivar(类型编码以 @ 开头才读,防标量/结构体误读)。

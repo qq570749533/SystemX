@@ -53,10 +53,29 @@ static BOOL B5ASwizzleOnce(Class cls, SEL sel, IMP imp, IMP *origOut,
 
 // 安全读 id 属性(私有类):respondsToSelector + @try,取不到 nil。
 // 只用于确认为对象返回的属性。
+// 返回类型校验:通用 getter 只认真实返回类型,标量/结构体返回值
+// 绝不当 id 读(ARC 会 retain/autorelease 伪对象,pool pop 时崩)。
+static char B5AReturnType(id obj, SEL sel) {
+    if (!obj || !sel) return 0;
+    Method m = class_getInstanceMethod([obj class], sel);
+    const char *enc = m ? method_getTypeEncoding(m) : NULL;
+    if (!enc) return 0;
+    while (*enc == 'r' || *enc == 'n' || *enc == 'N' || *enc == 'o' ||
+           *enc == 'O' || *enc == 'R' || *enc == 'V')
+        enc++;
+    return *enc;
+}
+static BOOL B5AReturnsObject(id obj, SEL sel) {
+    return B5AReturnType(obj, sel) == '@';
+}
+static BOOL B5AReturnsBool(id obj, SEL sel) {
+    char t = B5AReturnType(obj, sel);
+    return t == 'B' || t == 'c';
+}
 static id B5AProp(id obj, NSString *name) {
     if (!obj || !name) return nil;
     SEL sel = NSSelectorFromString(name);
-    if (![obj respondsToSelector:sel]) return nil;
+    if (!B5AReturnsObject(obj, sel)) return nil;
     @try { return ((id (*)(id, SEL))objc_msgSend)(obj, sel); }
     @catch (__unused NSException *e) { return nil; }
 }
@@ -257,7 +276,10 @@ static id B5AGroupInit(id self, SEL _cmd) {
     return result;
 }
 
-static void B5AGroupDealloc(id self, SEL _cmd) {
+// dealloc 时 rc 已为 0:self 必须 __unsafe_unretained。ARC 对
+// C 函数 id 参数 storeStrong retain/release,orig dealloc 释放
+// 对象后参数 release 会踩已释放内存(野 isa,pool/set 释放时崩)。
+static void B5AGroupDealloc(__unsafe_unretained id self, SEL _cmd) {
     [[NSNotificationCenter defaultCenter]
         removeObserver:self name:kB5AClearAllName object:nil];
     if (b5aOrigGroupDealloc)

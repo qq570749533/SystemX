@@ -58,16 +58,39 @@ static BOOL B5DIsAppStored(void) {
            [MMBundleID() isEqualToString:@"com.apple.appstored"];
 }
 
+// 返回类型校验:通用 getter 只认真实返回类型,标量/结构体返回值
+// 绝不当 id 读(ARC 会 retain/autorelease 伪对象,pool pop 时崩)。
+static char B5DMsgReturnType(id obj, SEL sel) {
+    if (!obj || !sel) return 0;
+    Method m = class_getInstanceMethod([obj class], sel);
+    const char *enc = m ? method_getTypeEncoding(m) : NULL;
+    if (!enc) return 0;
+    while (*enc == 'r' || *enc == 'n' || *enc == 'N' || *enc == 'o' ||
+           *enc == 'O' || *enc == 'R' || *enc == 'V')
+        enc++;
+    return *enc;
+}
+static BOOL B5DMsgReturnsObject(id obj, SEL sel) {
+    return B5DMsgReturnType(obj, sel) == '@';
+}
+static BOOL B5DMsgReturnsBool(id obj, SEL sel) {
+    char t = B5DMsgReturnType(obj, sel);
+    return t == 'B' || t == 'c';
+}
 static id B5DMsg(id obj, SEL sel) {
-    if (!obj || ![obj respondsToSelector:sel]) return nil;
+    if (!B5DMsgReturnsObject(obj, sel)) return nil;
     return ((id (*)(id, SEL))objc_msgSend)(obj, sel);
 }
 static BOOL B5DMsgBool(id obj, SEL sel) {
-    if (!obj || ![obj respondsToSelector:sel]) return NO;
+    if (!B5DMsgReturnsBool(obj, sel)) return NO;
     return ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel);
 }
 static NSInteger B5DMsgInt(id obj, SEL sel) {
-    if (!obj || ![obj respondsToSelector:sel]) return 0;
+    char t = B5DMsgReturnType(obj, sel);
+    if (!t || !strchr("qQiIlLsScCB", t)) return 0;
+    if (t == 'i' || t == 'I' || t == 's' || t == 'S' ||
+        t == 'c' || t == 'C' || t == 'B')
+        return ((int (*)(id, SEL))objc_msgSend)(obj, sel);
     return ((NSInteger (*)(id, SEL))objc_msgSend)(obj, sel);
 }
 // block 指针校验:先挡小整数/BOOL/未对齐指针(通用 IMP 里混入的
@@ -887,8 +910,12 @@ static id B5DSPWrapEnumerateBlock(id block) {
 // merge(7 参):过滤第 1 参集合;选择器含 removedBundleIDs 且
 // 第 2 参为字符串集合时把屏蔽列表并入,让已入库的被屏蔽更新
 // 一并移除。其余参原样透传(安装时已校验无 float/double/结构体)。
-static id B5DSPMerge7(id self, SEL _cmd, id a1, id a2, id a3, id a4,
-                      id a5, id a6, id a7) {
+// a3-a7 类型未知(对象/整数/options/block 混杂):void* 原样透传,
+// 禁止写 id(ARC retain 标量伪对象崩)。返回分 id/void 两版,
+// 安装时按真实 encoding 选,禁止 void 方法套 id 返回(伪对象
+// 被 autorelease,pool pop 崩)。
+static id B5DSPMerge7(id self, SEL _cmd, id a1, id a2, void *a3,
+                      void *a4, void *a5, void *a6, void *a7) {
     IMP orig = B5DOrigFor(self, _cmd);
     if (!orig) return nil;
     id removed = a2;
@@ -915,17 +942,39 @@ static id B5DSPMerge7(id self, SEL _cmd, id a1, id a2, id a3, id a4,
             }
         }
     }
-    return ((id (*)(id, SEL, id, id, id, id, id, id, id))orig)(
+    return ((id (*)(id, SEL, id, id, void *, void *, void *, void *,
+                    void *))orig)(
         self, _cmd, B5DFilterCollection(a1), removed, a3, a4, a5,
         a6, a7);
 }
+static void B5DSPMerge7Void(id self, SEL _cmd, id a1, id a2, void *a3,
+                            void *a4, void *a5, void *a6, void *a7) {
+    IMP orig = B5DOrigFor(self, _cmd);
+    if (!orig) return;
+    // 与 id 版相同的过滤/合并已在 B5DSPMerge7 内;此处不能调它
+    // (orig 为 void 时 id 版会 autorelease 垃圾 x0),故只做
+    // 第 1 参过滤后直调 void orig,removed 合并在 void 版省略
+    // (角标/getter 过滤兜底)。
+    ((void (*)(id, SEL, id, id, void *, void *, void *, void *,
+               void *))orig)(
+        self, _cmd, B5DFilterCollection(a1), a2, a3, a4, a5, a6, a7);
+}
 // enumerate(1 参 block):包装 block,被屏蔽项不回调。
+static id B5DSPEnumerateWrapped(id block) {
+    return (B5DStayPutOn() && B5DBlockedApps(NO).count)
+        ? B5DSPWrapEnumerateBlock(block) : block;
+}
 static id B5DSPEnumerate(id self, SEL _cmd, id block) {
     IMP orig = B5DOrigFor(self, _cmd);
     if (!orig) return nil;
-    id wrapped = (B5DStayPutOn() && B5DBlockedApps(NO).count)
-        ? B5DSPWrapEnumerateBlock(block) : block;
-    return ((id (*)(id, SEL, id))orig)(self, _cmd, wrapped);
+    return ((id (*)(id, SEL, id))orig)(
+        self, _cmd, B5DSPEnumerateWrapped(block));
+}
+static void B5DSPEnumerateVoid(id self, SEL _cmd, id block) {
+    IMP orig = B5DOrigFor(self, _cmd);
+    if (!orig) return;
+    ((void (*)(id, SEL, id))orig)(
+        self, _cmd, B5DSPEnumerateWrapped(block));
 }
 // updateForBundleID(1 参):被屏蔽直接返回 nil,不调 orig。
 static id B5DSPUpdateFor(id self, SEL _cmd, id bundleID) {
@@ -953,6 +1002,10 @@ static id B5DSPReload(id self, SEL _cmd) {
     IMP orig = B5DOrigFor(self, _cmd);
     return orig ? ((id (*)(id, SEL))orig)(self, _cmd) : nil;
 }
+static void B5DSPReloadVoid(id self, SEL _cmd) {
+    IMP orig = B5DOrigFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+}
 // reload/get completion(1 参 block):回调集合结果过滤。
 static id B5DSPCompletion(id self, SEL _cmd, id completion) {
     IMP orig = B5DOrigFor(self, _cmd);
@@ -960,44 +1013,81 @@ static id B5DSPCompletion(id self, SEL _cmd, id completion) {
     return ((id (*)(id, SEL, id))orig)(
         self, _cmd, B5DSPWrapCompletion(completion));
 }
+static void B5DSPCompletionVoid(id self, SEL _cmd, id completion) {
+    IMP orig = B5DOrigFor(self, _cmd);
+    if (!orig) return;
+    ((void (*)(id, SEL, id))orig)(
+        self, _cmd, B5DSPWrapCompletion(completion));
+}
 // updateAll:首参 NSInteger(reason/options,不是集合,禁止当 id
 // 过滤),其余参中 predicate block(BOOL 返回)包装判 NO、
 // completion block 结果过滤、集合参过滤。表内条目最多 4 参。
-static id B5DSPUpdateAll(id self, SEL _cmd, NSInteger a1, id a2,
-                         id a3, id a4) {
+// 参数个数必须与 selector 精确一致:多声明的 id 参数会 retain
+// 调用方未设置的垃圾寄存器。2/3 参各一版,返回再分 id/void。
+static id B5DSPWrapUpdateArg(SEL cmd, id arg) {
+    if (B5DIsBlock(arg)) {
+        NSArray<NSString *> *types = B5DBlockTypes(arg);
+        BOOL hasPredicate =
+            [NSStringFromSelector(cmd) containsString:@"redicate"];
+        if (hasPredicate && types.count &&
+            [types[0] isEqualToString:@"B"])
+            return B5DSPWrapPredicate(arg);
+        return B5DSPWrapCompletion(arg);
+    }
+    return B5DFilterCollection(arg);
+}
+static id B5DSPUpdateAll3(id self, SEL _cmd, NSInteger a1, id a2,
+                          id a3) {
     IMP orig = B5DOrigFor(self, _cmd);
     if (!orig) return nil;
-    BOOL hasPredicate =
-        [NSStringFromSelector(_cmd) containsString:@"redicate"];
-    id args[3] = {a2, a3, a4};
-    for (int i = 0; i < 3; i++) {
-        if (B5DIsBlock(args[i])) {
-            NSArray<NSString *> *types = B5DBlockTypes(args[i]);
-            if (hasPredicate && types.count &&
-                [types[0] isEqualToString:@"B"])
-                args[i] = B5DSPWrapPredicate(args[i]);
-            else
-                args[i] = B5DSPWrapCompletion(args[i]);
-        } else {
-            args[i] = B5DFilterCollection(args[i]);
-        }
-    }
-    return ((id (*)(id, SEL, NSInteger, id, id, id))orig)(
-        self, _cmd, a1, args[0], args[1], args[2]);
+    return ((id (*)(id, SEL, NSInteger, id, id))orig)(
+        self, _cmd, a1, B5DSPWrapUpdateArg(_cmd, a2),
+        B5DSPWrapUpdateArg(_cmd, a3));
+}
+static void B5DSPUpdateAll3Void(id self, SEL _cmd, NSInteger a1,
+                                id a2, id a3) {
+    IMP orig = B5DOrigFor(self, _cmd);
+    if (!orig) return;
+    ((void (*)(id, SEL, NSInteger, id, id))orig)(
+        self, _cmd, a1, B5DSPWrapUpdateArg(_cmd, a2),
+        B5DSPWrapUpdateArg(_cmd, a3));
+}
+static id B5DSPUpdateAll2(id self, SEL _cmd, NSInteger a1, id a2) {
+    IMP orig = B5DOrigFor(self, _cmd);
+    if (!orig) return nil;
+    return ((id (*)(id, SEL, NSInteger, id))orig)(
+        self, _cmd, a1, B5DSPWrapUpdateArg(_cmd, a2));
+}
+static void B5DSPUpdateAll2Void(id self, SEL _cmd, NSInteger a1,
+                                id a2) {
+    IMP orig = B5DOrigFor(self, _cmd);
+    if (!orig) return;
+    ((void (*)(id, SEL, NSInteger, id))orig)(
+        self, _cmd, a1, B5DSPWrapUpdateArg(_cmd, a2));
 }
 static id B5DSPUpdateAll1(id self, SEL _cmd, NSInteger a1) {
     IMP orig = B5DOrigFor(self, _cmd);
     return orig
         ? ((id (*)(id, SEL, NSInteger))orig)(self, _cmd, a1) : nil;
 }
+static void B5DSPUpdateAll1Void(id self, SEL _cmd, NSInteger a1) {
+    IMP orig = B5DOrigFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, NSInteger))orig)(self, _cmd, a1);
+}
 // 角标:先刷新屏蔽缓存(角标计数走 getter/merge 过滤后的数据),
 // 再 orig。reason 整数/对象同寄存器,按 id 透传。
-static id B5DSPBadge(id self, SEL _cmd, id reason) {
+static id B5DSPBadge(id self, SEL _cmd, void *reason) {
     B5DInvalidateBlockedCache();
     B5DBlockedApps(YES);
     IMP orig = B5DOrigFor(self, _cmd);
-    return orig ? ((id (*)(id, SEL, id))orig)(self, _cmd, reason)
+    return orig ? ((id (*)(id, SEL, void *))orig)(self, _cmd, reason)
                 : nil;
+}
+static void B5DSPBadgeVoid(id self, SEL _cmd, void *reason) {
+    B5DInvalidateBlockedCache();
+    B5DBlockedApps(YES);
+    IMP orig = B5DOrigFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, void *))orig)(self, _cmd, reason);
 }
 
 static void B5DSPDarwinCallback(CFNotificationCenterRef center,
@@ -1006,6 +1096,15 @@ static void B5DSPDarwinCallback(CFNotificationCenterRef center,
                                 CFDictionaryRef userInfo) {
     B5DInvalidateBlockedCache();
     B5DBlockedApps(YES);
+}
+// 按真实返回类型选版安装:id 返回装 idImp,void 装 voidImp,
+// 其它返回(BOOL/标量/结构体)不装,防伪对象 autorelease。
+static BOOL B5DSwizzleReturnVariants(Class cls, NSString *selName,
+                                     IMP idImp, NSString *argTypes,
+                                     IMP voidImp) {
+    if (B5DSwizzleExact(cls, selName, idImp, argTypes, '@'))
+        return YES;
+    return B5DSwizzleExact(cls, selName, voidImp, argTypes, 'v');
 }
 // UpdatesManager/UpdatesService/ASD 两类共用四式表:
 // getter / reload / updateAll(首参 NSInteger)/ predicate。
@@ -1020,12 +1119,14 @@ static void B5DSPInstallFourForms(Class cls) {
     for (NSString *name in @[@"reloadAvailableUpdates",
                              @"reloadUpdates",
                              @"reloadSoftwareUpdates"])
-        B5DSwizzleExact(cls, name, (IMP)B5DSPReload, @"", 0);
+        B5DSwizzleReturnVariants(cls, name, (IMP)B5DSPReload, @"",
+                                 (IMP)B5DSPReloadVoid);
     for (NSString *name in @[@"reloadAvailableUpdatesWithCompletion:",
                              @"reloadUpdatesWithCompletion:",
                              @"getAvailableUpdatesWithCompletion:",
                              @"availableUpdatesWithCompletion:"])
-        B5DSwizzleExact(cls, name, (IMP)B5DSPCompletion, @"@", 0);
+        B5DSwizzleReturnVariants(cls, name, (IMP)B5DSPCompletion, @"@",
+                                 (IMP)B5DSPCompletionVoid);
     for (NSString *name in @[@"availableUpdatesWithPredicate:",
                              @"availableUpdatesMatchingPredicate:",
                              @"updatesWithPredicate:",
@@ -1033,27 +1134,30 @@ static void B5DSPInstallFourForms(Class cls) {
         B5DSwizzleExact(cls, name, (IMP)B5DSPPredicateGetter,
                         @"@", '@');
     // updateAll 首参 NSInteger;含 predicate 的条目包装 BOOL block。
-    B5DSwizzleExact(cls, @"updateAllWithReason:predicate:completion:",
-                    (IMP)B5DSPUpdateAll, @"q@@", 0);
-    B5DSwizzleExact(cls,
+    B5DSwizzleReturnVariants(cls, @"updateAllWithReason:predicate:completion:",
+                    (IMP)B5DSPUpdateAll3, @"q@@", (IMP)B5DSPUpdateAll3Void);
+    B5DSwizzleReturnVariants(cls,
                     @"updateAllAppsWithReason:predicate:completion:",
-                    (IMP)B5DSPUpdateAll, @"q@@", 0);
-    B5DSwizzleExact(cls, @"updateAllWithOptions:predicate:completion:",
-                    (IMP)B5DSPUpdateAll, @"q@@", 0);
-    B5DSwizzleExact(cls, @"updateAllWithReason:predicate:",
-                    (IMP)B5DSPUpdateAll, @"q@", 0);
-    B5DSwizzleExact(cls, @"updateAllAppsWithReason:predicate:",
-                    (IMP)B5DSPUpdateAll, @"q@", 0);
-    B5DSwizzleExact(cls, @"updateAllWithReason:completion:",
-                    (IMP)B5DSPUpdateAll, @"q@", 0);
-    B5DSwizzleExact(cls, @"updateAllAppsWithReason:completion:",
-                    (IMP)B5DSPUpdateAll, @"q@", 0);
-    B5DSwizzleExact(cls, @"updateAllWithReason:",
-                    (IMP)B5DSPUpdateAll1, @"q", 0);
-    B5DSwizzleExact(cls, @"updateAllAppsWithReason:",
-                    (IMP)B5DSPUpdateAll1, @"q", 0);
-    B5DSwizzleExact(cls, @"reloadApplicationBadgeWithReason:",
-                    (IMP)B5DSPBadge, @"*", 0);
+                    (IMP)B5DSPUpdateAll3, @"q@@", (IMP)B5DSPUpdateAll3Void);
+    B5DSwizzleReturnVariants(cls, @"updateAllWithOptions:predicate:completion:",
+                    (IMP)B5DSPUpdateAll3, @"q@@", (IMP)B5DSPUpdateAll3Void);
+    B5DSwizzleReturnVariants(cls, @"updateAllWithReason:predicate:",
+                    (IMP)B5DSPUpdateAll2, @"q@", (IMP)B5DSPUpdateAll2Void);
+    B5DSwizzleReturnVariants(cls, @"updateAllAppsWithReason:predicate:",
+                    (IMP)B5DSPUpdateAll2, @"q@", (IMP)B5DSPUpdateAll2Void);
+    B5DSwizzleReturnVariants(cls, @"updateAllWithReason:completion:",
+                    (IMP)B5DSPUpdateAll2, @"q@", (IMP)B5DSPUpdateAll2Void);
+    B5DSwizzleReturnVariants(cls, @"updateAllAppsWithReason:completion:",
+                    (IMP)B5DSPUpdateAll2, @"q@", (IMP)B5DSPUpdateAll2Void);
+    B5DSwizzleReturnVariants(cls, @"updateAllWithReason:",
+                             (IMP)B5DSPUpdateAll1, @"q",
+                             (IMP)B5DSPUpdateAll1Void);
+    B5DSwizzleReturnVariants(cls, @"updateAllAppsWithReason:",
+                             (IMP)B5DSPUpdateAll1, @"q",
+                             (IMP)B5DSPUpdateAll1Void);
+    B5DSwizzleReturnVariants(cls, @"reloadApplicationBadgeWithReason:",
+                             (IMP)B5DSPBadge, @"*",
+                             (IMP)B5DSPBadgeVoid);
 }
 static void B5DInstallStayPutFilters(void) {
     if (!B5DIsAppStore() && !B5DIsAppStored()) return;
@@ -1095,8 +1199,9 @@ static void B5DInstallStayPutFilters(void) {
                  @"mergeAvailableUpdates:removedBundleIDs:options:"
                   "date:accountIdentifier:storefrontIdentifier:"
                   "completion:"]) {
-            B5DSwizzleExact(txn, name, (IMP)B5DSPMerge7,
-                            @"*******", 0);
+            B5DSwizzleReturnVariants(txn, name, (IMP)B5DSPMerge7,
+                                     @"*******",
+                                     (IMP)B5DSPMerge7Void);
         }
         Class session = objc_getClass("AppUpdatesDatabaseSession");
         for (NSString *name in @[
@@ -1104,8 +1209,9 @@ static void B5DInstallStayPutFilters(void) {
                  @"enumerateAvailableUpdatesWithBlock:",
                  @"enumerateUpdatesUsingBlock:",
                  @"enumerateAvailableUpdates:"])
-            B5DSwizzleExact(session, name, (IMP)B5DSPEnumerate,
-                            @"@", 0);
+            B5DSwizzleReturnVariants(session, name,
+                                     (IMP)B5DSPEnumerate, @"@",
+                                     (IMP)B5DSPEnumerateVoid);
         for (NSString *name in @[@"updateForBundleID:",
                                  @"availableUpdateForBundleID:",
                                  @"updateWithBundleID:"])
@@ -1803,10 +1909,11 @@ static void B5DWXVolumePress(id self, SEL _cmd, NSInteger modifiers) {
     if (orig)
         ((void (*)(id, SEL, NSInteger))orig)(self, _cmd, modifiers);
 }
-static void B5DWXLockPress(id self, SEL _cmd, id arg) {
+static void B5DWXLockPress(id self, SEL _cmd, void *arg) {
+    // 参数类型未知(对象/整数):void* 透传,禁止 id retain 标量。
     if (B5DWXOn()) B5DPostDarwin(kB5DSilenceNotify);
     IMP orig = B5DOrigFor(self, _cmd);
-    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, arg);
+    if (orig) ((void (*)(id, SEL, void *))orig)(self, _cmd, arg);
 }
 static void B5DInstallWXSpringBoard(void) {
     if (!B5DIsSpringBoard()) return;
