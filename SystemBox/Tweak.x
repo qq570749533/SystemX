@@ -162,7 +162,6 @@ static void SBHelper_0x390d8(id sliderView);                 // 控制中心滑�
 static void SBHelper_0x3e4c4(UIView *v);                     // 隐藏视图:setHidden:YES/setAlpha:0/setUserInteractionEnabled:NO(116B)
 static id   SBHelper_0x3f1bc(id iconView);                   // 取 icon 位置枚举(numberWithInteger:,372B)
 static BOOL SBHelper_0x3f330(id location);                   // location 为 Root/Folder(212B)
-static void SBHelper_0x4a368(id containerView);              // 小组件容器标签隐藏(184B)
 // 文件夹/图标布局
 static void SBHelper_0x4a730(id containerView);              // 优雅关闭文件夹:装 tap 手势(364B)
 static BOOL SBHelper_0x4a974(id location);                   // location 含 SBIconLocationRoot(124B)
@@ -1473,23 +1472,6 @@ void SBXRemoveTwoFingerClear_37798(id vc) {
 }
 
 // ---- 小组件/标签/点标签 ----
-// SBHelper_0x4a368(184B)：近似。小组件容器标签隐藏。
-static void SBHelper_0x4a368(id containerView) {
-    if (![containerView isKindOfClass:[UIView class]]) return;
-    for (NSString *selName in @[@"titleLabel", @"subtitleLabel",
-                                @"labelView", @"headerView"]) {
-        id label = SBXMsg(containerView, NSSelectorFromString(selName));
-        if ([label isKindOfClass:[UIView class]]) SBXHideView_3e4c4(label);
-    }
-    SBXWalkSubviews(containerView, ^(UIView *sub) {
-        NSString *name = NSStringFromClass([sub class]);
-        if ([name containsString:@"TitleLabel"] ||
-            [name containsString:@"SubtitleLabel"] ||
-            [name containsString:@"WidgetLabel"]) {
-            SBXHideView_3e4c4(sub);
-        }
-    });
-}
 // ---- 文件夹优雅关闭/模糊/布局存取 ----
 // SBHelper_0x4a730(364B)：近似（selector 确证）。装 tap 手势优雅关闭文件夹。
 static void SBHelper_0x4a730(id containerView) {

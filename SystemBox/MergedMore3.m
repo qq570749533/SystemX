@@ -1144,14 +1144,6 @@ static void MM3WidgetViewWillAppear(id self, SEL _cmd, BOOL animated) {
         MM3ClearMaterialViews(view);
 }
 
-// SBIconView iconLabelAlpha/effectiveIconLabelAlpha(double):
-// icon 为 SBWidgetIcon 时返回 0(小组件不显示桌面标签)。
-static double MM3WidgetIconLabelAlpha(id self, SEL _cmd) {
-    if (mm3CacheWidgetOn && MM3IsKind(MM3Prop(self, @"icon"), "SBWidgetIcon"))
-        return 0.0;
-    IMP orig = MM3Orig(self, _cmd, (IMP)MM3WidgetIconLabelAlpha);
-    return orig ? ((double (*)(id, SEL))orig)(self, _cmd) : 1.0;
-}
 
 static void MM3InstallWidgetSpringBoard(void) {
     Class avocado = MM3Cls("CHUISAvocadoHostViewController");
@@ -1192,13 +1184,6 @@ static void MM3InstallWidgetSpringBoard(void) {
     if (listItem)
         MM3Swizzle(listItem, @selector(viewWillAppear:),
                    (IMP)MM3WidgetViewWillAppear);
-    Class iconView = MM3Cls("SBIconView");
-    if (iconView) {
-        MM3Swizzle(iconView, NSSelectorFromString(@"iconLabelAlpha"),
-                   (IMP)MM3WidgetIconLabelAlpha);
-        MM3Swizzle(iconView, NSSelectorFromString(@"effectiveIconLabelAlpha"),
-                   (IMP)MM3WidgetIconLabelAlpha);
-    }
 }
 
 #pragma mark 小组件 renderer 支(chronod / WidgetRenderer-*)
