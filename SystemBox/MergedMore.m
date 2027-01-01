@@ -18,6 +18,8 @@
 #import <mach/mach.h>
 #import <dlfcn.h>
 #import <sys/sysctl.h>
+#import <spawn.h>
+#import <sys/stat.h>
 
 #pragma mark - 门控(文件直读为准,notify gate 兜底;仿 MergedTen.m)
 
@@ -597,88 +599,40 @@ static void MMInstallOLED(void) {
     }
 }
 
-#pragma mark - 6. 滚动惯性 autoScrollEnabled(仅第三方/系统 App,不含设置与桌面)
+#pragma mark - 6. 滚动惯性 autoScrollEnabled(照搬原版 com.tsangbaby.autoscroll)
 
-// 原版机制是滑一下持续滚动,但无边界处理会把有限列表(设置扩展页)
-// 冲过底部定格空白。修复:不装进 SpringBoard(桌面/文件夹分页)与
-// Preferences(设置列表);分页/缩放 scrollView 跳过;到顶/底恢复原
-// 减速率停住;只写 Y 轴;关开关/拖拽开始恢复原值,不留毒。
+// 原版机制全量照搬(反汇编实证):无适用判定、无边界恢复、双轴写入、
+// 拖拽开始预置 1-2^-24 近无摩擦。唯一保留系统军刀开关:关时只走
+// orig 不写入(中途关不会停下正在滚的页面,与原版残留行为一致)。
+// 注入范围对齐原版 UIKit filter:桌面/设置/appex 都装。
 static IMP mmOrigSmoothScroll, mmOrigWillBeginDragging;
 static Ivar mmVelocityIvar, mmDecelerationIvar;
-static char mmKeyOrigDeceleration;
-static double *MMDecelerationPtr(id self) {
-    if (!mmDecelerationIvar) return NULL;
-    return (double *)((char *)(__bridge void *)self +
-                      ivar_getOffset(mmDecelerationIvar));
-}
-static void MMRestoreDeceleration(id self) {
-    double *deceleration = MMDecelerationPtr(self);
-    NSNumber *orig = objc_getAssociatedObject(self,
-                                              &mmKeyOrigDeceleration);
-    if (deceleration && [orig isKindOfClass:[NSNumber class]])
-        deceleration[1] = orig.doubleValue;
-}
-static BOOL MMAutoScrollEligible(UIScrollView *scrollView) {
-    if (![scrollView isKindOfClass:[UIScrollView class]]) return NO;
-    if (scrollView.pagingEnabled) return NO; // 桌面/文件夹/相册分页不碰
-    if (scrollView.zoomScale != 1.0) return NO;
-    if (scrollView.contentSize.height <=
-        scrollView.bounds.size.height + 1.0) return NO; // 内容不满屏不滚
-    return YES;
-}
 static void MMSmoothScroll(id self, SEL _cmd, double updateTime) {
     if (mmOrigSmoothScroll)
         ((void (*)(id, SEL, double))mmOrigSmoothScroll)(self, _cmd, updateTime);
-    if (!mmVelocityIvar || !mmDecelerationIvar) return;
-    UIScrollView *scrollView = self;
-    if (!mmAutoScrollOn || !MMAutoScrollEligible(scrollView)) {
-        MMRestoreDeceleration(self); // 关开关/不适用:恢复原减速率解毒
-        return;
-    }
+    if (!mmAutoScrollOn || !mmVelocityIvar || !mmDecelerationIvar) return;
     double *velocity = (double *)((char *)(__bridge void *)self +
                                   ivar_getOffset(mmVelocityIvar));
-    double *deceleration = MMDecelerationPtr(self);
-    if (!velocity || !deceleration) return;
-    // 到顶/底立即恢复原减速率,让系统回弹定格,不冲进空白区
-    CGFloat top = -scrollView.adjustedContentInset.top;
-    CGFloat bottom = scrollView.contentSize.height -
-        scrollView.bounds.size.height +
-        scrollView.adjustedContentInset.bottom;
-    CGFloat y = scrollView.contentOffset.y;
-    if (y <= top + 0.5 || y >= bottom - 0.5) {
-        MMRestoreDeceleration(self);
-        return;
-    }
     double v = fabs(*velocity);
-    if (v >= 0.1 && v < 1.0) {
-        if (!objc_getAssociatedObject(self, &mmKeyOrigDeceleration))
-            objc_setAssociatedObject(self, &mmKeyOrigDeceleration,
-                @(deceleration[1]), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        float factor = (float)(0.99999940395 + v * 5.364e-07);
-        deceleration[1] = factor; // 只写 Y,横轴不动
-    }
+    if (!(v >= (double)0.1f && v < 1.0)) return;
+    double *deceleration = (double *)((char *)(__bridge void *)self +
+                                      ivar_getOffset(mmDecelerationIvar));
+    double factor = (double)(float)(0.99999940395355224609375 +
+                                    v * 0.000000536441802978515625);
+    deceleration[0] = factor; // 双轴同值(原版 stp 双写)
+    deceleration[1] = factor;
 }
 static void MMWillBeginDragging(id self, SEL _cmd) {
     if (mmOrigWillBeginDragging)
         ((void (*)(id, SEL))mmOrigWillBeginDragging)(self, _cmd);
-    // 拖拽开始先恢复原减速率(点按停滚/关开关后不留 ≈1 的毒),
-    // 开且适用时才写原版的拖拽减速率,且只写 Y。
-    MMRestoreDeceleration(self);
-    if (!mmAutoScrollOn || !MMAutoScrollEligible(self)) return;
-    double *deceleration = MMDecelerationPtr(self);
-    if (!deceleration) return;
-    if (!objc_getAssociatedObject(self, &mmKeyOrigDeceleration))
-        objc_setAssociatedObject(self, &mmKeyOrigDeceleration,
-            @(deceleration[1]), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    deceleration[1] = 0.99609375;
+    if (!mmAutoScrollOn || !mmDecelerationIvar) return;
+    double *deceleration = (double *)((char *)(__bridge void *)self +
+                                      ivar_getOffset(mmDecelerationIvar));
+    deceleration[0] = deceleration[1] = 0.999999940395355224609375;
 }
 static BOOL mmAutoScrollInstalled;
 static void MMInstallAutoScroll(void) {
     if (mmAutoScrollInstalled) return;
-    // 设置列表与桌面分页不装:扩展页空白与文件夹翻页手感的根源
-    NSString *bundleID = MMBundleID();
-    if (MMIsSpringBoard() ||
-        [bundleID isEqualToString:@"com.apple.Preferences"]) return;
     Class cls = [UIScrollView class];
     mmVelocityIvar = class_getInstanceVariable(cls, "_verticalVelocity");
     mmDecelerationIvar = class_getInstanceVariable(cls, "_decelerationFactor");
@@ -1230,8 +1184,38 @@ static void MMEnsureRecorderBubble(void) {
 #pragma mark - 10. 控制中心静音模块 ccMuteModuleEnabled(SpringBoard)
 
 // 同步托管偏好文件;改动需注销(respring)后控制中心才重新读模块列表。
+// 原包机制:装/删文件 + killall -9 cfprefsd + 注销。直接改文件不走
+// CFPreferences,cfprefsd 缓存不失效,注销也不重启 cfprefsd——只删
+// 文件模块关不掉。改完必须杀 cfprefsd;每进程首次同步强制杀一次,
+// 清存量脏缓存(已关用户升级后文件无变化也要刷新)。
+static void MMKillCfprefsd(void) {
+    static const char *candidates[] = {
+        "/var/jb/usr/bin/killall", "/usr/bin/killall", NULL};
+    for (int i = 0; candidates[i]; i++) {
+        if (access(candidates[i], X_OK) != 0) continue;
+        char *argv[] = {(char *)candidates[i], "-9", "cfprefsd", NULL};
+        pid_t pid = 0;
+        if (posix_spawn(&pid, candidates[i], NULL, NULL, argv, NULL) == 0)
+            return;
+    }
+    // jbroot 随机目录兜底
+    NSString *bundleDir = @"/var/containers/Bundle/Application";
+    for (NSString *entry in [[NSFileManager defaultManager]
+            contentsOfDirectoryAtPath:bundleDir error:nil]) {
+        if (![entry hasPrefix:@".jbroot-"]) continue;
+        NSString *path = [[bundleDir stringByAppendingPathComponent:entry]
+            stringByAppendingString:@"/usr/bin/killall"];
+        if (access(path.UTF8String, X_OK) != 0) continue;
+        char *argv[] = {(char *)path.UTF8String, "-9", "cfprefsd", NULL};
+        pid_t pid = 0;
+        if (posix_spawn(&pid, path.UTF8String, NULL, NULL, argv, NULL) == 0)
+            return;
+    }
+    NSLog(@"[MergedMore] ccMute killall cfprefsd failed: no killall found");
+}
 static void MMSyncCCMute(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        static BOOL forcedRefreshDone;
         NSString *path = @"/var/Managed Preferences/mobile/"
                          @"com.apple.control-center.MuteModule.plist";
         NSFileManager *fm = [NSFileManager defaultManager];
@@ -1239,32 +1223,38 @@ static void MMSyncCCMute(void) {
         NSMutableDictionary *dict = [[NSDictionary
             dictionaryWithContentsOfFile:path] mutableCopy]
             ?: [NSMutableDictionary dictionary];
-        if (MMOn(@"ccMuteModuleEnabled")) {
-            if ([dict[@"SBIconVisibility"] boolValue]) return;
-            dict[@"SBIconVisibility"] = @YES; // 合并写,不覆盖他人键
-            [fm createDirectoryAtPath:[path stringByDeletingLastPathComponent]
-          withIntermediateDirectories:YES attributes:nil error:nil];
+        BOOL want = MMOn(@"ccMuteModuleEnabled");
+        id current = dict[@"SBIconVisibility"];
+        BOOL hasCurrent = [current isKindOfClass:[NSNumber class]];
+        BOOL changed = NO;
+        if (!hasCurrent || [current boolValue] != want) {
+            // 开写 YES,关写显式 NO(状态无歧义,可回读校验;prerm 清键)
+            dict[@"SBIconVisibility"] = @(want);
+            NSString *dir = [path stringByDeletingLastPathComponent];
+            if (![fm createDirectoryAtPath:dir
+                withIntermediateDirectories:YES attributes:nil error:&error])
+                NSLog(@"[MergedMore] ccMute mkdir %@ failed: %@", dir, error);
             NSData *data = [NSPropertyListSerialization
                 dataWithPropertyList:dict
                               format:NSPropertyListBinaryFormat_v1_0
                              options:0 error:&error];
-            if (!data || ![data writeToFile:path options:NSDataWritingAtomic
-                                       error:&error])
-                NSLog(@"[MergedMore] ccMute write failed: %@", error);
-        } else if ([fm fileExistsAtPath:path] && dict[@"SBIconVisibility"]) {
-            // 只删自己写的键;文件空了才删文件,不动他人托管偏好
-            [dict removeObjectForKey:@"SBIconVisibility"];
-            if (!dict.count) {
-                if (![fm removeItemAtPath:path error:&error])
-                    NSLog(@"[MergedMore] ccMute remove failed: %@", error);
+            if (data && [data writeToFile:path
+                                  options:NSDataWritingAtomic error:&error]) {
+                chmod(path.UTF8String, 0600); // 对齐原包权限
+                NSDictionary *readback =
+                    [NSDictionary dictionaryWithContentsOfFile:path];
+                if ([readback[@"SBIconVisibility"] boolValue] == want)
+                    changed = YES;
+                else
+                    NSLog(@"[MergedMore] ccMute readback mismatch: %@",
+                          readback);
             } else {
-                NSData *data = [NSPropertyListSerialization
-                    dataWithPropertyList:dict
-                                  format:NSPropertyListBinaryFormat_v1_0
-                                 options:0 error:&error];
-                if (data) [data writeToFile:path options:NSDataWritingAtomic
-                                       error:nil];
+                NSLog(@"[MergedMore] ccMute write %@ failed: %@", path, error);
             }
+        }
+        if (changed || !forcedRefreshDone) {
+            forcedRefreshDone = YES;
+            MMKillCfprefsd();
         }
     });
 }
@@ -1379,6 +1369,7 @@ static void MMInstallQuickApps(void) {
 static void MMInstallAll(void) {
     NSString *bundleID = MMBundleID();
     if (MMIsSpringBoard()) {
+        MMInstallAutoScroll(); // 原版 UIKit filter 含桌面
         MMInstallMoreLines();
         MMInstallLocationOnce();
         MMInstallNetworkAlert();
@@ -1388,9 +1379,9 @@ static void MMInstallAll(void) {
         MMInstallQuickApps();
         return;
     }
-    if (!MMIsAppProcess()) return; // appex/守护进程不装本文件功能
+    MMInstallAutoScroll(); // 原版 UIKit filter 含 appex/设置
+    if (!MMIsAppProcess()) return; // 其余功能 appex/守护进程不装
     MMInstallOLED();
-    MMInstallAutoScroll();
     if ([bundleID isEqualToString:@"com.apple.Preferences"])
         MMInstallStorage();
     else if ([bundleID isEqualToString:@"com.apple.mobileslideshow"])
@@ -1398,7 +1389,6 @@ static void MMInstallAll(void) {
 }
 __attribute__((constructor)) static void MMInit(void) {
     @autoreleasepool {
-        if (!MMIsSpringBoard() && !MMIsAppProcess()) return;
         MMGateInit();
         MMInstallAll();
         MMCallOptionalInstalls();
