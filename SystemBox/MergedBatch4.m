@@ -549,12 +549,15 @@ static void MM4PIPHandleRotation(id self, SEL _cmd,
 static BOOL MM4PIPStashOn(void) {
     return MMOn(kMM4FreePIP) && MMOn(kMM4FreePIPStash);
 }
-static id MM4PIPStashAcquire(id self, SEL _cmd, id context, id scene) {
-    if (MM4PIPStashOn()) return nil;
+// 原方法返回 BOOL(是否已取得收纳断言),不是对象;写成 id 时 ARC
+// 对返回值 YES(1) 做 retain,下拉控制中心/通知中心触发布局转换
+// 即崩溃注销(日志实锤 objc_retain at 0x1)。禁用收纳返回 NO。
+static BOOL MM4PIPStashAcquire(id self, SEL _cmd, id context, id scene) {
+    if (MM4PIPStashOn()) return NO;
     if (mm4OrigPIPStashAcquire)
-        return ((id (*)(id, SEL, id, id))mm4OrigPIPStashAcquire)(
+        return ((BOOL (*)(id, SEL, id, id))mm4OrigPIPStashAcquire)(
             self, _cmd, context, scene);
-    return nil;
+    return NO;
 }
 static void MM4PIPStashPadding(id self, SEL _cmd, id scene) {
     if (MM4PIPStashOn()) return;
@@ -562,14 +565,17 @@ static void MM4PIPStashPadding(id self, SEL _cmd, id scene) {
         ((void (*)(id, SEL, id))mm4OrigPIPStashPadding)(
             self, _cmd, scene);
 }
-// withCurrentLayoutState: 是 NSInteger 枚举(日志实锤 x3=1),不是对象;
-// 写成 id 会被 ARC retain(1) 崩溃卡注销。
-static void MM4PIPStashInsets(id self, SEL _cmd, id scene, NSInteger state,
-                              BOOL shouldUpdate) {
-    if (MM4PIPStashOn()) return;
+// withCurrentLayoutState: 是标量(日志实锤 x3=1),不是对象;写成 id
+// 会被 ARC retain(1) 崩溃卡注销。原方法返回 UIEdgeInsets(iOS17
+// 头文件同名方法为结构体返回),写 void 时禁用收纳早退会把垃圾
+// 边距返回调用方;改结构体返回,禁用时回零边距。
+static UIEdgeInsets MM4PIPStashInsets(id self, SEL _cmd, id scene,
+                                      NSInteger state, BOOL shouldUpdate) {
+    if (MM4PIPStashOn()) return UIEdgeInsetsZero;
     if (mm4OrigPIPStashInsets)
-        ((void (*)(id, SEL, id, NSInteger, BOOL))mm4OrigPIPStashInsets)(
-            self, _cmd, scene, state, shouldUpdate);
+        return ((UIEdgeInsets (*)(id, SEL, id, NSInteger, BOOL))
+            mm4OrigPIPStashInsets)(self, _cmd, scene, state, shouldUpdate);
+    return UIEdgeInsetsZero;
 }
 
 static int mm4PIPLastOn = -1; // -1 未知,仅开->关时做一次还原
