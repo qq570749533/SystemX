@@ -39,7 +39,7 @@ clang $CFLAGS -bundle SystemBoxPrefs/SystemBoxPrefs.m $LDFLAGS \
   -o build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs
 codesign -f -s - build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs
 cp SystemBoxPrefs/Resources/* build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/
-for f in Root General Desktop Folder Photos Disable Hide Info Features FeaturesCC FeaturesLock FeaturesDesktop FeaturesCamera FeaturesKeyboard FeaturesApps FeaturesSystem FeaturesRecord; do
+for f in Root General Desktop Folder Photos Disable Hide Info FeaturesCC FeaturesLock FeaturesDesktop FeaturesCamera FeaturesKeyboard FeaturesApps FeaturesSystem FeaturesRecord; do
   test -s "build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/$f.plist" || { echo "missing $f.plist"; exit 1; }
 done
 test -s build/root/Library/PreferenceLoader/Preferences/SystemBoxPrefs.plist
@@ -60,9 +60,8 @@ chmod 755 build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib \
 # control 断言:无空行、四字段与版本确切
 if grep -q '^$' control; then echo "control has blank line"; exit 1; fi
 grep -qx 'Package: com.wkk.systembox' control
-grep -qx 'Name: 系统军刀' control
-grep -qx 'Author: wkk' control
-grep -qx 'Maintainer: wkk' control
+grep -qx 'Name: 系统增强' control
+grep -qx 'Maintainer: 系统增强' control
 grep -qx 'Architecture: iphoneos-arm64e' control
 VER=$(awk '/^Version:/{print $2; exit}' control)
 test -n "$VER" || { echo "empty Version in control"; exit 1; }
@@ -141,16 +140,16 @@ for script in ('./postinst', './prerm'):
 assert '\n\n' not in ctrl, 'blank line in packaged control'
 fields = dict(line.split(': ', 1) for line in ctrl.strip().splitlines() if ': ' in line)
 assert fields.get('Package') == 'com.wkk.systembox', fields
-assert fields.get('Name') == '系统军刀', fields
-assert fields.get('Author') == 'wkk', fields
-assert fields.get('Maintainer') == 'wkk', fields
+assert fields.get('Name') == '系统增强', fields
+assert fields.get('Maintainer') == '系统增强', fields
+assert 'Author' not in fields, fields
 assert fields.get('Version') == ver and ver, fields
 with tarfile.open(fileobj=io.BytesIO(members['data.tar.xz']), mode='r:xz') as tf:
     names = set(tf.getnames())
 for required in ('./Library/MobileSubstrate/DynamicLibraries/SystemBox.dylib',
                  './Library/MobileSubstrate/DynamicLibraries/SystemBox.plist'):
     assert required in names, f'missing {required} in deb'
-for page in ('Features', 'FeaturesCC', 'FeaturesLock', 'FeaturesDesktop',
+for page in ('FeaturesCC', 'FeaturesLock', 'FeaturesDesktop',
              'FeaturesCamera', 'FeaturesKeyboard', 'FeaturesApps',
              'FeaturesSystem', 'FeaturesRecord'):
     required = f'./Library/PreferenceBundles/SystemBoxPrefs.bundle/{page}.plist'

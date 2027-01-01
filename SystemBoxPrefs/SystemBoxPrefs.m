@@ -874,8 +874,7 @@ static const NSInteger kSBXLoopRepeat = 8;
             }
             if ([fields[@"Package"] isEqualToString:@"com.wkk.systembox"] &&
                 [fields[@"Status"] isEqualToString:@"install ok installed"] &&
-                [fields[@"Author"] isEqualToString:@"wkk"] &&
-                [fields[@"Maintainer"] isEqualToString:@"wkk"]) {
+                [fields[@"Maintainer"] isEqualToString:@"系统增强"]) {
                 valid = YES;
                 break;
             }
@@ -1027,19 +1026,16 @@ static const NSInteger kSBXLoopRepeat = 8;
 - (NSArray<NSString *> *)sbx_switchKeysForScope:(NSString *)scope {
     NSMutableArray<NSString *> *keys = [NSMutableArray array];
     NSArray *specifierLists;
-    if ([scope isEqualToString:@"all"] ||
-        [scope isEqualToString:@"features"]) {
-        // 扩展功能已拆 8 个分类子页,Features 本身只是分类索引(无开关)
+    if ([scope isEqualToString:@"all"]) {
+        // 全部 13 个分类平铺首页(无二级),一键全开/全关收集全部子页
         NSArray<NSString *> *featurePages = @[
             @"FeaturesCC", @"FeaturesLock", @"FeaturesDesktop",
             @"FeaturesCamera", @"FeaturesKeyboard", @"FeaturesApps",
             @"FeaturesSystem", @"FeaturesRecord"];
         NSArray<NSString *> *pageNames =
-            [scope isEqualToString:@"all"]
-            ? [@[@"Folder", @"Photos", @"Desktop", @"General",
-                 @"Disable", @"Hide"]
-               arrayByAddingObjectsFromArray:featurePages]
-            : featurePages;
+            [@[@"Folder", @"Photos", @"Desktop", @"General",
+               @"Disable", @"Hide"]
+             arrayByAddingObjectsFromArray:featurePages];
         NSMutableArray *lists = [NSMutableArray array];
         for (NSString *name in pageNames) {
             NSArray *list = [self loadSpecifiersFromPlistName:name
@@ -1192,14 +1188,11 @@ static const NSInteger kSBXLoopRepeat = 8;
 }
 @end
 
-// Not linked from Root.plist (Hide items are merged into Disable page); class still exists.
+// 分类页基类(自动锁定滚轮/进页刷新),本身不挂首页,无二级索引页。
 @interface SystemBoxFeaturesListController : SystemBoxRootListController @end
 @implementation SystemBoxFeaturesListController
-- (NSString *)sb_specifierPlistName { return @"Features"; }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"扩展功能";
-    self.navigationItem.title = @"扩展功能";
     [self sbx_refreshAutoLockValues];
 }
 - (void)viewWillAppear:(BOOL)animated {
@@ -1348,7 +1341,7 @@ static const NSInteger kSBXLoopRepeat = 8;
 }
 @end
 
-// 扩展功能 8 个分类子页:继承扩展页控制器(自动锁定滚轮/进页刷新),
+// 8 个分类页平铺首页:继承分类页基类(自动锁定滚轮/进页刷新),
 // 只换 plist 与标题;每页顶部一键只作用于本页开关。
 #define SBX_FEATURE_PAGE(Name, Plist, Title) \
 @interface SystemBox##Name##ListController : SystemBoxFeaturesListController @end \

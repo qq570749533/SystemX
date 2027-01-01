@@ -5490,8 +5490,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
                     }
                     if ([fields[@"Package"] isEqualToString:@"com.wkk.systembox"] &&
                         [fields[@"Status"] isEqualToString:@"install ok installed"] &&
-                        [fields[@"Author"] isEqualToString:@"wkk"] &&
-                        [fields[@"Maintainer"] isEqualToString:@"wkk"]) {
+                        [fields[@"Maintainer"] isEqualToString:@"系统增强"]) {
                         valid = YES;
                         break;
                     }

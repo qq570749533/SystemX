@@ -1,7 +1,7 @@
-# 系统军刀（SystemX）com.wkk.systembox 1.5.9
+# 系统增强（SystemX）com.wkk.systembox 1.5.9
 
 iOS 16 越狱插件（RootHide arm64e），逆向重构并持续精简/合并扩展功能。
-标识 `com.wkk.systembox`、Name「系统军刀」、Author/Maintainer `wkk` 不可改
+标识 `com.wkk.systembox` 不变(升级/偏好兼容),Name「系统增强」,无 Author,Maintainer「系统增强」;设置首页 13 分类平铺无二级
 （主 dylib 与设置页有防篡改校验）。
 
 ## 结构

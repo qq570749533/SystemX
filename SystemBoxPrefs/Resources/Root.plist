@@ -120,16 +120,144 @@
 			<key>cell</key>
 			<string>PSLinkCell</string>
 			<key>detail</key>
-			<string>SystemBoxFeaturesListController</string>
+			<string>SystemBoxFeaturesCCListController</string>
 			<key>isController</key>
 			<true/>
 			<key>label</key>
-			<string>扩展功能</string>
+			<string>控制中心与状态栏</string>
+			<key>subtitle</key>
+			<string>5 个开关</string>
 			<key>systemImage</key>
-			<string>sparkles</string>
+			<string>switch.2</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>SystemBoxFeaturesLockListController</string>
+			<key>isController</key>
+			<true/>
+			<key>label</key>
+			<string>锁屏与通知</string>
+			<key>subtitle</key>
+			<string>9 个开关</string>
+			<key>systemImage</key>
+			<string>lock.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>SystemBoxFeaturesDesktopListController</string>
+			<key>isController</key>
+			<true/>
+			<key>label</key>
+			<string>桌面与外观</string>
+			<key>subtitle</key>
+			<string>8 个开关</string>
+			<key>systemImage</key>
+			<string>square.grid.2x2.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>SystemBoxFeaturesCameraListController</string>
+			<key>isController</key>
+			<true/>
+			<key>label</key>
+			<string>相机与相册</string>
+			<key>subtitle</key>
+			<string>5 个开关</string>
+			<key>systemImage</key>
+			<string>camera.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>SystemBoxFeaturesKeyboardListController</string>
+			<key>isController</key>
+			<true/>
+			<key>label</key>
+			<string>键盘与输入</string>
+			<key>subtitle</key>
+			<string>5 个开关</string>
+			<key>systemImage</key>
+			<string>keyboard.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>SystemBoxFeaturesAppsListController</string>
+			<key>isController</key>
+			<true/>
+			<key>label</key>
+			<string>应用增强</string>
+			<key>subtitle</key>
+			<string>8 个开关</string>
+			<key>systemImage</key>
+			<string>puzzlepiece.extension.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>SystemBoxFeaturesSystemListController</string>
+			<key>isController</key>
+			<true/>
+			<key>label</key>
+			<string>设置与系统</string>
+			<key>subtitle</key>
+			<string>8 个开关</string>
+			<key>systemImage</key>
+			<string>gearshape.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>SystemBoxFeaturesRecordListController</string>
+			<key>isController</key>
+			<true/>
+			<key>label</key>
+			<string>录屏与画中画</string>
+			<key>subtitle</key>
+			<string>6 个开关</string>
+			<key>systemImage</key>
+			<string>record.circle.fill</string>
 		</dict>
 	</array>
 	<key>title</key>
-	<string>系统军刀</string>
+	<string>系统增强</string>
 </dict>
 </plist>
