@@ -1,7 +1,5 @@
 // Batch5I 并入实现:Flashlight18 1.3.0(iya.banana.flashlight18,
 // 仿 iOS 18 手电筒控制)。接口:#import "MergedMore.h"
-#include <pthread.h>
-static BOOL MM5IRequestNativeExpansion(id);,导出
 // void MMInstallBatch5I(void),幂等、无 ctor —— 须由宿主在
 // ctor/prefschanged/延迟重试时调用(同 Batch1-5 模式);私有类一律
 // objc_getClass 动态查找,禁止直接引用私有类符号;非 UIKit 框架不
@@ -115,6 +113,8 @@ static BOOL MM5IRequestNativeExpansion(id);,导出
 #import <pthread.h>
 #import <math.h>
 #import "MergedMore.h"
+#include <pthread.h>
+static BOOL MM5IRequestNativeExpansion(id);
 
 void MMInstallBatch5I(void);
 void MM5IRequestNativeExpansion(void);
