@@ -814,74 +814,181 @@ static void MM2RelayoutCameraDelayed(id vc, NSTimeInterval delay) {
 // 该类可能不存在,取景器是 CAMViewfinderView,同一套
 // __contentClippingContainer/__contentView ivar。两类都装同一逻辑,
 // 否则 iOS16 全屏扩容器永不执行、预览恒4:3。
-// camerafullscreen 控件位置:顶部/底部控件与模式转盘纵向偏移
-// (-150..150,默认0)。原版在 layoutSubviews 内对 contentView
-// 子视图按上下半区加偏移、assoc 记录已施加量防累积,转盘单独
-// isa 换 CFModeDialContainer 钉住;此处等效:同一 assoc 记账,
-// 转盘(CAMModeDial/_modeDial)走转盘偏移不走底部偏移。
-static char mm2KeyAppliedOffset, mm2KeyOffsetBaseY;
-// 记账修复:系统 layoutSubviews 会把控件 frame 重置回原位,旧版只比
-// want-prev,重置后差值为0永不重施加,偏移滑块表现为无效。现同时记
-// baseY(未偏移原位):frame 回到 baseY 视为系统重置,重施加 want;
-// frame 被系统移到新位置则以新位置为 baseY 再施加。
-static void MM2ApplyOffsetToView(UIView *sub, double want) {
-    CGRect f = sub.frame;
-    NSNumber *applied = objc_getAssociatedObject(sub, &mm2KeyAppliedOffset);
-    NSNumber *baseNum = objc_getAssociatedObject(sub, &mm2KeyOffsetBaseY);
-    double prev = applied ? applied.doubleValue : 0;
-    double baseY;
-    if (!baseNum) {
-        baseY = f.origin.y - prev;
-    } else {
-        baseY = baseNum.doubleValue;
-        if (fabs(f.origin.y - (baseY + prev)) > 0.5 &&
-            fabs(f.origin.y - baseY) > 0.5)
-            baseY = f.origin.y; // 系统移到新原位
+// camerafullscreen 原版控件位置(逆向 HookViewfinderLayoutSubviews):
+// 仅全屏时,contentView 可见子视图且高度<屏高55%才参与;上半区
+// 加顶部偏移,下半区加底部偏移+贴底量。贴底量以快门控件底边
+// (无快门时下半区控件最大底边)对齐取景器底边,最大下移200。
+// 模式条容器 isa 换子类钉住:setFrame/setCenter 时顶边固定为
+// 快门顶边-50+模式条偏移;模式条本体 y 钉 0/中心钉半高。
+static char mm2KeyAppliedOffset;
+static BOOL mm2ModeDialAdjusting;
+static Class mm2ModeDialContainerClass, mm2ModeDialViewClass;
+static IMP mm2OrigModeDialSetFrame, mm2OrigModeDialSetCenter;
+static BOOL MM2IsViewfinderAncestor(UIView *view) {
+    NSString *name = NSStringFromClass(object_getClass(view));
+    return [name isEqualToString:@"CAMFullscreenViewfinder"] ||
+           [name isEqualToString:@"CAMViewfinderView"];
+}
+static UIView *MM2FindViewfinderAncestor(UIView *view, BOOL includeSelf) {
+    UIView *cur = includeSelf ? view : view.superview;
+    while (cur) {
+        if (MM2IsViewfinderAncestor(cur)) return cur;
+        cur = cur.superview;
     }
-    double targetY = baseY + want;
-    if (fabs(f.origin.y - targetY) >= 0.01) {
-        f.origin.y = (CGFloat)targetY;
-        sub.frame = f;
+    return nil;
+}
+static CGFloat MM2AdjustedModeDialY(UIView *container, CGFloat y) {
+    if (mm2ModeDialAdjusting || !container.superview) return y;
+    mm2ModeDialAdjusting = YES;
+    CGFloat result = y;
+    @try {
+        UIView *finder = MM2FindViewfinderAncestor(container, NO);
+        if (finder && MM2ShouldFullscreen()) {
+            id shutter = MM2Ivar(finder, "_shutterControl");
+            if ([shutter isKindOfClass:[UIView class]] &&
+                ![(UIView *)shutter isHidden] &&
+                [(UIView *)shutter alpha] > 0.01) {
+                CGRect rect = [(UIView *)shutter
+                    convertRect:[(UIView *)shutter bounds]
+                         toView:container.superview];
+                if (CGRectGetHeight(rect) > 0)
+                    result = CGRectGetMinY(rect) - 50 +
+                        MM2NumberValue(@"cameraModeDialOffset");
+            }
+        }
+    } @catch (__unused NSException *e) {}
+    mm2ModeDialAdjusting = NO;
+    return result;
+}
+static void MM2ModeDialContainerSetFrame(id self, SEL _cmd, CGRect frame) {
+    frame.origin.y = MM2AdjustedModeDialY((UIView *)self, frame.origin.y);
+    struct objc_super sup = {self, [UIView class]};
+    ((void (*)(struct objc_super *, SEL, CGRect))objc_msgSendSuper)
+        (&sup, _cmd, frame);
+}
+static void MM2ModeDialContainerSetCenter(id self, SEL _cmd, CGPoint center) {
+    CGFloat half = CGRectGetHeight([(UIView *)self bounds]) / 2;
+    center.y = MM2AdjustedModeDialY((UIView *)self, center.y - half) + half;
+    struct objc_super sup = {self, [UIView class]};
+    ((void (*)(struct objc_super *, SEL, CGPoint))objc_msgSendSuper)
+        (&sup, _cmd, center);
+}
+static BOOL MM2ModeDialPinningActive(UIView *dial) {
+    return MM2ShouldFullscreen() &&
+           MM2FindViewfinderAncestor(dial, YES) != nil;
+}
+static void MM2ModeDialViewSetFrame(id self, SEL _cmd, CGRect frame) {
+    if (!mm2ModeDialAdjusting &&
+        MM2ModeDialPinningActive((UIView *)self))
+        frame.origin.y = 0;
+    if (mm2OrigModeDialSetFrame)
+        ((void (*)(id, SEL, CGRect))mm2OrigModeDialSetFrame)
+            (self, _cmd, frame);
+}
+static void MM2ModeDialViewSetCenter(id self, SEL _cmd, CGPoint center) {
+    if (!mm2ModeDialAdjusting &&
+        MM2ModeDialPinningActive((UIView *)self))
+        center.y = CGRectGetHeight([(UIView *)self bounds]) / 2;
+    if (mm2OrigModeDialSetCenter)
+        ((void (*)(id, SEL, CGPoint))mm2OrigModeDialSetCenter)
+            (self, _cmd, center);
+}
+static void MM2InstallModeDialPinning(UIView *finder, UIView *content) {
+    id dialObj = mm2WeakVC ? MM2Ivar(mm2WeakVC, "_modeDial") : nil;
+    if (![dialObj isKindOfClass:[UIView class]]) return;
+    UIView *dial = (UIView *)dialObj;
+    UIView *container = dial.superview;
+    if (!container || container.superview != content) return;
+    if (!mm2ModeDialContainerClass) {
+        mm2ModeDialContainerClass = objc_allocateClassPair(
+            [UIView class], "SBXModeDialContainer", 0);
+        if (mm2ModeDialContainerClass) {
+            class_addMethod(mm2ModeDialContainerClass,
+                @selector(setFrame:), (IMP)MM2ModeDialContainerSetFrame,
+                "v@:{CGRect={CGPoint=dd}{CGSize=dd}}");
+            class_addMethod(mm2ModeDialContainerClass,
+                @selector(setCenter:), (IMP)MM2ModeDialContainerSetCenter,
+                "v@:{CGPoint=dd}");
+            objc_registerClassPair(mm2ModeDialContainerClass);
+        }
     }
-    objc_setAssociatedObject(sub, &mm2KeyAppliedOffset, @(want),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(sub, &mm2KeyOffsetBaseY, @(baseY),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (mm2ModeDialContainerClass &&
+        object_getClass(container) == [UIView class]) {
+        object_setClass(container, mm2ModeDialContainerClass);
+        container.frame = container.frame;
+    }
+    Class dialClass = objc_getClass("CAMModeDial");
+    if (!dialClass) return;
+    if (!mm2ModeDialViewClass) {
+        mm2OrigModeDialSetFrame = class_getMethodImplementation(
+            dialClass, @selector(setFrame:));
+        mm2OrigModeDialSetCenter = class_getMethodImplementation(
+            dialClass, @selector(setCenter:));
+        mm2ModeDialViewClass = objc_allocateClassPair(
+            dialClass, "SBXModeDialView", 0);
+        if (mm2ModeDialViewClass) {
+            class_addMethod(mm2ModeDialViewClass, @selector(setFrame:),
+                (IMP)MM2ModeDialViewSetFrame,
+                "v@:{CGRect={CGPoint=dd}{CGSize=dd}}");
+            class_addMethod(mm2ModeDialViewClass, @selector(setCenter:),
+                (IMP)MM2ModeDialViewSetCenter, "v@:{CGPoint=dd}");
+            objc_registerClassPair(mm2ModeDialViewClass);
+        }
+    }
+    if (mm2ModeDialViewClass && object_getClass(dial) == dialClass) {
+        object_setClass(dial, mm2ModeDialViewClass);
+        dial.frame = dial.frame;
+    }
+    (void)finder;
 }
 static void MM2ApplyControlOffsets(id self) {
-    if (![self isKindOfClass:[UIView class]]) return;
+    if (![self isKindOfClass:[UIView class]] ||
+        !MM2ShouldFullscreen()) return;
     @try {
         UIView *v = (UIView *)self;
-        BOOL fs = MM2ShouldFullscreen();
-        double top = fs ? MM2NumberValue(@"cameraTopOffset") : 0;
-        double bottom = fs ? MM2NumberValue(@"cameraBottomOffset") : 0;
-        double dial = fs ? MM2NumberValue(@"cameraModeDialOffset") : 0;
-        id content = MM2Ivar(self, "__contentView");
-        UIView *host = [content isKindOfClass:[UIView class]]
-            ? (UIView *)content : v;
-        id modeDial = mm2WeakVC ? MM2Ivar(mm2WeakVC, "_modeDial") : nil;
-        Class dialCls = objc_getClass("CAMModeDial");
-        CGFloat midY = CGRectGetHeight(v.bounds) / 2;
-        for (UIView *sub in host.subviews) {
-            if (sub == content || sub.hidden) continue;
-            NSString *cn = NSStringFromClass(object_getClass(sub));
-            if ([cn containsString:@"Preview"] ||
-                [cn containsString:@"Reticle"] ||
-                [cn containsString:@"Clipping"]) continue;
-            BOOL isDial = (modeDial && sub == modeDial) ||
-                (dialCls && [sub isKindOfClass:dialCls]);
-            NSNumber *applied =
-                objc_getAssociatedObject(sub, &mm2KeyAppliedOffset);
-            double prev = applied ? applied.doubleValue : 0;
-            double baseMid = CGRectGetMidY(sub.frame) - prev;
-            double want = isDial ? dial
-                : (baseMid < midY ? top : bottom);
-            MM2ApplyOffsetToView(sub, want);
+        id contentObj = MM2Ivar(self, "__contentView");
+        if (![contentObj isKindOfClass:[UIView class]]) return;
+        UIView *content = (UIView *)contentObj;
+        CGFloat height = CGRectGetHeight(v.bounds);
+        if (height <= 0) return;
+        double top = MM2NumberValue(@"cameraTopOffset");
+        double bottom = MM2NumberValue(@"cameraBottomOffset");
+        double bottomAnchor = bottom;
+        for (UIView *sub in content.subviews) {
+            if (sub.hidden) continue;
+            CGRect rect = [sub convertRect:sub.bounds toView:v];
+            if (CGRectGetHeight(rect) <= 0 ||
+                CGRectGetHeight(rect) >= height * 0.55) continue;
+            if (CGRectGetMidY(rect) < height / 2) continue;
+            bottomAnchor = MAX(bottomAnchor, CGRectGetMaxY(rect));
         }
-        // 转盘不在 contentView 子树时单独处理
-        if ([modeDial isKindOfClass:[UIView class]] &&
-            [(UIView *)modeDial superview] != host)
-            MM2ApplyOffsetToView((UIView *)modeDial, dial);
+        id shutter = MM2Ivar(self, "_shutterControl");
+        if ([shutter isKindOfClass:[UIView class]] &&
+            ![(UIView *)shutter isHidden]) {
+            CGRect rect = [(UIView *)shutter
+                convertRect:[(UIView *)shutter bounds] toView:v];
+            if (CGRectGetHeight(rect) > 0)
+                bottomAnchor = CGRectGetMaxY(rect);
+        }
+        double bottomShift = 0;
+        if (bottomAnchor > 0 && bottomAnchor < height - 0.5)
+            bottomShift = MIN(height - bottomAnchor, 200);
+        for (UIView *sub in content.subviews) {
+            if (sub.hidden) continue;
+            CGRect rect = [sub convertRect:sub.bounds toView:v];
+            if (CGRectGetHeight(rect) <= 0 ||
+                CGRectGetHeight(rect) >= height * 0.55) continue;
+            double offset = CGRectGetMidY(rect) < height / 2
+                ? top : bottom + bottomShift;
+            if (offset == 0) continue;
+            CGRect frame = sub.frame;
+            frame.origin.y += (CGFloat)offset;
+            sub.frame = frame;
+            objc_setAssociatedObject(sub, &mm2KeyAppliedOffset,
+                                     @(offset),
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        MM2InstallModeDialPinning(v, content);
     } @catch (__unused NSException *e) {}
 }
 static char mm2KeyOrigClipFrame, mm2KeyOrigContentFrame;
@@ -947,37 +1054,17 @@ static void MM2ExpandViewfinder(id self) {
 // 与记账打架时偏移被吞/累积。
 static void MM2UndoControlOffsets(id self) {
     @try {
-        id content = MM2Ivar(self, "__contentView");
-        UIView *host = [content isKindOfClass:[UIView class]]
-            ? (UIView *)content
-            : ([self isKindOfClass:[UIView class]] ? (UIView *)self : nil);
-        if (!host) return;
-        for (UIView *sub in host.subviews) {
+        id contentObj = MM2Ivar(self, "__contentView");
+        if (![contentObj isKindOfClass:[UIView class]]) return;
+        for (UIView *sub in [(UIView *)contentObj subviews]) {
             NSNumber *applied =
                 objc_getAssociatedObject(sub, &mm2KeyAppliedOffset);
-            if (applied && fabs(applied.doubleValue) >= 0.01) {
-                CGRect f = sub.frame;
-                f.origin.y -= (CGFloat)applied.doubleValue;
-                sub.frame = f;
+            if (applied && applied.doubleValue != 0) {
+                CGRect frame = sub.frame;
+                frame.origin.y -= (CGFloat)applied.doubleValue;
+                sub.frame = frame;
             }
             objc_setAssociatedObject(sub, &mm2KeyAppliedOffset, nil,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(sub, &mm2KeyOffsetBaseY, nil,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        id modeDial = mm2WeakVC ? MM2Ivar(mm2WeakVC, "_modeDial") : nil;
-        if ([modeDial isKindOfClass:[UIView class]] &&
-            [(UIView *)modeDial superview] != host) {
-            NSNumber *applied =
-                objc_getAssociatedObject(modeDial, &mm2KeyAppliedOffset);
-            if (applied && fabs(applied.doubleValue) >= 0.01) {
-                CGRect f = [(UIView *)modeDial frame];
-                f.origin.y -= (CGFloat)applied.doubleValue;
-                [(UIView *)modeDial setFrame:f];
-            }
-            objc_setAssociatedObject(modeDial, &mm2KeyAppliedOffset, nil,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(modeDial, &mm2KeyOffsetBaseY, nil,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     } @catch (__unused NSException *e) {}

@@ -314,7 +314,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>仅全屏拍照或全屏录像生效：顶部/底部控件与模式转盘纵向偏移，0为原位，正数下移、负数上移；改后切回相机立即生效。</string>
+			<string>仅在全屏取景生效：底部控件默认整体贴齐屏幕底部，顶部控件保持相机默认位置。拖动滑块时右上方实时显示当前数值、下方数轴上的圆点同步指示位置：负值（−）向上移动控件，正值（+）向下移动控件，0 为相机默认位置；「模式切换条位置」只移动慢动作/电影效果/视频/照片那一行模式条；修改后相机界面立即生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -326,7 +326,7 @@
 			<key>key</key>
 			<string>cameraTopOffset</string>
 			<key>label</key>
-			<string>顶部控件偏移</string>
+			<string>顶部控件位置</string>
 			<key>min</key>
 			<real>-150</real>
 			<key>max</key>
@@ -344,7 +344,7 @@
 			<key>key</key>
 			<string>cameraBottomOffset</string>
 			<key>label</key>
-			<string>底部控件偏移</string>
+			<string>底部控件位置</string>
 			<key>min</key>
 			<real>-150</real>
 			<key>max</key>
@@ -362,7 +362,7 @@
 			<key>key</key>
 			<string>cameraModeDialOffset</string>
 			<key>label</key>
-			<string>模式转盘偏移</string>
+			<string>模式切换条位置</string>
 			<key>min</key>
 			<real>-150</real>
 			<key>max</key>
