@@ -13,8 +13,8 @@
 //   flashlight18AutoExpandEnabled  子项:手电筒打开时自动展开
 //   flashlight18BeamTrialEnabled   子项:光束宽度(试验,mediaserverd)
 //   原版三键 Enabled/AutoExpand/BeamTrialEnabled 缺键均默认开;
-//   宿主设置页首次开启主开关时应把两个子项种子写 true,才与原版
-//   默认一致(同 Batch5G BoardSwipe 子项做法)。数值键无(MMNumber
+//   本移植主开关默认关,两个子项 MMOn 缺键默认开、显式 false
+//   才关,设置页子项 default 亦为 true。数值键无(MMNumber
 //   未用:原版无数值偏好)。
 //
 // 宿主接入前提(本文件不改其它文件,见交付报告):
@@ -126,11 +126,12 @@ static NSString *const kF18AutoExpand = @"flashlight18AutoExpandEnabled";
 static NSString *const kF18BeamTrial = @"flashlight18BeamTrialEnabled";
 
 static BOOL MM5IOn(void) { return MMOnDefaultOff(kF18Enabled); }
+// 子项默认开(同原版缺键默认开):MMOn 缺键=开、显式 false 才关。
 static BOOL MM5IAutoExpand(void) {
     return MM5IOn() && MMOn(kF18AutoExpand);
 }
 static BOOL MM5IBeamTrial(void) {
-    return MM5IOn() && MMOnDefaultOff(kF18BeamTrial);
+    return MM5IOn() && MMOn(kF18BeamTrial);
 }
 static BOOL MM5IIsSpringBoard(void) {
     return [MMBundleID() isEqualToString:@"com.apple.springboard"];
@@ -2312,10 +2313,11 @@ static BOOL MM5IParsePercentage(NSString *text, float *out) {
                   preferredStyle:UIAlertControllerStyleAlert];
     _editor = editor;
     __weak __typeof(self) weakSelf = self;
+    float currentLevel = _backend.level; // 直读,不走 KVC
     [editor addTextFieldWithConfigurationHandler:^(UITextField *field) {
         field.keyboardType = UIKeyboardTypeDecimalPad;
         field.text = [NSString
-            stringWithFormat:@"%.1f", [[[weakSelf valueForKey:@"backend"] valueForKey:@"level"] doubleValue] * 100];
+            stringWithFormat:@"%.1f", currentLevel * 100];
         field.accessibilityLabel =
             MM5IText(@"亮度百分比", @"Brightness percentage");
         field.clearButtonMode = UITextFieldViewModeWhileEditing;
@@ -2613,10 +2615,11 @@ static BOOL MM5IParsePercentage(NSString *text, float *out) {
                   preferredStyle:UIAlertControllerStyleAlert];
     _editor = editor;
     __weak __typeof(self) weakSelf = self;
+    float currentLevel = _backend.level; // 直读,不走 KVC
     [editor addTextFieldWithConfigurationHandler:^(UITextField *field) {
         field.keyboardType = UIKeyboardTypeDecimalPad;
         field.text = [NSString
-            stringWithFormat:@"%.1f", [[[weakSelf valueForKey:@"backend"] valueForKey:@"level"] doubleValue] * 100];
+            stringWithFormat:@"%.1f", currentLevel * 100];
         field.clearButtonMode = UITextFieldViewModeWhileEditing;
         [field addTarget:weakSelf
                   action:@selector(inputChanged:)
@@ -3015,8 +3018,8 @@ static void MM5IInstallNativeIslandHooks(void) {
     static BOOL installed;
     if (installed) return;
     Class element = objc_getClass("SBFlashlightActivityElement");
-    if (!element) return; // 晚加载靠宿主重复调用补装
-    installed = YES;
+    Class apertureVC = objc_getClass("SBSystemApertureViewController");
+    if (!element) return; // 主类未就绪不置 flag,靠重复调用补装
     BOOL insetsOK = NO, layoutOK = NO, modeOK = NO;
     struct {
         const char *selector;
@@ -3069,7 +3072,6 @@ static void MM5IInstallNativeIslandHooks(void) {
         objc_getProtocol("SBSystemApertureGestureCustomizing");
     if (protocol) class_addProtocol(element, protocol);
 
-    Class apertureVC = objc_getClass("SBSystemApertureViewController");
     if (apertureVC) {
         SEL gestureSel = NSSelectorFromString(@"gestureRecognizerShouldBegin:");
         if (MM5ISignatureMatches(apertureVC, gestureSel, @[@"B", @"@"]))
@@ -3087,6 +3089,8 @@ static void MM5IInstallNativeIslandHooks(void) {
                       (IMP)MM5ICollapseExpandedVoid, &origCollapseExpanded);
         }
     }
+    // 次类未就绪不置 flag:已装部分幂等,重复调用补齐剩余。
+    if (apertureVC) installed = YES;
     NSLog(@"[Flashlight18] Native aperture hooks: insets=%d layout=%d "
           @"mode=%d",
           insetsOK, layoutOK, modeOK);
@@ -3096,8 +3100,9 @@ static void MM5IInstallStateHooks(void) {
     static BOOL installed;
     if (installed) return;
     Class controller = objc_getClass("SBUIFlashlightController");
-    if (!controller) return;
-    installed = YES;
+    Class container = objc_getClass("SBSystemApertureContainerView");
+    Class aperture = objc_getClass("SBSystemApertureController");
+    if (!controller) return; // 主类未就绪不置 flag
     struct {
         const char *selector;
         __unsafe_unretained NSArray<NSString *> *types;
@@ -3116,20 +3121,20 @@ static void MM5IInstallStateHooks(void) {
         if (MM5ISignatureMatches(controller, sel, hooks[i].types))
             MMSwizzle(controller, sel, hooks[i].imp, hooks[i].orig);
     }
-    Class container = objc_getClass("SBSystemApertureContainerView");
     SEL layoutSel = NSSelectorFromString(@"layoutSubviews");
     if (container &&
         MM5ISignatureMatches(container, layoutSel, @[@"v"]))
         MMSwizzle(container, layoutSel, (IMP)MM5IContainerLayout,
                   &origContainerLayout);
-    Class aperture = objc_getClass("SBSystemApertureController");
     SEL containsSel = NSSelectorFromString(
         @"systemApertureViewController:containsAnyContent:");
     if (aperture &&
         MM5ISignatureMatches(aperture, containsSel, @[@"B", @"@"]))
         MMSwizzle(aperture, containsSel, (IMP)MM5IContainsAnyContent,
                   &origContainsAnyContent);
-    NSLog(@"[Flashlight18] Native level hook=%d. Beam trial off by "
+    // 次类未就绪不置 flag:已装部分幂等,重复调用补齐剩余。
+    if (container && aperture) installed = YES;
+    NSLog(@"[Flashlight18] Native level hook=%d. Beam trial on by "
           @"default; media readiness checked separately.",
           origPostLevel != NULL);
 }
@@ -3180,8 +3185,9 @@ static int MM5IHookSetSegment(void *self, unsigned int a, unsigned char b,
     if (!origSetSegment) return 0;
     if (!mm5iBeamActive || !levels)
         return origSetSegment(self, a, b, c, d, levels, extra);
-    unsigned short scaled[16];
-    memcpy(scaled, levels, sizeof(scaled));
+    // levels 已知只有 9 段:只拷 9 段防越界读,其余清零。
+    unsigned short scaled[16] = {0};
+    memcpy(scaled, levels, 9 * sizeof(unsigned short));
     MM5IScaleSegmentLevels(scaled, mm5iBeamWidth);
     int result = origSetSegment(self, a, b, c, d, scaled, extra);
     if (result == 0) mm5iBeamConfirmed = 1;
@@ -3232,23 +3238,26 @@ static void MM5IBeamMediaHandleRequest(void) {
 
 static void MM5IInstallBeamMedia(void) {
     static BOOL installed;
+    static BOOL notifyRegistered;
     if (installed) return;
-    installed = YES;
-    if (!MM5IBeamEligibleHardware()) return;
+    if (!MM5IBeamEligibleHardware()) return; // 不置 flag,条件变了可重试
     char build[64] = {0};
     size_t buildSize = sizeof(build);
     sysctlbyname("kern.osversion", build, &buildSize, NULL, 0);
     NSLog(@"[Flashlight18Beam] candidate=%s build=%s; awaiting active "
           @"beam client",
           MM5IMachine().UTF8String, build[0] ? build : "unknown");
-    dispatch_queue_t queue =
-        dispatch_queue_create("iya.banana.flashlight18.media",
-                              DISPATCH_QUEUE_SERIAL);
-    int token = 0;
-    notify_register_dispatch("iya.banana.flashlight18/beam-wake", &token,
-                             queue, ^(int t) {
-                                 MM5IBeamMediaHandleRequest();
-                             });
+    if (!notifyRegistered) {
+        notifyRegistered = YES;
+        dispatch_queue_t queue =
+            dispatch_queue_create("iya.banana.flashlight18.media",
+                                  DISPATCH_QUEUE_SERIAL);
+        int token = 0;
+        notify_register_dispatch("iya.banana.flashlight18/beam-wake", &token,
+                                 queue, ^(int t) {
+                                     MM5IBeamMediaHandleRequest();
+                                 });
+    }
     // ISP 镜像可能晚加载:dlopen 两个候选,符号存在才 hook。
     void (*hookFunction)(void *, void *, void **) =
         (void (*)(void *, void *, void **))dlsym(RTLD_DEFAULT,
@@ -3292,6 +3301,9 @@ static void MM5IInstallBeamMedia(void) {
             hookFunction(fn, (void *)MM5IHookISPClose,
                          (void **)&origISPClose);
     }
+    // ISP 符号/hook 就绪才置 flag;未就绪留待重复调用补装
+    // (notify 已单独防重,不会重复注册)。
+    if (origSetSegment) installed = YES;
 }
 
 #pragma mark - 安装入口

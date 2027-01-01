@@ -70,11 +70,102 @@ static NSInteger B5DMsgInt(id obj, SEL sel) {
     if (!obj || ![obj respondsToSelector:sel]) return 0;
     return ((NSInteger (*)(id, SEL))objc_msgSend)(obj, sel);
 }
+// block 指针校验:先挡小整数/BOOL/未对齐指针(通用 IMP 里混入的
+// NSInteger、BOOL*、tagged 值不能当对象解引用),再只做 isa 指针
+// 等值比较(不解引用 isa 本身),命中已知 concrete block 类才算
+// block。旧写法 object_getClassName 对任意指针解引用会崩,且类名
+// 含 Block 的普通对象会误判。
 static BOOL B5DIsBlock(id obj) {
-    if ((uintptr_t)obj < 0x10000) return NO; // 标量参不当对象
-    // block 类名形如 __NSGlobalBlock__/__NSMallocBlock__ 等。
-    const char *name = object_getClassName(obj);
-    return name && strstr(name, "Block") != NULL;
+    if (!obj) return NO;
+    uintptr_t ptr = (uintptr_t)obj;
+    if (ptr < 0x10000 || (ptr & 0x7) != 0) return NO;
+    Class cls = object_getClass(obj);
+    if (!cls) return NO;
+    static Class blockClasses[8];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *names[] = {"__NSGlobalBlock__", "__NSMallocBlock__",
+            "__NSStackBlock__", "__NSAutoBlock__",
+            "__NSFinalizingBlock__", "__NSWeakBlockVariable__",
+            "NSBlock", NULL};
+        for (int i = 0; names[i] && i < 8; i++)
+            blockClasses[i] = objc_getClass(names[i]);
+    });
+    for (int i = 0; i < 8; i++)
+        if (blockClasses[i] && cls == blockClasses[i]) return YES;
+    return NO;
+}
+static BOOL B5DIsObjectPtr(id obj) {
+    return obj && (uintptr_t)obj >= 0x10000;
+}
+// 类型编码拆分:返回各类型首字符数组(结构体="{",指针="^",
+// block/对象="@"),跳过偏移数字与 @"ClassName"、{Name=...} 内部。
+// 方法编码为 [返回,self,_cmd,参...],block 签名为 [返回,block,参...]。
+static NSArray<NSString *> *B5DTypeList(const char *types) {
+    if (!types) return nil;
+    NSMutableArray<NSString *> *list = [NSMutableArray array];
+    for (const char *p = types; *p; p++) {
+        char c = *p;
+        if (c >= '0' && c <= '9') continue;
+        if (c == 'r' || c == 'n' || c == 'N' || c == 'o' || c == 'O' ||
+            c == 'R' || c == 'V')
+            continue; // 限定符
+        if (c == '@') {
+            [list addObject:@"@"];
+            if (p[1] == '?') p++; // block
+            else if (p[1] == '"') { // @"ClassName"
+                p += 2;
+                while (*p && *p != '"') p++;
+            }
+            continue;
+        }
+        if (c == '{' || c == '(') {
+            [list addObject:[NSString stringWithFormat:@"%c", c]];
+            char close = (c == '{') ? '}' : ')';
+            int depth = 1;
+            while (p[1] && depth > 0) {
+                p++;
+                if (*p == c) depth++;
+                else if (*p == close) depth--;
+            }
+            continue;
+        }
+        if (c == '^') {
+            [list addObject:@"^"];
+            // 跳过被指类型(单个类型,结构体整体跳过)
+            if (p[1] == '{' || p[1] == '(') {
+                char open = p[1], close = (open == '{') ? '}' : ')';
+                int depth = 0;
+                p++;
+                do {
+                    if (*p == open) depth++;
+                    else if (*p == close) depth--;
+                    p++;
+                } while (*p && depth > 0);
+                p--;
+            } else if (p[1]) {
+                p++;
+                if (*p == '@' && p[1] == '?') p++;
+            }
+            continue;
+        }
+        [list addObject:[NSString stringWithFormat:@"%c", c]];
+    }
+    return list;
+}
+// block 签名(BLOCK_HAS_SIGNATURE 才有);取不到返回 nil,调用方
+// 不包装、原样透传,避免按猜的签名调 block。
+static NSArray<NSString *> *B5DBlockTypes(id block) {
+    if (!B5DIsBlock(block)) return nil;
+    struct { void *isa; int flags; int reserved; void *invoke;
+             void *descriptor; } *layout = (void *)block;
+    if (!(layout->flags & (1 << 30))) return nil; // 无签名
+    if (!layout->descriptor || !layout->invoke) return nil;
+    uintptr_t *fields = layout->descriptor;
+    // descriptor: reserved,size,[copy,dispose,]signature
+    const char *sig = (layout->flags & (1 << 25))
+        ? (const char *)fields[4] : (const char *)fields[2];
+    return sig ? B5DTypeList(sig) : nil;
 }
 static void B5DPostDarwin(NSString *name) {
     CFNotificationCenterPostNotification(
@@ -108,42 +199,10 @@ static IMP B5DOrigFor(id self, SEL cmd) {
 }
 // MMSwizzle 封装:成功且拿到 orig 时登记(已装同一 IMP 时
 // MMSwizzle 返回 YES 但不给 orig,登记表里已有首次的,不覆盖)。
-static NSInteger B5DArgCount(Method m);
-static char B5DReturnType(Method m);
-static NSMutableDictionary<NSString *, NSNumber *> *b5dArgcs;
-static NSInteger B5DArgcFor(id self, SEL cmd) {
-    B5DOrigInit();
-    NSString *selName = NSStringFromSelector(cmd);
-    [b5dOrigLock lock];
-    NSInteger found = -1;
-    for (Class c = [self class]; c && found < 0; c = class_getSuperclass(c)) {
-        NSNumber *n = b5dArgcs[[NSString stringWithFormat:@"%@|%@", NSStringFromClass(c), selName]];
-        if (n) found = n.integerValue;
-    }
-    [b5dOrigLock unlock];
-    return found;
-}
 static BOOL B5DSwizzle(Class cls, SEL sel, IMP imp) {
     if (!cls || !sel || !imp) return NO;
-    Method meth = class_getInstanceMethod(cls, sel);
-    if (!meth) return NO;
-    // 签名校验:通用 IMP 只装返回 v/@/B/整数、参数<=4、无浮点/结构体
-    NSInteger argc = B5DArgCount(meth);
-    char rt = B5DReturnType(meth);
-    if (argc < 0 || argc > 4) return NO;
-    if (!strchr("v@BqQiIlLsScC", rt)) return NO;
-    const char *types = method_getTypeEncoding(meth);
-    if (types) {
-        for (const char *p = types + 1; *p; p++) {
-            if (*p == '"') { while (*++p && *p != '"') {} if (!*p) break; continue; }
-            if (*p == 'f' || *p == 'd' || *p == '{' || *p == '(') return NO;
-        }
-    }
+    if (!class_getInstanceMethod(cls, sel)) return NO;
     B5DOrigInit();
-    if (!b5dArgcs) b5dArgcs = [NSMutableDictionary dictionary];
-    [b5dOrigLock lock];
-    b5dArgcs[[NSString stringWithFormat:@"%@|%@", NSStringFromClass(cls), NSStringFromSelector(sel)]] = @(argc);
-    [b5dOrigLock unlock];
     IMP orig = NULL;
     if (!MMSwizzle(cls, sel, imp, &orig)) return NO;
     if (orig && orig != imp) {
@@ -159,44 +218,74 @@ static BOOL B5DSwizzle(Class cls, SEL sel, IMP imp) {
 static BOOL B5DSwizzleNamed(Class cls, NSString *selName, IMP imp) {
     return B5DSwizzle(cls, NSSelectorFromString(selName), imp);
 }
-// 方法参数个数(不含 self/_cmd),按 type encoding 数 ':' 前的
-// 结构;含结构体参数返回 -1(通用 IMP 不敢碰,直接跳过)。
-static NSInteger B5DArgCount(Method m) {
-    if (!m) return -1;
-    // method_getNumberOfArguments 含 self/_cmd;encoding 里只有一个 ':'
-    unsigned n = method_getNumberOfArguments(m);
-    return n >= 2 ? (NSInteger)n - 2 : -1;
-}
 static char B5DReturnType(Method m) {
     const char *types = method_getTypeEncoding(m);
     return types ? types[0] : 0;
 }
+// 精确表安装:方法不存在、参数个数/类型与表不符一律不装。
+// argTypes 每字符一参:@=对象,B=BOOL(B/c),q=整数(qQ/iI/lL/sS),
+// d=double,f=float,*=任意(但 f/d/结构体不许,通用寄存器透传会丢)。
+// returnType 0=任意(@/v/B/c),否则须一致。
+static BOOL B5DSwizzleExact(Class cls, NSString *selName, IMP imp,
+                            NSString *argTypes, char returnType) {
+    if (!cls || !selName || !imp) return NO;
+    SEL sel = NSSelectorFromString(selName);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return NO;
+    NSArray<NSString *> *types =
+        B5DTypeList(method_getTypeEncoding(m));
+    if (types.count < 3) return NO;
+    if (types.count - 3 != argTypes.length) return NO;
+    char rt = [types[0] characterAtIndex:0];
+    if (returnType) {
+        if (rt != returnType) return NO;
+    } else if (rt != '@' && rt != 'v' && rt != 'B' && rt != 'c') {
+        return NO;
+    }
+    for (NSUInteger i = 0; i < argTypes.length; i++) {
+        char want = [argTypes characterAtIndex:i];
+        char got = [types[i + 3] characterAtIndex:0];
+        BOOL ok = NO;
+        switch (want) {
+            case '@': ok = (got == '@'); break;
+            case 'B': ok = (got == 'B' || got == 'c'); break;
+            case 'q': ok = strchr("qQiIlLsScC", got) != NULL; break;
+            case 'd': ok = (got == 'd'); break;
+            case 'f': ok = (got == 'f'); break;
+            case '*': ok = (got != 'f' && got != 'd' &&
+                            got != '{' && got != '('); break;
+            default: ok = (got == want); break;
+        }
+        if (!ok) return NO;
+    }
+    return B5DSwizzle(cls, sel, imp);
+}
 
 #pragma mark - 1. GradientSound gradientSoundEnabled
-// 机制:TLAlertQueuePlayerController 三类 hook——播放(play 类)、
-// 停止(stop 类)、销毁(destroy/dealloc)。仅 alert type==14,或
-// type==13 且 preview 时渐入:播放前把播放器音量压到原音量 1%,
-// 50ms timer 按二次曲线前半段(volume 比例 = 1% + 99%*p^2,
-// p 为渐入进度)抬升,在播放时长前半段内抬满并 restore 原音量;
-// stop/destroy 时停 timer 并 restore。开关关全部走 orig。
-// 可选数值键 gradientSoundRampSeconds>0 时渐入时长取该值
-// (MMNumber 读取),否则取播放器 duration 的一半(夹 3~30s,
-// 取不到 duration 按 20s 的一半)。
-// 播放/停止/销毁的具体 selector 名随系统版本变化,故按候选名
-// 逐个试装(类/方法不存在跳过);通用 IMP 以寄存器参数透传
-// (最多 4 个对象/整数参数,arm64 下多传寄存器无害),返回值
-// 按指针宽透传(void/BOOL/id 均可)。type 取第 1 参(小整数
-// 直接读;对象则读 type/alertType 属性),preview 取 options
-// 字典或对象属性。
+// 精确三 hook(TLAlertQueuePlayerController,不再候选名扫描):
+//  _initiateAudioPlaybackForStateDescriptor:audioVolumeRampingDuration:
+//    (id,double) 合格时 orig 传 rampingDuration=0 关系统渐入,
+//    自己渐入;不合格/开关关原样传。
+//  _stopPlaybackForStateDescriptor:withOptions:
+//    playerWasAlreadyPausedExternally: (id,NSUInteger,BOOL)
+//  _destroyQueuePlayerForStateDescriptor: (id)
+// 合格判定:descriptor.playingAlert.configuration.type==14,或
+// type==13 且 preview(configuration/playingAlert 的 preview/
+// isPreview 为真)。播放器只认 controller 的 _queuePlayer ivar
+// (向上找类,校验对象 ivar 且 volume/setVolume: 为 float/double
+// 签名),不扫其它 ivar。target 音量记录后压到 1%,50ms timer 按
+// 0.01+0.99p^2 抬升,ramp 时长=asset duration/2(currentItem.asset
+// 的 CMTime,取不到不压音量直接放行),抬满/stop/destroy/关开关
+// 均恢复 target。安装时按 type encoding 校验三方法签名,不符不装。
 
 static BOOL B5DGradientOn(void) { return MMOnDefaultOff(kB5DGradient); }
 
-// 每个 controller 的渐入状态,关联对象持有。
 @interface B5DGradientState : NSObject
 @property (nonatomic, weak) id controller;
-@property (nonatomic, weak) id player;      // 实际音量载体
-@property (nonatomic, assign) float origVolume;
-@property (nonatomic, assign) BOOL hasOrigVolume;
+@property (nonatomic, weak) id player;
+@property (nonatomic, weak) id descriptor;
+@property (nonatomic, assign) float targetVolume;
+@property (nonatomic, assign) BOOL hasTarget;
 @property (nonatomic, assign) NSTimeInterval startTime;
 @property (nonatomic, assign) NSTimeInterval rampDuration;
 @property (nonatomic, strong) NSTimer *timer;
@@ -204,114 +293,166 @@ static BOOL B5DGradientOn(void) { return MMOnDefaultOff(kB5DGradient); }
 @implementation B5DGradientState
 @end
 static char b5dGradientStateKey;
+static NSMutableSet<B5DGradientState *> *b5dGradientActive;
 
-// 音量载体发现:controller 自身或其对象 ivar 中响应
-// volume/setVolume:(float 或 double 签名)者。只认签名首字符
-// f/d 的 getter,避免误调返回 id 的同名方法。
-static BOOL B5DVolumeAccessors(id obj, SEL *getSel, SEL *setSel,
-                               BOOL *isDouble) {
-    if (!obj) return NO;
+static BOOL B5DVolumeAccessors(id obj, BOOL *isDouble) {
+    if (!B5DIsObjectPtr(obj)) return NO;
     Method g = class_getInstanceMethod([obj class], @selector(volume));
     Method s = class_getInstanceMethod([obj class],
                                        @selector(setVolume:));
     if (!g || !s) return NO;
-    char rt = B5DReturnType(g);
-    if (rt != 'f' && rt != 'd') return NO;
-    *getSel = @selector(volume);
-    *setSel = @selector(setVolume:);
-    *isDouble = (rt == 'd');
+    NSArray<NSString *> *gt =
+        B5DTypeList(method_getTypeEncoding(g));
+    NSArray<NSString *> *st =
+        B5DTypeList(method_getTypeEncoding(s));
+    if (gt.count != 3 || st.count != 4) return NO;
+    char rt = [gt[0] characterAtIndex:0];
+    char at = [st[3] characterAtIndex:0];
+    if ((rt != 'f' && rt != 'd') || at != rt) return NO;
+    if (isDouble) *isDouble = (rt == 'd');
     return YES;
 }
-static id B5DFindVolumePlayer(id controller) {
-    SEL g, s; BOOL dbl;
-    if (B5DVolumeAccessors(controller, &g, &s, &dbl)) return controller;
-    // 常见 ivar 名优先,再扫全部对象 ivar(深度 1)。
-    NSMutableArray<NSString *> *names = [NSMutableArray arrayWithArray:@[
-        @"_player", @"player", @"_audioPlayer", @"audioPlayer",
-        @"_queuePlayer", @"_alertPlayer", @"_currentPlayer",
-        @"_tonePlayer", @"_soundPlayer"]];
-    unsigned int count = 0;
-    Ivar *ivars = class_copyIvarList([controller class], &count);
-    for (unsigned int i = 0; i < count; i++) {
-        const char *type = ivar_getTypeEncoding(ivars[i]);
-        if (type && type[0] == '@') {
-            NSString *n = @(ivar_getName(ivars[i]));
-            if (![names containsObject:n]) [names addObject:n];
-        }
-    }
-    if (ivars) free(ivars);
-    for (NSString *name in names) {
-        Ivar ivar = class_getInstanceVariable([controller class],
-                                              name.UTF8String);
-        if (!ivar) continue;
-        const char *type = ivar_getTypeEncoding(ivar);
-        if (!type || type[0] != '@') continue;
-        id value = object_getIvar(controller, ivar);
-        if (value && B5DVolumeAccessors(value, &g, &s, &dbl))
-            return value;
-    }
-    return nil;
-}
 static float B5DGetVolume(id player) {
-    SEL g, s; BOOL dbl;
-    if (!B5DVolumeAccessors(player, &g, &s, &dbl)) return 1.0f;
-    double v = dbl ? ((double (*)(id, SEL))objc_msgSend)(player, g)
-                   : (double)((float (*)(id, SEL))objc_msgSend)(player, g);
+    BOOL dbl = NO;
+    if (!B5DVolumeAccessors(player, &dbl)) return 1.0f;
+    double v = dbl ? ((double (*)(id, SEL))objc_msgSend)(
+                         player, @selector(volume))
+                   : (double)((float (*)(id, SEL))objc_msgSend)(
+                         player, @selector(volume));
     return (float)v;
 }
 static void B5DSetVolume(id player, float volume) {
-    SEL g, s; BOOL dbl;
-    if (!B5DVolumeAccessors(player, &g, &s, &dbl)) return;
+    BOOL dbl = NO;
+    if (!B5DVolumeAccessors(player, &dbl)) return;
     if (dbl)
-        ((void (*)(id, SEL, double))objc_msgSend)(player, s, volume);
+        ((void (*)(id, SEL, double))objc_msgSend)(
+            player, @selector(setVolume:), volume);
     else
-        ((void (*)(id, SEL, float))objc_msgSend)(player, s, volume);
+        ((void (*)(id, SEL, float))objc_msgSend)(
+            player, @selector(setVolume:), volume);
 }
-static NSTimeInterval B5DPlayerDuration(id player) {
-    if (player && [player respondsToSelector:@selector(duration)]) {
-        Method m = class_getInstanceMethod([player class],
-                                           @selector(duration));
-        char rt = m ? B5DReturnType(m) : 0;
-        if (rt == 'd')
-            return ((double (*)(id, SEL))objc_msgSend)(
-                player, @selector(duration));
-        if (rt == 'f')
-            return (NSTimeInterval)((float (*)(id, SEL))objc_msgSend)(
-                player, @selector(duration));
+// 只认 _queuePlayer ivar(本类或父类),校验对象类型与音量签名。
+static id B5DQueuePlayer(id controller) {
+    if (!B5DIsObjectPtr(controller)) return nil;
+    for (Class c = [controller class]; c; c = class_getSuperclass(c)) {
+        Ivar ivar = class_getInstanceVariable(c, "_queuePlayer");
+        if (!ivar) continue;
+        const char *type = ivar_getTypeEncoding(ivar);
+        if (!type || type[0] != '@') return nil;
+        id player = object_getIvar(controller, ivar);
+        return B5DVolumeAccessors(player, NULL) ? player : nil;
+    }
+    return nil;
+}
+static BOOL B5DGradientShouldRamp(id descriptor) {
+    if (!B5DIsObjectPtr(descriptor)) return NO;
+    id playingAlert = B5DMsg(descriptor,
+        NSSelectorFromString(@"playingAlert"));
+    if (!B5DIsObjectPtr(playingAlert)) return NO;
+    id configuration = B5DMsg(playingAlert,
+        NSSelectorFromString(@"configuration"));
+    if (!B5DIsObjectPtr(configuration)) return NO;
+    SEL typeSel = NSSelectorFromString(@"type");
+    if (![configuration respondsToSelector:typeSel]) return NO;
+    Method m = class_getInstanceMethod([configuration class], typeSel);
+    NSArray<NSString *> *types =
+        m ? B5DTypeList(method_getTypeEncoding(m)) : nil;
+    if (types.count != 3 ||
+        !strchr("qQiIlLsScC", [types[0] characterAtIndex:0]))
+        return NO;
+    NSInteger type = B5DMsgInt(configuration, typeSel);
+    if (type == 14) return YES;
+    if (type != 13) return NO;
+    for (id obj in @[configuration, playingAlert]) {
+        for (NSString *name in @[@"preview", @"isPreview"]) {
+            SEL sel = NSSelectorFromString(name);
+            if (![obj respondsToSelector:sel]) continue;
+            Method pm = class_getInstanceMethod([obj class], sel);
+            NSArray<NSString *> *pt =
+                pm ? B5DTypeList(method_getTypeEncoding(pm)) : nil;
+            if (pt.count == 3 &&
+                ([pt[0] isEqualToString:@"B"] ||
+                 [pt[0] isEqualToString:@"c"]) &&
+                B5DMsgBool(obj, sel))
+                return YES;
+        }
+    }
+    return NO;
+}
+typedef struct {
+    int64_t value;
+    int32_t timescale;
+    uint32_t flags;
+    int64_t epoch;
+} B5DCMTime;
+// asset duration(currentItem.asset 优先,其次 currentItem),
+// CMTime 结构体返回,校验编码含 CMTime 且非 indefinite/无穷。
+static NSTimeInterval B5DAssetDuration(id player) {
+    id item = B5DMsg(player, NSSelectorFromString(@"currentItem"));
+    id asset = B5DIsObjectPtr(item)
+        ? B5DMsg(item, NSSelectorFromString(@"asset")) : nil;
+    for (id obj in @[asset ?: [NSNull null], item ?: [NSNull null]]) {
+        if (!B5DIsObjectPtr(obj) ||
+            [obj isKindOfClass:[NSNull class]])
+            continue;
+        SEL sel = NSSelectorFromString(@"duration");
+        if (![obj respondsToSelector:sel]) continue;
+        Method m = class_getInstanceMethod([obj class], sel);
+        const char *enc = m ? method_getTypeEncoding(m) : NULL;
+        if (!enc || enc[0] != '{' || !strstr(enc, "CMTime")) continue;
+        B5DCMTime t = ((B5DCMTime (*)(id, SEL))objc_msgSend)(obj, sel);
+        // flags: Valid=1, PositiveInfinity=4, NegativeInfinity=8,
+        // Indefinite=16。
+        if (t.timescale > 0 && t.value > 0 &&
+            !(t.flags & (4 | 8 | 16)))
+            return (NSTimeInterval)t.value / (NSTimeInterval)t.timescale;
     }
     return 0;
 }
 
 static void B5DGradientRestore(B5DGradientState *state) {
+    if (!state) return;
     [state.timer invalidate];
     state.timer = nil;
-    if (state.hasOrigVolume && state.player)
-        B5DSetVolume(state.player, state.origVolume);
-    state.hasOrigVolume = NO;
+    if (state.hasTarget && state.player)
+        B5DSetVolume(state.player, state.targetVolume);
+    state.hasTarget = NO;
+    [b5dGradientActive removeObject:state];
+}
+static void B5DGradientRestoreAll(void) {
+    for (B5DGradientState *state in [b5dGradientActive copy])
+        B5DGradientRestore(state);
 }
 static void B5DGradientTick(NSTimer *timer) {
     B5DGradientState *state = timer.userInfo;
-    if (!state || !state.controller || !B5DGradientOn()) {
-        if (state) B5DGradientRestore(state);
+    if (!state) return;
+    if (!B5DGradientOn() || !state.controller || !state.player) {
+        B5DGradientRestore(state); // 关开关恢复
         return;
     }
     NSTimeInterval elapsed =
         [NSDate timeIntervalSinceReferenceDate] - state.startTime;
     double p = state.rampDuration > 0 ? elapsed / state.rampDuration : 1;
     if (p >= 1.0) {
-        B5DGradientRestore(state); // 抬满即 restore 原音量
+        B5DGradientRestore(state); // 抬满恢复 target
         return;
     }
     if (p < 0) p = 0;
-    // 二次曲线前半段:1% 起步,p^2 抬升。
     double fraction = 0.01 + 0.99 * p * p;
-    if (state.player)
-        B5DSetVolume(state.player,
-                     (float)(state.origVolume * fraction));
+    B5DSetVolume(state.player,
+                 (float)(state.targetVolume * fraction));
 }
-static void B5DGradientBegin(id controller) {
-    id player = B5DFindVolumePlayer(controller);
-    if (!player) return;
+@interface B5DGradientState (B5DTick)
++ (void)b5d_tick:(NSTimer *)timer;
+@end
+@implementation B5DGradientState (B5DTick)
++ (void)b5d_tick:(NSTimer *)timer { B5DGradientTick(timer); }
+@end
+
+// target 已由调用方记录(播放前/orig 后),此处压 1% 并起 timer。
+static void B5DGradientBegin(id controller, id descriptor, id player,
+                             float target) {
+    NSTimeInterval duration = B5DAssetDuration(player);
     B5DGradientState *state =
         objc_getAssociatedObject(controller, &b5dGradientStateKey);
     if (!state) {
@@ -321,121 +462,109 @@ static void B5DGradientBegin(id controller) {
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     [state.timer invalidate];
+    state.timer = nil;
+    if (duration <= 0) {
+        // asset 时长取不到:不压音量,恢复旧 target 后放行。
+        if (state.hasTarget && state.player)
+            B5DSetVolume(state.player, state.targetVolume);
+        state.hasTarget = NO;
+        [b5dGradientActive removeObject:state];
+        return;
+    }
+    if (!b5dGradientActive)
+        b5dGradientActive = [NSMutableSet set];
     state.controller = controller;
     state.player = player;
-    // 已在渐入中重播:原音量沿用上次记录,不把压低值当原值。
-    if (!state.hasOrigVolume) {
-        float v = B5DGetVolume(player);
-        state.origVolume = v > 0.001f ? v : 1.0f;
-        state.hasOrigVolume = YES;
-    }
-    double custom = MMNumber(@"gradientSoundRampSeconds");
-    NSTimeInterval duration = B5DPlayerDuration(player);
-    NSTimeInterval ramp = custom > 0 ? custom
-        : (duration > 2 ? duration / 2.0 : 10.0);
-    state.rampDuration = MAX(3.0, MIN(30.0, ramp));
+    state.descriptor = descriptor;
+    state.targetVolume = fminf(fmaxf(target, 0.0f), 1.0f);
+    state.hasTarget = YES;
+    state.rampDuration = duration / 2.0;
     state.startTime = [NSDate timeIntervalSinceReferenceDate];
-    B5DSetVolume(player, state.origVolume * 0.01f); // 1% 起步
+    B5DSetVolume(player, state.targetVolume * 0.01f); // 压 1%
     NSTimer *timer = [NSTimer timerWithTimeInterval:0.05
                                              target:[B5DGradientState class]
                                            selector:@selector(b5d_tick:)
                                            userInfo:state
                                             repeats:YES];
     state.timer = timer;
+    [b5dGradientActive addObject:state];
     [[NSRunLoop mainRunLoop] addTimer:timer
                               forMode:NSRunLoopCommonModes];
 }
-// timer target 用类方法转发,避免 state 被 timer 强引用成环外
-// 还拖住 controller(state 对 controller/player 均弱引用)。
-@interface B5DGradientState (B5DTick)
-+ (void)b5d_tick:(NSTimer *)timer;
-@end
-@implementation B5DGradientState (B5DTick)
-+ (void)b5d_tick:(NSTimer *)timer { B5DGradientTick(timer); }
-@end
 
-// type/preview 判定:第 1 参小整数即 type,options 在第 2 参;
-// 第 1 参为对象时读其 type/alertType 与 preview/isPreview。
-static BOOL B5DGradientShouldRamp(id a1, id a2) {
-    NSInteger type = -1;
-    BOOL preview = NO;
-    if ((uintptr_t)a1 < 0x10000) {
-        type = (NSInteger)(uintptr_t)a1;
-    } else if (a1) {
-        for (NSString *name in @[@"type", @"alertType",
-                                 @"toneAlertType", @"_type"]) {
-            SEL sel = NSSelectorFromString(name);
-            if ([a1 respondsToSelector:sel]) {
-                Method m = class_getInstanceMethod([a1 class], sel);
-                char rt = m ? B5DReturnType(m) : 0;
-                if (rt == 'q' || rt == 'i' || rt == 'l' || rt == 's' ||
-                    rt == 'c' || rt == 'Q' || rt == 'I') {
-                    type = B5DMsgInt(a1, sel);
-                    break;
-                }
-            }
-        }
-        for (NSString *name in @[@"preview", @"isPreview",
-                                 @"previewing", @"isPreviewing"]) {
-            SEL sel = NSSelectorFromString(name);
-            if ([a1 respondsToSelector:sel] && B5DMsgBool(a1, sel))
-                preview = YES;
-        }
-    }
-    if ((uintptr_t)a2 < 0x10000) {
-        if ((uintptr_t)a2 == 1) preview = YES;
-    } else if ([a2 isKindOfClass:[NSDictionary class]]) {
-        for (NSString *key in @[@"preview", @"isPreview",
-                                @"TLAlertOptionPreview",
-                                @"kTLAlertOptionPreview",
-                                @"previewing"]) {
-            id v = ((NSDictionary *)a2)[key];
-            if ([v respondsToSelector:@selector(boolValue)] &&
-                [v boolValue])
-                preview = YES;
-        }
-    }
-    return type == 14 || (type == 13 && preview);
-}
-
-static uintptr_t B5DGradientPlay(id self, SEL _cmd, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
-    { NSInteger _ac = B5DArgcFor(self, _cmd); if (_ac >= 0) { if (_ac < 1) a1 = 0; if (_ac < 2) a2 = 0; if (_ac < 3) a3 = 0; if (_ac < 4) a4 = 0; } }
+static void B5DGradientInitiate(id self, SEL _cmd, id descriptor,
+                                double rampDuration) {
     IMP orig = B5DOrigFor(self, _cmd);
-    BOOL ramp = B5DGradientOn() && B5DGradientShouldRamp((__bridge id)(void *)a1, (__bridge id)(void *)a2);
-    if (ramp) {
-        // 播放前先压到 1%(播放器已存在时),orig 后再压一次并
-        // 起 timer(播放器可能由 orig 内部新建)。
-        id player = B5DFindVolumePlayer(self);
-        if (player) {
-            float v = B5DGetVolume(player);
-            B5DSetVolume(player, (v > 0.001f ? v : 1.0f) * 0.01f);
-        }
+    if (!orig) return;
+    if (!B5DGradientOn() || !B5DGradientShouldRamp(descriptor)) {
+        // 不合格/关:先恢复本 controller 的旧渐入,再原样 orig。
+        B5DGradientState *state =
+            objc_getAssociatedObject(self, &b5dGradientStateKey);
+        if (state) B5DGradientRestore(state);
+        ((void (*)(id, SEL, id, double))orig)(self, _cmd, descriptor,
+                                              rampDuration);
+        return;
     }
-    uintptr_t result = orig ? ((uintptr_t (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t))orig)(
-                           self, _cmd, a1, a2, a3, a4)
-                     : 0;
-    if (ramp) {
-        if (B5DGradientOn()) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (B5DGradientOn()) B5DGradientBegin(self);
-            });
-        }
-    }
-    return result;
-}
-static uintptr_t B5DGradientStop(id self, SEL _cmd, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
-    // stop/destroy:先停 timer 并 restore,再走 orig。
+    // 播放前已有 _queuePlayer 时先记录 target 并压 1%,避免 orig
+    // 起播瞬间满音量;orig 传 0 关系统自带渐入。
+    id playerBefore = B5DQueuePlayer(self);
     B5DGradientState *state =
         objc_getAssociatedObject(self, &b5dGradientStateKey);
-    if (state) B5DGradientRestore(state);
+    float target = 0;
+    BOOL haveTarget = NO;
+    if (playerBefore) {
+        target = (state && state.hasTarget &&
+                  state.player == playerBefore)
+            ? state.targetVolume
+            : B5DGetVolume(playerBefore);
+        haveTarget = YES;
+        B5DSetVolume(playerBefore, target * 0.01f);
+    }
+    ((void (*)(id, SEL, id, double))orig)(self, _cmd, descriptor, 0);
+    id player = B5DQueuePlayer(self);
+    if (!player) return;
+    if (player != playerBefore || !haveTarget)
+        target = B5DGetVolume(player); // 新播放器:记录其 target
+    if (B5DGradientOn())
+        B5DGradientBegin(self, descriptor, player, target);
+    else
+        B5DSetVolume(player, target); // 起播间隙关了开关:恢复
+}
+static void B5DGradientStopPlayback(id self, SEL _cmd, id descriptor,
+                                    NSUInteger options,
+                                    BOOL playerWasAlreadyPaused) {
+    B5DGradientState *state =
+        objc_getAssociatedObject(self, &b5dGradientStateKey);
+    BOOL match = state && (!state.descriptor || !descriptor ||
+                           state.descriptor == descriptor);
+    if (match) {
+        [state.timer invalidate]; // 先停 timer,orig 后再恢复音量
+        state.timer = nil;
+    }
     IMP orig = B5DOrigFor(self, _cmd);
-    return orig ? ((uintptr_t (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t))orig)(
-                      self, _cmd, a1, a2, a3, a4)
-                : 0;
+    if (orig)
+        ((void (*)(id, SEL, id, NSUInteger, BOOL))orig)(
+            self, _cmd, descriptor, options, playerWasAlreadyPaused);
+    if (match) B5DGradientRestore(state);
+}
+static void B5DGradientDestroy(id self, SEL _cmd, id descriptor) {
+    B5DGradientState *state =
+        objc_getAssociatedObject(self, &b5dGradientStateKey);
+    BOOL match = state && (!state.descriptor || !descriptor ||
+                           state.descriptor == descriptor);
+    if (match) {
+        [state.timer invalidate];
+        state.timer = nil;
+    }
+    IMP orig = B5DOrigFor(self, _cmd);
+    if (orig)
+        ((void (*)(id, SEL, id))orig)(self, _cmd, descriptor);
+    if (match) B5DGradientRestore(state);
 }
 
 static void B5DInstallGradient(void) {
     if (!B5DIsSpringBoard() && !B5DIsMobileTimer()) return;
+    if (!B5DGradientOn()) B5DGradientRestoreAll(); // 关恢复
     Class cls = objc_getClass("TLAlertQueuePlayerController");
     if (!cls) {
         for (NSString *path in @[
@@ -447,31 +576,17 @@ static void B5DInstallGradient(void) {
         }
     }
     if (!cls) return;
-    // 三类 hook:play / stop / destroy(候选名逐个试,无则跳过)。
-    for (NSString *name in @[
-             @"playAlertWithType:options:",
-             @"_playAlertWithType:options:",
-             @"playAlertForType:options:",
-             @"enqueueAlertWithType:options:",
-             @"playAlertWithConfiguration:",
-             @"_playAlertWithConfiguration:",
-             @"playAlert:", @"_playAlert:",
-             @"playAlertWithType:options:completion:",
-             @"playAlertForType:options:completion:"]) {
-        B5DSwizzleNamed(cls, name, (IMP)B5DGradientPlay);
-    }
-    for (NSString *name in @[
-             @"stopAlert", @"stopPlaying", @"stop",
-             @"stopAlertForType:", @"stopAlerts",
-             @"_stopAlert", @"_stopPlaying",
-             @"stopAlertWithType:options:"]) {
-        B5DSwizzleNamed(cls, name, (IMP)B5DGradientStop);
-    }
-    for (NSString *name in @[
-             @"destroyPlayer", @"_destroyPlayer",
-             @"destroy", @"invalidate", @"_invalidate"]) {
-        B5DSwizzleNamed(cls, name, (IMP)B5DGradientStop);
-    }
+    B5DSwizzleExact(cls,
+        @"_initiateAudioPlaybackForStateDescriptor:"
+         "audioVolumeRampingDuration:",
+        (IMP)B5DGradientInitiate, @"@d", 'v');
+    B5DSwizzleExact(cls,
+        @"_stopPlaybackForStateDescriptor:withOptions:"
+         "playerWasAlreadyPausedExternally:",
+        (IMP)B5DGradientStopPlayback, @"@*B", 'v'); // withOptions 整数/对象均同寄存器
+    B5DSwizzleExact(cls,
+        @"_destroyQueuePlayerForStateDescriptor:",
+        (IMP)B5DGradientDestroy, @"@", 'v');
 }
 
 #pragma mark - 2. StayPut stayPutEnabled
@@ -479,12 +594,16 @@ static void B5DInstallGradient(void) {
 // 偏好键 stayPutBlockedApps(NSArray<NSString*> bundleID);
 // MMNumber 读不到数组,故自读 CFPreferences com.systembox 域,
 // 读不到再直读偏好文件(jbroot 扫描同 MergedMore 写法)。
-// 过滤点:AppUpdatesDatabaseTransaction mergeAvailableUpdates:...
-// 第 1 参;AppUpdatesDatabaseSession enumerate...(block 包装
-// 跳过被屏蔽项)/updateForBundleID 类(被屏蔽返回 nil);
-// UpdatesManager/UpdatesService/ASDUpdatesService/
-// ASDSoftwareUpdatesStore 的 get(返回集合过滤)/reload/
-// updateAll(集合参数过滤;无参时靠上游 merge/get 已过滤)。
+// 过滤点为精确类/选择器表(不再按类扫描方法名):AppStore 侧
+// AppUpdatesDatabaseTransaction merge(7 参,过滤第 1 参集合,
+// removedBundleIDs 参并入屏蔽列表)、AppUpdatesDatabaseSession
+// enumerate(block 包装跳过被屏蔽项)/updateForBundleID(被屏蔽
+// 返回 nil);UpdatesManager/UpdatesService 与 appstored 侧
+// ASDUpdatesService/ASDSoftwareUpdatesStore 各四式:getter 返回
+// 过滤、reload(completion 结果过滤)、updateAll(首参 NSInteger,
+// predicate block 返回 BOOL 时被屏蔽项判 NO)、predicate getter;
+// 另角标 reloadApplicationBadgeWithReason: 先刷新屏蔽缓存再
+// orig。表内每条按 type encoding 校验参数个数/类型,不符不装;
 // 类/方法不存在跳过。开关关或列表空全部走 orig 原样。
 
 static BOOL B5DStayPutOn(void) { return MMOnDefaultOff(kB5DStayPut); }
@@ -564,8 +683,10 @@ static void B5DInvalidateBlockedCache(void) {
     b5dBlockedCacheTime = 0;
     [b5dBlockedLock unlock];
 }
-// 保存屏蔽列表:CFPreferences 域 + 偏好文件双写(任一成功即可),
-// 写后发 Darwin 通知让 appstored/AppStore 另一侧刷新缓存。
+// 保存屏蔽列表:只经 CFPreferences 写单个键并同步,不整文件
+// 回写 com.systembox.plist(整文件回写会覆盖读后被设置页改的
+// 其它键,且沙盒直写偏好文件不可靠)。写后发 Darwin 通知让
+// appstored/AppStore 另一侧刷新缓存。
 static void B5DSaveBlockedApps(NSSet<NSString *> *blocked) {
     NSArray<NSString *> *list =
         [blocked.allObjects sortedArrayUsingSelector:@selector(compare:)];
@@ -574,14 +695,9 @@ static void B5DSaveBlockedApps(NSSet<NSString *> *blocked) {
                           CFSTR("com.systembox"),
                           kCFPreferencesCurrentUser,
                           kCFPreferencesAnyHost);
-    CFPreferencesAppSynchronize(CFSTR("com.systembox"));
-    for (NSString *path in B5DPrefsPaths()) {
-        NSMutableDictionary *dict =
-            [[NSDictionary dictionaryWithContentsOfFile:path] mutableCopy]
-            ?: [NSMutableDictionary dictionary];
-        dict[kB5DBlockedKey] = list;
-        if ([dict writeToFile:path atomically:YES]) break;
-    }
+    CFPreferencesSynchronize(CFSTR("com.systembox"),
+                             kCFPreferencesCurrentUser,
+                             kCFPreferencesAnyHost);
     B5DInvalidateBlockedCache();
     B5DBlockedApps(YES);
     B5DPostDarwin(kB5DStayPutNotify);
@@ -591,7 +707,7 @@ static void B5DSaveBlockedApps(NSSet<NSString *> *blocked) {
 // 从更新对象提取 bundleID:字符串本身、字典键、常见属性,
 // 及一层嵌套(item/metadata/app 等)。取不到返回 nil(不过滤)。
 static NSString *B5DBundleIDOf(id obj, int depth) {
-    if (!obj || depth > 2) return nil;
+    if (!B5DIsObjectPtr(obj) || depth > 2) return nil;
     if ([obj isKindOfClass:[NSString class]])
         return [(NSString *)obj containsString:@"."] ? obj : nil;
     if ([obj isKindOfClass:[NSDictionary class]]) {
@@ -649,7 +765,7 @@ static BOOL B5DIsBlocked(id obj) {
 // 集合过滤:NSArray/NSSet 按元素 bundleID 过滤,NSDictionary
 // 按键或值的 bundleID 过滤;非集合原样返回。无变化返回原对象。
 static id B5DFilterCollection(id obj) {
-    if (!obj || !B5DStayPutOn()) return obj;
+    if (!B5DIsObjectPtr(obj) || !B5DStayPutOn()) return obj;
     NSSet *blocked = B5DBlockedApps(NO);
     if (!blocked.count) return obj;
     if ([obj isKindOfClass:[NSArray class]]) {
@@ -690,148 +806,198 @@ static id B5DFilterCollection(id obj) {
     return obj;
 }
 
-// 通用 IMP:merge 类——过滤第 1 参集合后调 orig。
-static uintptr_t B5DSPMerge(id self, SEL _cmd, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
-    { NSInteger _ac = B5DArgcFor(self, _cmd); if (_ac >= 0) { if (_ac < 1) a1 = 0; if (_ac < 2) a2 = 0; if (_ac < 3) a3 = 0; if (_ac < 4) a4 = 0; } }
-    IMP orig = B5DOrigFor(self, _cmd);
-    if (!orig) return 0;
-    id filtered = B5DFilterCollection((__bridge id)(void *)a1);
-    return ((uintptr_t (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t))orig)(
-        self, _cmd, (uintptr_t)(__bridge void *)filtered, a2, a3, a4);
+// predicate block 包装:签名须为 BOOL (^)(id),被屏蔽项判 NO,
+// 其余交原 predicate;签名不符原样透传,不按猜的签名调用。
+static id B5DSPWrapPredicate(id predicate) {
+    NSArray<NSString *> *types = B5DBlockTypes(predicate);
+    if (types.count != 3 || ![types[0] isEqualToString:@"B"] ||
+        ![types[2] isEqualToString:@"@"])
+        return predicate;
+    BOOL (^origBlock)(id) = (BOOL (^)(id))predicate;
+    return ^BOOL(id item) {
+        if (B5DIsBlocked(item)) return NO;
+        return origBlock(item);
+    };
 }
-// 通用 IMP:集合参数类(reload/updateAll 等)——过滤各集合参。
-static uintptr_t B5DSPArgFilter(id self, SEL _cmd, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
-    { NSInteger _ac = B5DArgcFor(self, _cmd); if (_ac >= 0) { if (_ac < 1) a1 = 0; if (_ac < 2) a2 = 0; if (_ac < 3) a3 = 0; if (_ac < 4) a4 = 0; } }
+// completion block 包装:签名须为 void (^)(id,...),只过滤第 1
+// 个对象参(集合才过滤,非集合原样),其余参按签名个数透传。
+static id B5DSPWrapCompletion(id completion) {
+    NSArray<NSString *> *types = B5DBlockTypes(completion);
+    if (types.count < 3 || ![types[0] isEqualToString:@"v"] ||
+        ![types[2] isEqualToString:@"@"])
+        return completion;
+    NSUInteger argc = types.count - 2;
+    if (argc == 1) {
+        void (^origBlock)(id) = (void (^)(id))completion;
+        return ^(id x) { origBlock(B5DFilterCollection(x)); };
+    }
+    if (argc == 2) {
+        void (^origBlock)(id, id) = (void (^)(id, id))completion;
+        return ^(id x, id y) { origBlock(B5DFilterCollection(x), y); };
+    }
+    if (argc == 3) {
+        void (^origBlock)(id, id, id) =
+            (void (^)(id, id, id))completion;
+        return ^(id x, id y, id z) {
+            origBlock(B5DFilterCollection(x), y, z);
+        };
+    }
+    return completion;
+}
+// enumerate block 包装:按签名区分 (update)、(update,stop*)、
+// (key,update)、(key,update,stop*);stop 指针不判 bundleID。
+// 签名不符原样透传。
+static id B5DSPWrapEnumerateBlock(id block) {
+    NSArray<NSString *> *types = B5DBlockTypes(block);
+    if (types.count < 3 || ![types[0] isEqualToString:@"v"] ||
+        ![types[2] isEqualToString:@"@"])
+        return block;
+    NSUInteger argc = types.count - 2;
+    if (argc == 1) {
+        void (^origBlock)(id) = (void (^)(id))block;
+        return ^(id x) {
+            if (!B5DIsBlocked(x)) origBlock(x);
+        };
+    }
+    if (argc == 2 && [types[3] isEqualToString:@"^"]) {
+        void (^origBlock)(id, BOOL *) = (void (^)(id, BOOL *))block;
+        return ^(id x, BOOL *stop) {
+            if (!B5DIsBlocked(x)) origBlock(x, stop);
+        };
+    }
+    if (argc == 2 && [types[3] isEqualToString:@"@"]) {
+        void (^origBlock)(id, id) = (void (^)(id, id))block;
+        return ^(id k, id x) {
+            if (!B5DIsBlocked(k) && !B5DIsBlocked(x))
+                origBlock(k, x);
+        };
+    }
+    if (argc == 3 && [types[3] isEqualToString:@"@"] &&
+        [types[4] isEqualToString:@"^"]) {
+        void (^origBlock)(id, id, BOOL *) =
+            (void (^)(id, id, BOOL *))block;
+        return ^(id k, id x, BOOL *stop) {
+            if (!B5DIsBlocked(k) && !B5DIsBlocked(x))
+                origBlock(k, x, stop);
+        };
+    }
+    return block;
+}
+
+// merge(7 参):过滤第 1 参集合;选择器含 removedBundleIDs 且
+// 第 2 参为字符串集合时把屏蔽列表并入,让已入库的被屏蔽更新
+// 一并移除。其余参原样透传(安装时已校验无 float/double/结构体)。
+static id B5DSPMerge7(id self, SEL _cmd, id a1, id a2, id a3, id a4,
+                      id a5, id a6, id a7) {
     IMP orig = B5DOrigFor(self, _cmd);
-    if (!orig) return 0;
-    uintptr_t args[4] = {a1, a2, a3, a4};
-    NSMutableArray *keepAlive = [NSMutableArray array];
-    for (int i = 0; i < 4; i++) {
-        if (args[i] < 0x10000) continue; // 标量参原样透传
-        if (B5DIsBlock((__bridge id)(void *)args[i])) {
-            void (^origBlock)(uintptr_t, uintptr_t, uintptr_t) =
-                (__bridge void (^)(uintptr_t, uintptr_t, uintptr_t))(void *)args[i];
-            id wrapper = ^(uintptr_t x, uintptr_t y, uintptr_t z) {
-                origBlock(x >= 0x10000 ? (uintptr_t)(__bridge void *)B5DFilterCollection((__bridge id)(void *)x) : x, y, z);
-            };
-            [keepAlive addObject:wrapper]; // orig 返回前保活,防栈 block 悬垂
-            args[i] = (uintptr_t)(__bridge void *)wrapper;
-        } else {
-            args[i] = (uintptr_t)(__bridge void *)B5DFilterCollection((__bridge id)(void *)args[i]);
+    if (!orig) return nil;
+    id removed = a2;
+    if (B5DStayPutOn() &&
+        [NSStringFromSelector(_cmd)
+            containsString:@"removedBundleIDs"]) {
+        NSSet<NSString *> *blocked = B5DBlockedApps(NO);
+        BOOL stringCollection =
+            [a2 isKindOfClass:[NSArray class]] ||
+            [a2 isKindOfClass:[NSSet class]];
+        if (blocked.count && stringCollection) {
+            BOOL allStrings = YES;
+            for (id item in a2)
+                if (![item isKindOfClass:[NSString class]])
+                    allStrings = NO;
+            if (allStrings) {
+                NSMutableSet *merged =
+                    [NSMutableSet setWithSet:blocked];
+                [merged addObjectsFromArray:
+                    [a2 isKindOfClass:[NSArray class]]
+                        ? (NSArray *)a2 : [(NSSet *)a2 allObjects]];
+                removed = [a2 isKindOfClass:[NSArray class]]
+                    ? (id)[merged allObjects] : (id)[merged copy];
+            }
         }
     }
-    return ((uintptr_t (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t))orig)(
-        self, _cmd, args[0], args[1], args[2], args[3]);
+    return ((id (*)(id, SEL, id, id, id, id, id, id, id))orig)(
+        self, _cmd, B5DFilterCollection(a1), removed, a3, a4, a5,
+        a6, a7);
 }
-// 通用 IMP:get 类(无参)——orig 结果集合过滤后返回。
+// enumerate(1 参 block):包装 block,被屏蔽项不回调。
+static id B5DSPEnumerate(id self, SEL _cmd, id block) {
+    IMP orig = B5DOrigFor(self, _cmd);
+    if (!orig) return nil;
+    id wrapped = (B5DStayPutOn() && B5DBlockedApps(NO).count)
+        ? B5DSPWrapEnumerateBlock(block) : block;
+    return ((id (*)(id, SEL, id))orig)(self, _cmd, wrapped);
+}
+// updateForBundleID(1 参):被屏蔽直接返回 nil,不调 orig。
+static id B5DSPUpdateFor(id self, SEL _cmd, id bundleID) {
+    if (B5DIsBlocked(bundleID)) return nil;
+    IMP orig = B5DOrigFor(self, _cmd);
+    return orig ? ((id (*)(id, SEL, id))orig)(self, _cmd, bundleID)
+                : nil;
+}
+// getter(无参):orig 结果集合过滤后返回。
 static id B5DSPGetter(id self, SEL _cmd) {
     IMP orig = B5DOrigFor(self, _cmd);
     if (!orig) return nil;
-    id result = ((id (*)(id, SEL))orig)(self, _cmd);
+    return B5DFilterCollection(((id (*)(id, SEL))orig)(self, _cmd));
+}
+// predicate getter(1 参 BOOL block):包装 predicate,结果再过滤。
+static id B5DSPPredicateGetter(id self, SEL _cmd, id predicate) {
+    IMP orig = B5DOrigFor(self, _cmd);
+    if (!orig) return nil;
+    id result = ((id (*)(id, SEL, id))orig)(
+        self, _cmd, B5DSPWrapPredicate(predicate));
     return B5DFilterCollection(result);
 }
-// 通用 IMP:updateForBundleID 类——被屏蔽直接返回 nil,不调 orig。
-static uintptr_t B5DSPUpdateFor(id self, SEL _cmd, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
-    { NSInteger _ac = B5DArgcFor(self, _cmd); if (_ac >= 0) { if (_ac < 1) a1 = 0; if (_ac < 2) a2 = 0; if (_ac < 3) a3 = 0; if (_ac < 4) a4 = 0; } }
-    if (a1 >= 0x10000 && B5DIsBlocked((__bridge id)(void *)a1)) return 0;
+// reload(无参):原样 orig,靠 merge/getter/predicate 已过滤。
+static id B5DSPReload(id self, SEL _cmd) {
     IMP orig = B5DOrigFor(self, _cmd);
-    if (!orig) return 0;
-    return ((uintptr_t (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t))orig)(
-        self, _cmd, a1, a2, a3, a4);
+    return orig ? ((id (*)(id, SEL))orig)(self, _cmd) : nil;
 }
-// 通用 IMP:enumerate 类——包装 block 参数,被屏蔽项不回调。
-// block 形参按 (id,id,id) 透传:实际 1~2 参时多传寄存器无害,
-// BOOL* stop 指针原样透传。block 返回值按 void 处理(枚举
-// block 惯例无返回值)。
-static uintptr_t B5DSPEnumerate(id self, SEL _cmd, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
-    { NSInteger _ac = B5DArgcFor(self, _cmd); if (_ac >= 0) { if (_ac < 1) a1 = 0; if (_ac < 2) a2 = 0; if (_ac < 3) a3 = 0; if (_ac < 4) a4 = 0; } }
+// reload/get completion(1 参 block):回调集合结果过滤。
+static id B5DSPCompletion(id self, SEL _cmd, id completion) {
     IMP orig = B5DOrigFor(self, _cmd);
-    if (!orig) return 0;
-    if (!B5DStayPutOn() || !B5DBlockedApps(NO).count)
-        return ((uintptr_t (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t))orig)(
-            self, _cmd, a1, a2, a3, a4);
-    uintptr_t args[4] = {a1, a2, a3, a4};
-    NSMutableArray *keepAlive = [NSMutableArray array];
-    for (int i = 0; i < 4; i++) {
-        if (!B5DIsBlock((__bridge id)(void *)args[i])) continue;
-        void (^origBlock)(uintptr_t, uintptr_t, uintptr_t) =
-            (__bridge void (^)(uintptr_t, uintptr_t, uintptr_t))(void *)args[i];
-        void (^wrapped)(uintptr_t, uintptr_t, uintptr_t) = ^(uintptr_t x, uintptr_t y, uintptr_t z) {
-            if ((x >= 0x10000 && B5DIsBlocked((__bridge id)(void *)x)) ||
-                (y >= 0x10000 && B5DIsBlocked((__bridge id)(void *)y))) return;
-            origBlock(x, y, z);
-        };
-        [keepAlive addObject:wrapped];
-        args[i] = (uintptr_t)(__bridge void *)wrapped;
-        break;
-    }
-    return ((uintptr_t (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t))orig)(
-        self, _cmd, args[0], args[1], args[2], args[3]);
+    if (!orig) return nil;
+    return ((id (*)(id, SEL, id))orig)(
+        self, _cmd, B5DSPWrapCompletion(completion));
 }
-
-// 按类扫描 own 方法,按名分类装 hook。只碰返回 @/v/B 且无
-// 结构体参数的方法;名字不命中任何类别的不装。
-static void B5DSPInstallOnClass(Class cls) {
-    if (!cls) return;
-    unsigned int count = 0;
-    Method *methods = class_copyMethodList(cls, &count);
-    for (unsigned int i = 0; i < count; i++) {
-        Method m = methods[i];
-        SEL sel = method_getName(m);
-        NSString *name = NSStringFromSelector(sel);
-        NSString *lower = name.lowercaseString;
-        NSInteger argc = B5DArgCount(m);
-        char rt = B5DReturnType(m);
-        if (argc < 0 || argc > 4) continue;
-        // 含 float/double 参数的方法通用 IMP 透传会丢寄存器,跳过。
-        const char *types = method_getTypeEncoding(m);
-        if (types && (strchr(types + 1, 'f') ||
-                      strchr(types + 1, 'd')))
-            continue;
-        if (rt != '@' && rt != 'v') continue;
-        if (types) { // 逐参判标量,跳过 @"ClassName" 引号内类名
-            BOOL scalarArg = NO;
-            for (const char *p = types + 1; *p; p++) {
-                if (*p == '"') { while (*++p && *p != '"') {} if (!*p) break; continue; }
-                if (strchr("qQiIlLsScCBfd^*#", *p)) { scalarArg = YES; break; }
-            }
-            if (scalarArg) continue;
+// updateAll:首参 NSInteger(reason/options,不是集合,禁止当 id
+// 过滤),其余参中 predicate block(BOOL 返回)包装判 NO、
+// completion block 结果过滤、集合参过滤。表内条目最多 4 参。
+static id B5DSPUpdateAll(id self, SEL _cmd, NSInteger a1, id a2,
+                         id a3, id a4) {
+    IMP orig = B5DOrigFor(self, _cmd);
+    if (!orig) return nil;
+    BOOL hasPredicate =
+        [NSStringFromSelector(_cmd) containsString:@"redicate"];
+    id args[3] = {a2, a3, a4};
+    for (int i = 0; i < 3; i++) {
+        if (B5DIsBlock(args[i])) {
+            NSArray<NSString *> *types = B5DBlockTypes(args[i]);
+            if (hasPredicate && types.count &&
+                [types[0] isEqualToString:@"B"])
+                args[i] = B5DSPWrapPredicate(args[i]);
+            else
+                args[i] = B5DSPWrapCompletion(args[i]);
+        } else {
+            args[i] = B5DFilterCollection(args[i]);
         }
-        IMP imp = NULL;
-        if ([lower hasPrefix:@"mergeavailableupdates"] ||
-            [lower hasPrefix:@"mergeupdates"]) {
-            imp = (IMP)B5DSPMerge;
-        } else if ([lower containsString:@"enumerate"] &&
-                   ([lower containsString:@"update"] ||
-                    [lower containsString:@"available"])) {
-            imp = (IMP)B5DSPEnumerate;
-        } else if (([lower containsString:@"updateforbundle"] ||
-                    [lower containsString:@"updatewithbundle"] ||
-                    [lower containsString:@"availableupdatefor"]) &&
-                   argc >= 1) {
-            imp = (IMP)B5DSPUpdateFor;
-        } else if (argc == 0 && rt == '@' &&
-                   ([lower containsString:@"availableupdates"] ||
-                    [lower containsString:@"softwareupdates"] ||
-                    [lower isEqualToString:@"updates"] ||
-                    [lower isEqualToString:@"allupdates"] ||
-                    [lower hasPrefix:@"getavailableupdates"] ||
-                    [lower hasPrefix:@"getupdates"])) {
-            imp = (IMP)B5DSPGetter;
-        } else if (argc >= 1 &&
-                   ([lower containsString:@"availableupdates"] ||
-                    [lower containsString:@"softwareupdates"])) {
-            imp = (IMP)B5DSPArgFilter;
-        } else if ([lower containsString:@"updateall"] ||
-                   [lower containsString:@"reloadupdates"] ||
-                   [lower containsString:@"reloadavailable"] ||
-                   [lower containsString:@"performallupdates"] ||
-                   [lower containsString:@"updateallapps"]) {
-            imp = (IMP)B5DSPArgFilter;
-        }
-        if (imp) B5DSwizzle(cls, sel, imp);
     }
-    if (methods) free(methods);
+    return ((id (*)(id, SEL, NSInteger, id, id, id))orig)(
+        self, _cmd, a1, args[0], args[1], args[2]);
+}
+static id B5DSPUpdateAll1(id self, SEL _cmd, NSInteger a1) {
+    IMP orig = B5DOrigFor(self, _cmd);
+    return orig
+        ? ((id (*)(id, SEL, NSInteger))orig)(self, _cmd, a1) : nil;
+}
+// 角标:先刷新屏蔽缓存(角标计数走 getter/merge 过滤后的数据),
+// 再 orig。reason 整数/对象同寄存器,按 id 透传。
+static id B5DSPBadge(id self, SEL _cmd, id reason) {
+    B5DInvalidateBlockedCache();
+    B5DBlockedApps(YES);
+    IMP orig = B5DOrigFor(self, _cmd);
+    return orig ? ((id (*)(id, SEL, id))orig)(self, _cmd, reason)
+                : nil;
 }
 
 static void B5DSPDarwinCallback(CFNotificationCenterRef center,
@@ -840,6 +1006,54 @@ static void B5DSPDarwinCallback(CFNotificationCenterRef center,
                                 CFDictionaryRef userInfo) {
     B5DInvalidateBlockedCache();
     B5DBlockedApps(YES);
+}
+// UpdatesManager/UpdatesService/ASD 两类共用四式表:
+// getter / reload / updateAll(首参 NSInteger)/ predicate。
+static void B5DSPInstallFourForms(Class cls) {
+    if (!cls) return;
+    for (NSString *name in @[@"availableUpdates",
+                             @"getAvailableUpdates",
+                             @"allAvailableUpdates",
+                             @"softwareUpdates",
+                             @"updates"])
+        B5DSwizzleExact(cls, name, (IMP)B5DSPGetter, @"", '@');
+    for (NSString *name in @[@"reloadAvailableUpdates",
+                             @"reloadUpdates",
+                             @"reloadSoftwareUpdates"])
+        B5DSwizzleExact(cls, name, (IMP)B5DSPReload, @"", 0);
+    for (NSString *name in @[@"reloadAvailableUpdatesWithCompletion:",
+                             @"reloadUpdatesWithCompletion:",
+                             @"getAvailableUpdatesWithCompletion:",
+                             @"availableUpdatesWithCompletion:"])
+        B5DSwizzleExact(cls, name, (IMP)B5DSPCompletion, @"@", 0);
+    for (NSString *name in @[@"availableUpdatesWithPredicate:",
+                             @"availableUpdatesMatchingPredicate:",
+                             @"updatesWithPredicate:",
+                             @"softwareUpdatesWithPredicate:"])
+        B5DSwizzleExact(cls, name, (IMP)B5DSPPredicateGetter,
+                        @"@", '@');
+    // updateAll 首参 NSInteger;含 predicate 的条目包装 BOOL block。
+    B5DSwizzleExact(cls, @"updateAllWithReason:predicate:completion:",
+                    (IMP)B5DSPUpdateAll, @"q@@", 0);
+    B5DSwizzleExact(cls,
+                    @"updateAllAppsWithReason:predicate:completion:",
+                    (IMP)B5DSPUpdateAll, @"q@@", 0);
+    B5DSwizzleExact(cls, @"updateAllWithOptions:predicate:completion:",
+                    (IMP)B5DSPUpdateAll, @"q@@", 0);
+    B5DSwizzleExact(cls, @"updateAllWithReason:predicate:",
+                    (IMP)B5DSPUpdateAll, @"q@", 0);
+    B5DSwizzleExact(cls, @"updateAllAppsWithReason:predicate:",
+                    (IMP)B5DSPUpdateAll, @"q@", 0);
+    B5DSwizzleExact(cls, @"updateAllWithReason:completion:",
+                    (IMP)B5DSPUpdateAll, @"q@", 0);
+    B5DSwizzleExact(cls, @"updateAllAppsWithReason:completion:",
+                    (IMP)B5DSPUpdateAll, @"q@", 0);
+    B5DSwizzleExact(cls, @"updateAllWithReason:",
+                    (IMP)B5DSPUpdateAll1, @"q", 0);
+    B5DSwizzleExact(cls, @"updateAllAppsWithReason:",
+                    (IMP)B5DSPUpdateAll1, @"q", 0);
+    B5DSwizzleExact(cls, @"reloadApplicationBadgeWithReason:",
+                    (IMP)B5DSPBadge, @"*", 0);
 }
 static void B5DInstallStayPutFilters(void) {
     if (!B5DIsAppStore() && !B5DIsAppStored()) return;
@@ -861,33 +1075,51 @@ static void B5DInstallStayPutFilters(void) {
              @"/System/Library/PrivateFrameworks/CommerceKit.framework/CommerceKit"]) {
         dlopen(path.UTF8String, RTLD_LAZY);
     }
-    for (NSString *name in @[@"AppUpdatesDatabaseTransaction",
-                             @"AppUpdatesDatabaseSession",
-                             @"UpdatesManager", @"UpdatesService",
-                             @"ASDUpdatesService",
-                             @"ASDSoftwareUpdatesStore"]) {
-        Class cls = objc_getClass(name.UTF8String);
-        if (cls) B5DSPInstallOnClass(cls); // 不存在跳过
+    if (B5DIsAppStore()) {
+        // merge 7 参:表内候选名逐个按编码校验(7 参、无浮点/
+        // 结构体),只有真名+真签名才装得上。
+        Class txn = objc_getClass("AppUpdatesDatabaseTransaction");
+        for (NSString *name in @[
+                 @"mergeAvailableUpdates:removedBundleIDs:date:"
+                  "accountIdentifier:storefrontIdentifier:"
+                  "environment:completion:",
+                 @"mergeAvailableUpdates:removedBundleIDs:"
+                  "updatedBundleIDs:date:accountIdentifier:"
+                  "storefrontIdentifier:completion:",
+                 @"mergeAvailableUpdates:withRemovedBundleIDs:date:"
+                  "accountIdentifier:storefrontIdentifier:"
+                  "environment:completion:",
+                 @"mergeAvailableUpdates:removedBundleIDs:source:"
+                  "date:accountIdentifier:storefrontIdentifier:"
+                  "completion:",
+                 @"mergeAvailableUpdates:removedBundleIDs:options:"
+                  "date:accountIdentifier:storefrontIdentifier:"
+                  "completion:"]) {
+            B5DSwizzleExact(txn, name, (IMP)B5DSPMerge7,
+                            @"*******", 0);
+        }
+        Class session = objc_getClass("AppUpdatesDatabaseSession");
+        for (NSString *name in @[
+                 @"enumerateAvailableUpdatesUsingBlock:",
+                 @"enumerateAvailableUpdatesWithBlock:",
+                 @"enumerateUpdatesUsingBlock:",
+                 @"enumerateAvailableUpdates:"])
+            B5DSwizzleExact(session, name, (IMP)B5DSPEnumerate,
+                            @"@", 0);
+        for (NSString *name in @[@"updateForBundleID:",
+                                 @"availableUpdateForBundleID:",
+                                 @"updateWithBundleID:"])
+            B5DSwizzleExact(session, name, (IMP)B5DSPUpdateFor,
+                            @"@", '@');
+        // AppStore 侧 UpdatesManager/UpdatesService 四式。
+        B5DSPInstallFourForms(objc_getClass("UpdatesManager"));
+        B5DSPInstallFourForms(objc_getClass("UpdatesService"));
     }
-    // 显式候选名兜底(扫描已覆盖 own 方法,这里补继承方法)。
-    Class txn = objc_getClass("AppUpdatesDatabaseTransaction");
-    for (NSString *name in @[
-             @"mergeAvailableUpdates:removedBundleIDs:",
-             @"mergeAvailableUpdates:withRemovedBundleIDs:",
-             @"mergeAvailableUpdates:",
-             @"mergeAvailableUpdates:options:"]) {
-        B5DSwizzleNamed(txn, name, (IMP)B5DSPMerge);
-    }
-    Class session = objc_getClass("AppUpdatesDatabaseSession");
-    for (NSString *name in @[
-             @"enumerateAvailableUpdatesWithBlock:",
-             @"enumerateUpdatesWithBlock:",
-             @"enumerateAvailableUpdates:",
-             @"updateForBundleID:",
-             @"availableUpdateForBundleID:"]) {
-        IMP imp = [name hasPrefix:@"enumerate"]
-            ? (IMP)B5DSPEnumerate : (IMP)B5DSPUpdateFor;
-        B5DSwizzleNamed(session, name, imp);
+    if (B5DIsAppStored()) {
+        // appstored 侧 ASD 两类四式(含角标)。
+        B5DSPInstallFourForms(objc_getClass("ASDUpdatesService"));
+        B5DSPInstallFourForms(
+            objc_getClass("ASDSoftwareUpdatesStore"));
     }
 }
 
@@ -1071,8 +1303,10 @@ static void B5DInstallStayPutUI(void) {
 //  - CXCallObserver delegate proxy:微信自己的 delegate 收不到
 //    外部未接通通话的 callChanged(已接通/自有通话照常转发),
 //    calls 列表同样过滤外部未接通项。
-//  - SpringBoard 音量/电源键按下时 post Darwin 静音通知,
-//    微信侧停铃(本次响铃不再重启)。
+//  - SpringBoard 精确四 hook:SBVolumeHardwareButtonActions
+//    volumeIncrease/DecreasePressDownWithModifiers:(NSInteger)、
+//    SBLockHardwareButton singlePress:/buttonDown:,按下 post
+//    Darwin 静音通知,微信侧停铃(本次响铃不再重启)。
 // CallKit/AVFoundation 不硬链:dlopen + NSClassFromString,
 // 签名按真实类型。开关关:全部走 orig/不处理(停铃清状态)。
 
@@ -1246,6 +1480,7 @@ static void B5DWXHandleCallChanged(id call) {
 // 微信 delegate 的 proxy:过滤外部未接通通话,其余转发。
 @interface B5DWXProxy : NSObject
 @property (nonatomic, weak) id delegate;
+@property (nonatomic, strong) id queue; // 原 setDelegate:queue: 的 queue
 - (void)callObserver:(id)observer callChanged:(id)call;
 @end
 @implementation B5DWXProxy
@@ -1282,14 +1517,29 @@ static void B5DWXHandleCallChanged(id call) {
 }
 @end
 static char b5dWXProxyKey;
+static NSHashTable *b5dWXObservers; // 弱引用:被 wrap 过的 observer
+// 关开关时尽量摘掉已 wrap 的 delegate:对记录过的 observer 用
+// 原 delegate+queue 重新 setDelegate:(hook 内关状态直通 orig)。
+static void B5DWXUnwrapDelegates(void) {
+    if (!b5dWXObservers) return;
+    SEL sel = NSSelectorFromString(@"setDelegate:queue:");
+    for (id observer in [b5dWXObservers allObjects]) {
+        B5DWXProxy *proxy =
+            objc_getAssociatedObject(observer, &b5dWXProxyKey);
+        if (!proxy) continue;
+        id delegate = proxy.delegate;
+        id queue = proxy.queue;
+        objc_setAssociatedObject(observer, &b5dWXProxyKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if ([observer respondsToSelector:sel])
+            ((void (*)(id, SEL, id, id))objc_msgSend)(
+                observer, sel, delegate, queue);
+    }
+    [b5dWXObservers removeAllObjects];
+}
 
 #pragma mark WX hooks(微信进程)
 
-static id B5DWXProviderInit(id self, SEL _cmd, id configuration) {
-    IMP orig = B5DOrigFor(self, _cmd);
-    return orig ? ((id (*)(id, SEL, id))orig)(self, _cmd, configuration)
-                : self;
-}
 static void B5DWXReportIncoming(id self, SEL _cmd, NSUUID *uuid,
                                 id update, id completion) {
     if ([uuid isKindOfClass:[NSUUID class]]) {
@@ -1324,10 +1574,6 @@ static void B5DWXReportEnded(id self, SEL _cmd, NSUUID *uuid,
             B5DWXClearExternal(YES);
     }
 }
-static id B5DWXControllerInit(id self, SEL _cmd) {
-    IMP orig = B5DOrigFor(self, _cmd);
-    return orig ? ((id (*)(id, SEL))orig)(self, _cmd) : self;
-}
 static void B5DWXRequestTransaction(id self, SEL _cmd, id transaction,
                                     id completion) {
     // 登记 transaction 中各 action 的 callUUID 为自有。
@@ -1350,9 +1596,13 @@ static void B5DWXObserverSetDelegate(id self, SEL _cmd, id delegate,
                                      id queue) {
     IMP orig = B5DOrigFor(self, _cmd);
     if (!orig) return;
-    if (!delegate ||
+    if (!B5DWXOn() || !delegate ||
         [delegate isKindOfClass:[B5DWXMonitor class]] ||
         [delegate isKindOfClass:[B5DWXProxy class]]) {
+        // 关:不 wrap,原 delegate 直通(顺带清旧 proxy 记录)。
+        if (!B5DWXOn())
+            objc_setAssociatedObject(self, &b5dWXProxyKey, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         ((void (*)(id, SEL, id, id))orig)(self, _cmd, delegate, queue);
         return;
     }
@@ -1364,6 +1614,10 @@ static void B5DWXObserverSetDelegate(id self, SEL _cmd, id delegate,
         objc_setAssociatedObject(self, &b5dWXProxyKey, proxy,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    proxy.queue = queue;
+    if (!b5dWXObservers)
+        b5dWXObservers = [NSHashTable weakObjectsHashTable];
+    [b5dWXObservers addObject:self];
     ((void (*)(id, SEL, id, id))orig)(self, _cmd, proxy, queue);
 }
 static id B5DWXObserverCalls(id self, SEL _cmd) {
@@ -1455,8 +1709,10 @@ static void B5DWXDarwinCallback(CFNotificationCenterRef center,
             b5dWXSilenced = YES;
             B5DWXStopRing();
         } else if (!B5DWXOn()) {
-            // 关开关:停铃清状态,伪造过 Began 的补 Ended。
+            // 关开关:停铃清状态,伪造过 Began 的补 Ended,
+            // 并尽量摘掉已 wrap 的 delegate。
             B5DWXClearExternal(YES);
+            B5DWXUnwrapDelegates();
         }
     });
 }
@@ -1469,8 +1725,6 @@ static void B5DInstallWXWeChat(void) {
     dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation",
            RTLD_LAZY);
     Class provider = NSClassFromString(@"CXProvider");
-    B5DSwizzleNamed(provider, @"initWithConfiguration:",
-                    (IMP)B5DWXProviderInit);
     B5DSwizzleNamed(provider,
                     @"reportNewIncomingCallWithUUID:update:completion:",
                     (IMP)B5DWXReportIncoming);
@@ -1480,8 +1734,6 @@ static void B5DInstallWXWeChat(void) {
                     @"reportCallWithUUID:endedAtDate:reason:",
                     (IMP)B5DWXReportEnded);
     Class controller = NSClassFromString(@"CXCallController");
-    B5DSwizzle(controller, @selector(init),
-               (IMP)B5DWXControllerInit);
     B5DSwizzleNamed(controller, @"requestTransaction:completion:",
                     (IMP)B5DWXRequestTransaction);
     Class observer = NSClassFromString(@"CXCallObserver");
@@ -1530,42 +1782,46 @@ static void B5DInstallWXWeChat(void) {
                 b5dWXObserver, sel, b5dWXMonitor,
                 dispatch_get_main_queue());
     }
-    if (!B5DWXOn()) B5DWXClearExternal(YES);
+    if (!B5DWXOn()) {
+        B5DWXClearExternal(YES);
+        B5DWXUnwrapDelegates(); // 关:尽量摘已 wrap 的 delegate
+    }
 }
 
 #pragma mark WX hooks(SpringBoard 静音通知)
 
-// 音量/电源键:post 静音通知停铃,再走 orig(不吞按键本身)。
-static uintptr_t B5DWXSilenceKey(id self, SEL _cmd, uintptr_t a1, uintptr_t a2) {
+// 精确四 hook:音量键 SBVolumeHardwareButtonActions
+// volumeIncrease/DecreasePressDownWithModifiers:(NSInteger
+// modifiers);电源键 SBLockHardwareButton singlePress:/
+// buttonDown:(参数对象/整数同寄存器,按 id 透传)。按下 post
+// 静音通知停铃,再走 orig(不吞按键本身)。安装按 type encoding
+// 校验:1 参、音量参须整数、返回 void,不符不装。不再扫
+// SBVolumeControl/SpringBoard/SBPowerHardwareButton 候选名。
+static void B5DWXVolumePress(id self, SEL _cmd, NSInteger modifiers) {
     if (B5DWXOn()) B5DPostDarwin(kB5DSilenceNotify);
     IMP orig = B5DOrigFor(self, _cmd);
-    return orig ? ((uintptr_t (*)(id, SEL, uintptr_t, uintptr_t))orig)(self, _cmd, a1, a2)
-                : 0;
+    if (orig)
+        ((void (*)(id, SEL, NSInteger))orig)(self, _cmd, modifiers);
+}
+static void B5DWXLockPress(id self, SEL _cmd, id arg) {
+    if (B5DWXOn()) B5DPostDarwin(kB5DSilenceNotify);
+    IMP orig = B5DOrigFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, arg);
 }
 static void B5DInstallWXSpringBoard(void) {
     if (!B5DIsSpringBoard()) return;
-    Class volume = objc_getClass("SBVolumeControl");
-    for (NSString *name in @[@"increaseVolume", @"decreaseVolume",
-                             @"_increaseVolume", @"_decreaseVolume",
-                             ]) {
-        B5DSwizzleNamed(volume, name, (IMP)B5DWXSilenceKey);
-    }
-    Class springBoard = objc_getClass("SpringBoard");
-    for (NSString *name in @[@"_powerButtonDown", @"powerButtonDown",
-                             @"handleLockButtonPress",
-                             @"lockButtonDown", @"_lockButtonDown",
-                             @"handlePowerButtonPress"]) {
-        B5DSwizzleNamed(springBoard, name, (IMP)B5DWXSilenceKey);
-    }
-    for (NSString *className in @[@"SBLockHardwareButton",
-                                  @"SBPowerHardwareButton"]) {
-        Class cls = objc_getClass(className.UTF8String);
-        for (NSString *name in @[@"buttonDown",
-                                 @"performActionsForButtonDown",
-                                 @"performActionsForButtonDownWithType:"]) {
-            B5DSwizzleNamed(cls, name, (IMP)B5DWXSilenceKey);
-        }
-    }
+    Class volume = objc_getClass("SBVolumeHardwareButtonActions");
+    B5DSwizzleExact(volume,
+                    @"volumeIncreasePressDownWithModifiers:",
+                    (IMP)B5DWXVolumePress, @"q", 'v');
+    B5DSwizzleExact(volume,
+                    @"volumeDecreasePressDownWithModifiers:",
+                    (IMP)B5DWXVolumePress, @"q", 'v');
+    Class lock = objc_getClass("SBLockHardwareButton");
+    B5DSwizzleExact(lock, @"singlePress:",
+                    (IMP)B5DWXLockPress, @"*", 'v');
+    B5DSwizzleExact(lock, @"buttonDown:",
+                    (IMP)B5DWXLockPress, @"*", 'v');
 }
 
 #pragma mark - 入口

@@ -594,7 +594,7 @@
 			<key>max</key>
 			<real>30.0</real>
 			<key>min</key>
-			<real>1.0</real>
+			<real>0.0</real>
 			<key>showValue</key>
 			<true/>
 			<key>systemImage</key>
@@ -664,7 +664,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>手电筒自动展开。</string>
+			<string>手电筒打开时自动展开，子项默认开。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -679,6 +679,26 @@
 			<string>手电筒自动展开</string>
 			<key>systemImage</key>
 			<string>arrow.up.left.and.arrow.down.right</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>光束宽度调节（试验），子项默认开。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>flashlight18BeamTrialEnabled</string>
+			<key>label</key>
+			<string>光束宽度调节</string>
+			<key>systemImage</key>
+			<string>flashlight.on.fill</string>
 		</dict>
 	</array>
 	<key>title</key>

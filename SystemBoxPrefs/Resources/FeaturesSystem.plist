@@ -340,6 +340,26 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
+			<string>右滑越过触发阈值时触觉反馈，默认关。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>leftPanHapticEnabled</string>
+			<key>label</key>
+			<string>右滑触觉反馈</string>
+			<key>systemImage</key>
+			<string>waveform</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
 			<string>按音量/锁屏键时屏幕边缘弹出对应形状。</string>
 		</dict>
 		<dict>

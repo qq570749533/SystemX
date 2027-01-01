@@ -246,7 +246,7 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<true/>
+			<false/>
 			<key>defaults</key>
 			<string>com.systembox</string>
 			<key>key</key>
@@ -255,6 +255,46 @@
 			<string>键盘手势震动</string>
 			<key>systemImage</key>
 			<string>waveform</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>键盘上单指上滑按原顺序切换输入法，需先开启键盘滑动手势。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>boardSwipeKeyboardSwitchEnabled</string>
+			<key>label</key>
+			<string>上滑切换输入法</string>
+			<key>systemImage</key>
+			<string>keyboard.chevron.compact.down</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>强制显示键盘预测/候选栏，需先开启键盘滑动手势。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>boardSwipePredictionBarEnabled</string>
+			<key>label</key>
+			<string>强制预测栏</string>
+			<key>systemImage</key>
+			<string>text.bubble</string>
 		</dict>
 		<dict>
 			<key>cell</key>

@@ -18,7 +18,8 @@
 //   craneAutoLaunchEnabled  切换后自动打开,默认开(MMOn)
 //   gitFariEnabled          Safari GitHub 兼容 JS(iOS<17.4)
 //   animationSpeedEnabled   动画速度系数
-//   animationSpeedCoefficient 数值,缺键/<=0 时 0.58,钳制 0.05~5
+//   animationSpeedCoefficient 数值,缺键/<=0 时 0.58,钳制 0.1~1.0
+//                           (与设置页滑杆范围统一)
 //   ccRespringEnabled       控制中心注销磁贴(点按注销/长按菜单)
 //   menuSleepEnabled        长按菜单置顶「休眠」项(依附上磁贴,
 //                           单独开不开磁贴时无入口,照规格合并)
@@ -139,7 +140,8 @@ static BOOL B5CSpawn(NSString *posixPath, NSArray<NSString *> *args) {
 #pragma mark - 1. CraneSwitch(SpringBoard)
 // SBIconView didMoveToWindow 给每个图标挂一个 UISwipeGestureRecognizer
 // (方向按 craneSwipeDirection,防重靠 associated object;开关关时
-// 手势 enabled=NO 且 shouldBegin 再判一次,不干扰原生滑动)。
+// 直接把手势从图标上摘掉并清 associated object,不留 disabled
+// 手势干扰原生滑动;重新开启时给已记录图标补挂)。
 // shouldBegin 查:开关、方向与设置一致、非编辑态、CraneManager
 // isApplicationSupportedByCrane:、bundleID 在
 // identfiersOfApplicationsThatHaveNonDefaultContainers(原拼写)内、
@@ -168,16 +170,41 @@ static UISwipeGestureRecognizerDirection B5CCraneDirection(void) {
         ? UISwipeGestureRecognizerDirectionUp
         : UISwipeGestureRecognizerDirectionDown;
 }
+static void B5CDetachCraneGesture(UIView *iconView) {
+    UISwipeGestureRecognizer *g =
+        objc_getAssociatedObject(iconView, &kB5CCraneGestureKey);
+    if (!g) return;
+    [iconView removeGestureRecognizer:g];
+    objc_setAssociatedObject(iconView, &kB5CCraneGestureKey, nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void B5CAttachCraneGesture(UIView *iconView) {
+    UISwipeGestureRecognizer *existing =
+        objc_getAssociatedObject(iconView, &kB5CCraneGestureKey);
+    if (existing) { // 防重:只同步方向
+        existing.direction = B5CCraneDirection();
+        existing.enabled = YES;
+        return;
+    }
+    UISwipeGestureRecognizer *swipe = [[UISwipeGestureRecognizer alloc]
+        initWithTarget:[SBXBatch5CObserver shared]
+                action:@selector(mm5c_craneSwipe:)];
+    swipe.direction = B5CCraneDirection();
+    swipe.delegate = [SBXBatch5CObserver shared];
+    swipe.cancelsTouchesInView = YES;
+    [iconView addGestureRecognizer:swipe];
+    objc_setAssociatedObject(iconView, &kB5CCraneGestureKey, swipe,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 static void B5CRefreshCraneGestures(void) {
     if (!b5cIconViews) return;
     BOOL on = MMOnDefaultOff(kB5CCrane);
-    UISwipeGestureRecognizerDirection dir = B5CCraneDirection();
     for (UIView *iconView in b5cIconViews.allObjects) {
-        UISwipeGestureRecognizer *g =
-            objc_getAssociatedObject(iconView, &kB5CCraneGestureKey);
-        if (!g) continue;
-        g.direction = dir;
-        g.enabled = on;
+        if (on) {
+            if (iconView.window) B5CAttachCraneGesture(iconView);
+        } else {
+            B5CDetachCraneGesture(iconView); // 关:摘手势,不留 disabled
+        }
     }
 }
 static id B5CCraneManager(void) {
@@ -327,7 +354,7 @@ static void B5CCraneAfterSwitch(id mgr, NSString *bid, UIView *iconView) {
     NSString *bidCopy = [bid copy];
     // reload 后稍等容器进程退出再拉起,避免旧容器被重新打开。
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                     (int64_t)(0.35 * NSEC_PER_SEC)),
+                     (int64_t)(0.38 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         B5CCraneLaunch(bidCopy, weakIcon);
     });
@@ -426,23 +453,10 @@ static void B5CIconDidMoveToWindow(UIView *self, SEL _cmd) {
     if (!b5cIconViews)
         b5cIconViews = [NSHashTable weakObjectsHashTable];
     [b5cIconViews addObject:self];
-    UISwipeGestureRecognizer *existing =
-        objc_getAssociatedObject(self, &kB5CCraneGestureKey);
-    if (existing) { // 防重:只同步本图标方向/开关,不全表遍历
-        existing.direction = B5CCraneDirection();
-        existing.enabled = MMOnDefaultOff(kB5CCrane);
-        return;
-    }
-    UISwipeGestureRecognizer *swipe = [[UISwipeGestureRecognizer alloc]
-        initWithTarget:[SBXBatch5CObserver shared]
-                action:@selector(mm5c_craneSwipe:)];
-    swipe.direction = B5CCraneDirection();
-    swipe.delegate = [SBXBatch5CObserver shared];
-    swipe.cancelsTouchesInView = YES;
-    swipe.enabled = MMOnDefaultOff(kB5CCrane);
-    [self addGestureRecognizer:swipe];
-    objc_setAssociatedObject(self, &kB5CCraneGestureKey, swipe,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (MMOnDefaultOff(kB5CCrane))
+        B5CAttachCraneGesture(self);
+    else
+        B5CDetachCraneGesture(self); // 关:不挂/摘掉已有手势
 }
 static void B5CInstallCrane(void) {
     Class cls = objc_getClass("SBIconView");
@@ -476,7 +490,9 @@ static void B5CInstallCrane(void) {
 #pragma mark - 2. GitFari(仅 Safari,iOS<17.4)
 // WKWebView initWithFrame:configuration: 在 orig 前把内嵌 JS 以
 // WKUserScript(documentStart,mainFrameOnly)加到 configuration 的
-// userContentController;开关关不加。JS 为原包 HelloGitFari 1.1.6
+// userContentController;开关关时把此前已注入同一 configuration 的
+// 本脚本摘掉(复用 configuration 新建 webview 不再带脚本;已加载
+// 页面内的 JS 须刷新才消失)。JS 为原包 HelloGitFari 1.1.6
 // dylib 内嵌脚本原文(110699 字节,sha256 8ca9541f…a046bc1),
 // zlib 压缩后 base64 内嵌,首次注入时解压缓存。WebKit 类动态查找,
 // 不硬链。已注入的 configuration 靠查 userScripts 源串防重
@@ -1080,9 +1096,57 @@ static void B5CGitFariInject(id configuration) {
         ((void (*)(id, SEL, id))objc_msgSend)(controller, addSel, script);
     } @catch (__unused NSException *e) {}
 }
+// 关时摘除已注入脚本:先试私有单删(removeUserScript:/
+// _removeUserScript:),没有则 removeAllUserScripts 后把非本脚本
+// 按原序加回,不误删 Safari/其它注入的脚本。
+static void B5CGitFariRemoveInjected(id configuration) {
+    id controller = B5CMsgId(configuration,
+        NSSelectorFromString(@"userContentController"));
+    if (!controller) return;
+    NSString *js = B5CGitFariJS();
+    if (!js.length) return;
+    id scripts = B5CMsgId(controller,
+        NSSelectorFromString(@"userScripts"));
+    if (![scripts isKindOfClass:[NSArray class]]) return;
+    NSMutableArray *mine = [NSMutableArray array];
+    NSMutableArray *others = [NSMutableArray array];
+    for (id script in scripts) {
+        NSString *source = B5CStr(B5CMsgId(script,
+            NSSelectorFromString(@"source")));
+        if ([source isEqualToString:js]) [mine addObject:script];
+        else [others addObject:script];
+    }
+    if (!mine.count) return;
+    for (NSString *name in @[@"removeUserScript:",
+                             @"_removeUserScript:"]) {
+        SEL sel = NSSelectorFromString(name);
+        if (![controller respondsToSelector:sel]) continue;
+        @try {
+            for (id script in mine)
+                ((void (*)(id, SEL, id))objc_msgSend)(controller, sel,
+                                                      script);
+            return;
+        } @catch (__unused NSException *e) {}
+    }
+    SEL removeAllSel = NSSelectorFromString(@"removeAllUserScripts");
+    SEL addSel = NSSelectorFromString(@"addUserScript:");
+    if (![controller respondsToSelector:removeAllSel] ||
+        ![controller respondsToSelector:addSel])
+        return;
+    @try {
+        ((void (*)(id, SEL))objc_msgSend)(controller, removeAllSel);
+        for (id script in others)
+            ((void (*)(id, SEL, id))objc_msgSend)(controller, addSel,
+                                                  script);
+    } @catch (__unused NSException *e) {}
+}
 static id B5CWKInit(id self, SEL _cmd, CGRect frame, id configuration) {
-    if (configuration && MMOnDefaultOff(kB5CGitFari))
-        B5CGitFariInject(configuration); // orig 前注入
+    if (configuration) {
+        if (MMOnDefaultOff(kB5CGitFari))
+            B5CGitFariInject(configuration); // orig 前注入
+        else
+            B5CGitFariRemoveInjected(configuration); // 关:摘已注入
+    }
     if (b5cOrigWKInit)
         return ((id (*)(id, SEL, CGRect, id))b5cOrigWKInit)(
             self, _cmd, frame, configuration);
@@ -1103,20 +1167,25 @@ static void B5CInstallGitFari(void) {
 }
 
 #pragma mark - 3. AnimationSpeed(SpringBoard)
-// 开=animationSpeedCoefficient(缺键 0.58),关=1.0,写
-// com.apple.UIKit 的 UIAnimationDragCoefficient。写入分层尝试:
-// CFPreferencesSetValue(domain com.apple.UIKit,user mobile,anyHost)
-// + CFPreferencesSetAppValue,同步后直写 Managed Preferences plist
+// 开=animationSpeedCoefficient(缺键 0.58,钳制 0.1~1.0 与设置页
+// 滑杆统一),写 com.apple.UIKit 的 UIAnimationDragCoefficient。
+// 从未开启不写:本进程没观察到开、且 com.systembox 里没有
+// animationSpeedEnabled 显式键(设置页拨动过才会落键)时,关状态
+// 直接返回,不读不写不 kill,不动别人设的系数。关(曾开启)删键
+// 不写 1.0:CFPreferences 两层 SetValue NULL + Managed plist 摘键,
+// 不留残留键。写入分层尝试:CFPreferencesSetValue(domain
+// com.apple.UIKit,user mobile,anyHost)+CFPreferencesSetAppValue,
+// 同步后直写 Managed Preferences plist
 // (/var/Managed Preferences/mobile/com.apple.UIKit.plist,合并原键),
-// 最后 killall cfprefsd(候选路径)迫使其重读。只在目标值与当前
-// 读回值不同、且与本进程上次已写值不同时才写,避免 prefschanged
-// 反复 kill cfprefsd;当前无键时视为默认 1.0,关且无键不写不残留。
-// 残留风险:直写 managed plist 后即使卸载本插件,键仍在(关开关会
-// 写回 1.0);系数对已运行进程多半不即时生效,新启动 App/注销后
-// 生效。CFPreferences 读回可能被 managed 域遮蔽,故另记上次写值。
+// 最后 killall -9 cfprefsd(候选路径)迫使其重读。只在目标值与
+// 当前读回值不同、且与本进程上次已写值不同时才写,避免
+// prefschanged 反复 kill cfprefsd。系数对已运行进程多半不即时
+// 生效,新启动 App/注销后生效。CFPreferences 读回可能被 managed
+// 域遮蔽,故另记上次写值。
 
 static double b5cAnimLastWritten = 0;
 static BOOL b5cAnimHasWritten = NO;
+static BOOL b5cAnimEverEnabled = NO; // 本进程观察到开过
 
 static BOOL B5CAnimReadCurrent(double *out) {
     CFStringRef key = CFSTR("UIAnimationDragCoefficient");
@@ -1140,82 +1209,145 @@ static BOOL B5CAnimReadCurrent(double *out) {
     CFRelease(value);
     return ok;
 }
-
-// 原版 AnimationSpeed 直写 Managed Preferences plist(合并原键)。
-// 只增删系数键,不删整文件(原版恢复删整文件会连带其它键,不照搬)。
-static void B5CAnimWriteManaged(BOOL remove, double coeff) {
-    NSString *path = @"/var/Managed Preferences/mobile/com.apple.UIKit.plist";
+static void B5CAnimWriteManagedPlist(double desired) {
+    NSString *dir = @"/var/Managed Preferences/mobile";
+    NSString *path = [dir stringByAppendingPathComponent:
+                      @"com.apple.UIKit.plist"];
     NSMutableDictionary *dict = [NSMutableDictionary dictionary];
-    NSDictionary *existing = [NSDictionary dictionaryWithContentsOfFile:path];
-    if ([existing isKindOfClass:[NSDictionary class]])
-        [dict addEntriesFromDictionary:existing];
-    if (remove) {
-        if (!dict[@"UIAnimationDragCoefficient"]) return;
-        [dict removeObjectForKey:@"UIAnimationDragCoefficient"];
-    } else {
-        NSNumber *cur = dict[@"UIAnimationDragCoefficient"];
-        if ([cur isKindOfClass:[NSNumber class]] &&
-            fabs(cur.doubleValue - coeff) < 1e-6) return;
-        dict[@"UIAnimationDragCoefficient"] = @(coeff);
+    NSData *existing = [NSData dataWithContentsOfFile:path];
+    if (existing) {
+        id parsed = [NSPropertyListSerialization
+            propertyListWithData:existing options:0 format:NULL error:nil];
+        if ([parsed isKindOfClass:[NSDictionary class]])
+            [dict addEntriesFromDictionary:parsed];
     }
-    [[NSFileManager defaultManager]
-        createDirectoryAtPath:[path stringByDeletingLastPathComponent]
+    dict[@"UIAnimationDragCoefficient"] = @(desired);
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir
         withIntermediateDirectories:YES attributes:nil error:nil];
-    [dict writeToFile:path atomically:YES];
+    NSData *data = [NSPropertyListSerialization
+        dataWithPropertyList:dict
+        format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    if (data) [data writeToFile:path atomically:YES];
+}
+static NSString *B5CAnimManagedPlistPath(void) {
+    return @"/var/Managed Preferences/mobile/com.apple.UIKit.plist";
+}
+static BOOL B5CAnimManagedPlistHasKey(void) {
+    NSData *existing =
+        [NSData dataWithContentsOfFile:B5CAnimManagedPlistPath()];
+    if (!existing) return NO;
+    id parsed = [NSPropertyListSerialization
+        propertyListWithData:existing options:0 format:NULL error:nil];
+    return [parsed isKindOfClass:[NSDictionary class]] &&
+           parsed[@"UIAnimationDragCoefficient"] != nil;
+}
+// 关时删键:Managed plist 摘键(摘空删文件),无键不写文件。
+// 返回是否真的改了文件。
+static BOOL B5CAnimDeleteManagedPlistKey(void) {
+    NSString *path = B5CAnimManagedPlistPath();
+    NSData *existing = [NSData dataWithContentsOfFile:path];
+    if (!existing) return NO;
+    id parsed = [NSPropertyListSerialization
+        propertyListWithData:existing options:0 format:NULL error:nil];
+    if (![parsed isKindOfClass:[NSDictionary class]] ||
+        !parsed[@"UIAnimationDragCoefficient"])
+        return NO;
+    NSMutableDictionary *dict = [parsed mutableCopy];
+    [dict removeObjectForKey:@"UIAnimationDragCoefficient"];
+    if (!dict.count) {
+        [[NSFileManager defaultManager] removeItemAtPath:path
+                                                   error:nil];
+        return YES;
+    }
+    NSData *data = [NSPropertyListSerialization
+        dataWithPropertyList:dict
+        format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    return data && [data writeToFile:path atomically:YES];
+}
+// 设置页拨动过开关才会在 com.systembox 落显式键(开 true/关
+// false);缺键=从未开启。跨注销靠它判断,不靠本进程记忆。
+static BOOL B5CAnimSwitchKeyExists(void) {
+    CFStringRef key = (__bridge CFStringRef)kB5CAnim;
+    CFPropertyListRef value = CFPreferencesCopyValue(
+        key, CFSTR("com.systembox"), CFSTR("mobile"),
+        kCFPreferencesAnyHost);
+    if (!value)
+        value = CFPreferencesCopyAppValue(key, CFSTR("com.systembox"));
+    if (value) CFRelease(value);
+    return value != NULL;
 }
 static void B5CApplyAnimationSpeed(void) {
     if (!B5CIsSB()) return;
     BOOL on = MMOnDefaultOff(kB5CAnim);
-    // 自有域标记:本插件写过才有资格在关时清理;从未开过不碰
-    // 系统值(不冲掉用户/其它插件的系数,不 kill cfprefsd)。
-    CFStringRef markKey = CFSTR("animationSpeedWroteCoefficient");
-    CFPropertyListRef mark = CFPreferencesCopyAppValue(markKey, CFSTR("com.systembox"));
-    BOOL wrote = mark && CFGetTypeID(mark) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)mark);
-    if (mark) CFRelease(mark);
-    if (!on && !wrote) return;
-    double coeff = MMNumber(kB5CAnimCoeff);
-    if (coeff <= 0) coeff = 0.58;
-    coeff = fmin(fmax(coeff, 0.05), 5.0);
-    double current = 1.0;
-    BOOL exists = B5CAnimReadCurrent(&current);
     CFStringRef key = CFSTR("UIAnimationDragCoefficient");
     CFStringRef domain = CFSTR("com.apple.UIKit");
-    if (!on) { // 关:删键恢复系统默认,不写 1.0 残留
-        if (exists) {
-            CFPreferencesSetValue(key, NULL, domain, CFSTR("mobile"), kCFPreferencesAnyHost);
-            CFPreferencesSynchronize(domain, CFSTR("mobile"), kCFPreferencesAnyHost);
-            CFPreferencesSetAppValue(key, NULL, domain);
-            CFPreferencesAppSynchronize(domain);
+    if (!on) {
+        // 从未开启不写:不删别人设的系数,不 kill cfprefsd。
+        if (!b5cAnimEverEnabled && !B5CAnimSwitchKeyExists()) return;
+        double current = 0;
+        BOOL exists = B5CAnimReadCurrent(&current);
+        if (!exists && !b5cAnimHasWritten &&
+            !B5CAnimManagedPlistHasKey()) {
+            b5cAnimEverEnabled = NO; // 已删净,后续关状态不再干预
+            return;
         }
-        B5CAnimWriteManaged(YES, 0);
-        CFPreferencesSetAppValue(markKey, NULL, CFSTR("com.systembox"));
-        CFPreferencesAppSynchronize(CFSTR("com.systembox"));
+        // 关删键,不写 1.0。
+        CFPreferencesSetValue(key, NULL, domain, CFSTR("mobile"),
+                              kCFPreferencesAnyHost);
+        CFPreferencesSynchronize(domain, CFSTR("mobile"),
+                                 kCFPreferencesAnyHost);
+        CFPreferencesSetAppValue(key, NULL, domain);
+        CFPreferencesAppSynchronize(domain);
+        B5CAnimDeleteManagedPlistKey();
         b5cAnimHasWritten = NO;
+        b5cAnimLastWritten = 0;
+        B5CSpawn(@"/usr/bin/killall",
+                 @[@"killall", @"-9", @"cfprefsd"]);
+        // 删后仍读得到键则保留 EverEnabled,下次 prefschanged 重试;
+        // 删净则清掉,之后外部再设系数不再被本功能删。
+        double verify = 0;
+        if (!B5CAnimReadCurrent(&verify) &&
+            !B5CAnimManagedPlistHasKey())
+            b5cAnimEverEnabled = NO;
         return;
     }
-    if (exists && fabs(current - coeff) < 1e-6) { if (!wrote) { CFPreferencesSetAppValue(markKey, kCFBooleanTrue, CFSTR("com.systembox")); CFPreferencesAppSynchronize(CFSTR("com.systembox")); } return; }
-    if (b5cAnimHasWritten && fabs(b5cAnimLastWritten - coeff) < 1e-6) return;
-    CFNumberRef number = CFNumberCreate(NULL, kCFNumberDoubleType, &coeff);
+    b5cAnimEverEnabled = YES;
+    double coeff = MMNumber(kB5CAnimCoeff);
+    if (coeff <= 0) coeff = 0.58;
+    coeff = fmin(fmax(coeff, 0.1), 1.0); // 与设置页滑杆 0.1~1.0 统一
+    double current = 0;
+    BOOL exists = B5CAnimReadCurrent(&current);
+    if (exists && fabs(current - coeff) < 1e-6) {
+        b5cAnimLastWritten = coeff;
+        b5cAnimHasWritten = YES;
+        return; // 值未变不写
+    }
+    if (b5cAnimHasWritten && fabs(b5cAnimLastWritten - coeff) < 1e-6)
+        return; // 已写过此值,读回不一致也不重复写/kill
+    CFNumberRef number = CFNumberCreate(NULL, kCFNumberDoubleType,
+                                        &coeff);
     if (number) {
-        CFPreferencesSetValue(key, number, domain, CFSTR("mobile"), kCFPreferencesAnyHost);
-        CFPreferencesSynchronize(domain, CFSTR("mobile"), kCFPreferencesAnyHost);
+        CFPreferencesSetValue(key, number, domain, CFSTR("mobile"),
+                              kCFPreferencesAnyHost);
+        CFPreferencesSynchronize(domain, CFSTR("mobile"),
+                                 kCFPreferencesAnyHost);
         CFPreferencesSetAppValue(key, number, domain);
         CFPreferencesAppSynchronize(domain);
         CFRelease(number);
     }
-    B5CAnimWriteManaged(NO, coeff);
-    CFPreferencesSetAppValue(markKey, kCFBooleanTrue, CFSTR("com.systembox"));
-    CFPreferencesAppSynchronize(CFSTR("com.systembox"));
+    B5CAnimWriteManagedPlist(coeff);
     b5cAnimLastWritten = coeff;
     b5cAnimHasWritten = YES;
+    B5CSpawn(@"/usr/bin/killall", @[@"killall", @"-9", @"cfprefsd"]);
 }
 
 #pragma mark - 4. CCRespring + MenuSleep(SpringBoard)
 // 动态创建 CCUIToggleModule 子类 SBXCCRespringModule
 // (objc_allocateClassPair):iconGlyph=arrow.clockwise,isSelected
 // 恒 NO,setSelected:YES(点按)直接注销,长按 contentViewController
-// 的 view 弹菜单:休眠(menuSleepEnabled 开时置顶)/注销/重启/关机/
-// 安全模式/软重启/用户空间,每项先确认弹窗再执行。
+// 的 view 弹菜单:休眠(menuSleepEnabled 开时置顶,不确认、只 post
+// lilliana.reverie.external)/注销/重启/关机/安全模式/软重启/
+// 用户空间,其余每项先确认弹窗(TIPS + 确定要%@吗？)再执行。
 // 注册:正规路径靠 CCSupport 加载 bundle 磁贴,本文件无 bundle,
 // 改为 SpringBoard 内注入——hook CCUIModuleCollection 的
 // moduleIdentifiers(末尾追加本 ID)/metadataForModuleIdentifier:/
@@ -1247,16 +1379,8 @@ static NSString *B5CPowerTitle(B5CPowerAction action) {
     return @"";
 }
 static NSString *B5CPowerMessage(B5CPowerAction action) {
-    switch (action) {
-        case B5CPowerRespring: return @"确定要注销吗？";
-        case B5CPowerSleep: return @"确定要休眠吗？";
-        case B5CPowerReboot: return @"确定要重启吗？";
-        case B5CPowerShutdown: return @"确定要关机吗？";
-        case B5CPowerSafeMode: return @"确定要进入安全模式吗？";
-        case B5CPowerSoftRestart: return @"确定要软重启吗？";
-        case B5CPowerUserspace: return @"确定要重启用户空间吗？";
-    }
-    return @"";
+    return [NSString stringWithFormat:@"确定要%@吗？",
+                     B5CPowerTitle(action)];
 }
 static void B5CPerformPowerAction(B5CPowerAction action) {
     if (!MMOnDefaultOff(kB5CCCRespring)) return;
@@ -1264,12 +1388,11 @@ static void B5CPerformPowerAction(B5CPowerAction action) {
         case B5CPowerRespring:
             B5CSpawn(@"/usr/bin/killall", @[@"killall", @"SpringBoard"]);
             break;
-        case B5CPowerSleep: {
+        case B5CPowerSleep:
+            // 只 post 通知,由 Reverie 侧处理休眠;不额外锁屏。
             if (!MMOnDefaultOff(kB5CMenuSleep)) return;
-            // 原版:直接发 Reverie 通知,无确认、无额外锁屏调用。
             notify_post("lilliana.reverie.external");
             break;
-        }
         case B5CPowerReboot:
         case B5CPowerShutdown: {
             BOOL reboot = action == B5CPowerReboot;
@@ -1326,7 +1449,7 @@ static void B5CPresentPowerConfirm(B5CPowerAction action,
     if (!presenter) presenter = B5CPresenter();
     if (!presenter) return;
     UIAlertController *alert = [UIAlertController
-        alertControllerWithTitle:B5CPowerTitle(action)
+        alertControllerWithTitle:@"TIPS"
         message:B5CPowerMessage(action)
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"确定"
@@ -1360,7 +1483,7 @@ static void B5CPresentPowerMenu(UIViewController *presenter,
             style:UIAlertActionStyleDefault
             handler:^(__unused UIAlertAction *a) {
                 if (action == B5CPowerSleep) {
-                    B5CPerformPowerAction(action);
+                    B5CPerformPowerAction(action); // 休眠不确认
                     return;
                 }
                 // 菜单消失动画后再弹确认,避免叠弹失败。

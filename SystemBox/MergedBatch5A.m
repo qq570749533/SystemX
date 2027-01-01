@@ -8,8 +8,8 @@
 // (ARC 会对标量值 retain 崩溃);个别参数类型未实锤处用 void* 原样
 // 透传(不 retain)或先校验 method type encoding 再决定是否装 hook。
 // 进程分流:全部 SpringBoard(com.apple.springboard);AlarmVibrate
-// 另允许 mobiletimer 进程(bundle com.apple.mobiletimer 或进程名
-// 含 mobiletimer)。
+// 另只允许 mobiletimerd 守护进程(进程名精确匹配,时钟 App
+// com.apple.mobiletimer 不装)。
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
@@ -34,11 +34,9 @@ static NSString *const kB5AHideAVControls = @"hideAVControlsEnabled";
 static BOOL B5AIsSpringBoard(void) {
     return [MMBundleID() isEqualToString:@"com.apple.springboard"];
 }
-static BOOL B5AIsMobileTimer(void) {
-    if ([MMBundleID() isEqualToString:@"com.apple.mobiletimer"])
-        return YES;
+static BOOL B5AIsMobileTimerd(void) {
     NSString *name = [NSProcessInfo processInfo].processName ?: @"";
-    return [name.lowercaseString containsString:@"mobiletimer"];
+    return [name isEqualToString:@"mobiletimerd"];
 }
 
 // 每 hook 独立 installed 旗:只成功 swizzle 一次。防重复调用时把
@@ -74,29 +72,72 @@ static char B5AReturnEncoding(Class cls, SEL sel) {
     const char *enc = m ? method_getTypeEncoding(m) : NULL;
     return enc ? enc[0] : 0;
 }
-// 第一个显式参数的类型字符(跳过 encoding 里的偏移数字);无参返回 0。
-static char B5AFirstArgEncoding(Class cls, SEL sel) {
+// 第 index 个显式参数(0 起)的类型字符:跳过返回类型与 self/_cmd
+// 及各偏移数字;指针(^B)返回 '^',结构体返回 '{',无此参返回 0。
+// 只处理本文件需要校验的简单类型,不解析结构体内部字段。
+static char B5AArgEncoding(Class cls, SEL sel, NSUInteger index) {
     Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
     const char *enc = m ? method_getTypeEncoding(m) : NULL;
     if (!enc) return 0;
-    const char *colon = strchr(enc, ':');
-    if (!colon) return 0;
-    const char *p = colon + 1;
-    while (*p >= '0' && *p <= '9') p++;
-    return *p;
+    const char *p = enc;
+    // 依次跳过:返回类型、self(@)、_cmd(:),再逐个显式参数
+    // (第 index 个显式参数是 encoding 里的第 index+3 项)。
+    for (NSUInteger skip = 0; skip <= index + 3; skip++) {
+        // 类型修饰符(const/in/out 等)不影响本文件校验的类型判定。
+        while (*p == 'r' || *p == 'n' || *p == 'N' || *p == 'o' ||
+               *p == 'O' || *p == 'R' || *p == 'V')
+            p++;
+        if (!*p) return 0;
+        if (skip == index + 3) return *p;
+        if (*p == '{' || *p == '(' || *p == '[') {
+            char open = *p, close = open == '{' ? '}'
+                                  : open == '(' ? ')' : ']';
+            int depth = 0;
+            do {
+                if (*p == open) depth++;
+                else if (*p == close) depth--;
+                p++;
+            } while (*p && depth > 0);
+        } else if (*p == '@' && p[1] == '"') {
+            p += 2;
+            while (*p && *p != '"') p++;
+            if (*p == '"') p++;
+        } else if (*p == '^') {
+            p++; // 指针:再跳过所指类型(简单类型/结构体)
+            if (*p == '{' || *p == '(' || *p == '[') {
+                char open = *p, close = open == '{' ? '}'
+                                      : open == '(' ? ')' : ']';
+                int depth = 0;
+                do {
+                    if (*p == open) depth++;
+                    else if (*p == close) depth--;
+                    p++;
+                } while (*p && depth > 0);
+            } else if (*p) {
+                p++;
+            }
+        } else {
+            p++;
+        }
+        while (*p >= '0' && *p <= '9') p++; // 偏移数字
+    }
+    return 0;
 }
 
 #pragma mark - 1. 右滑通知清除 (swipeClearNotificationsEnabled)
 // NCNotificationListCell:shouldReveal 开时无条件 YES(允许 leading
 // 右滑);actions 在 location 0(leading)且开时返回「清除全部」
 // UIAction(location 1 trailing 走 orig,与 Batch3 滑动关闭正在播放
-// 的同名 hook 链式共存:谁后装谁在外层,location 分工不冲突)。
-// didMoveToNewXPosition: orig 后 x 超过灵敏度阈值(默认 350)且开
-// 时,hideActionButtons 后广播 requestclearallnotifications
-// (object com.systembox);latch 防一次滑动重复触发,x 回落到阈值
-// 以下重置 latch。NCNotificationListPresentableGroup init 时注册
-// 为该通知观察者(selector 优先系统 clearAll,无此方法时用自加的
-// mm5a_clearAll: 兜底尝试同类清除方法),dealloc 移除。
+// 的同名 hook 链式共存:谁后装谁在外层,location 分工不冲突),
+// 点按时先 hideActionButtons(fastAnimation:NO)再立即广播。
+// swipeInteraction:didMoveToNewXPosition:(id interaction, x)
+// orig 后 x >= 灵敏度阈值(默认 350)且开时,hideActionButtons
+// (fastAnimation:NO)后立即广播 requestclearallnotifications
+// (object com.systembox,不等 hide completion);latch 防一次滑动
+// 重复触发,x 回落到阈值以下重置 latch。
+// NCNotificationListPresentableGroup init 时只在校验其确有
+// -clearAll(void 无参)时注册为该通知观察者,不猜其它清除方法,
+// dealloc 移除。
 
 static NSString *const kB5AClearAllName = @"requestclearallnotifications";
 static NSString *const kB5AClearAllObject = @"com.systembox";
@@ -113,6 +154,16 @@ static void B5APostClearAll(void) {
                       object:kB5AClearAllObject];
 }
 
+// hideActionButtonsAnimated:fastAnimation:completion: 一律
+// fastAnimation:NO、completion nil(不等回调,调用方紧接着 post)。
+static void B5AHideActionButtons(id cell) {
+    SEL hideSel = NSSelectorFromString(
+        @"hideActionButtonsAnimated:fastAnimation:completion:");
+    if (cell && [cell respondsToSelector:hideSel])
+        ((void (*)(id, SEL, BOOL, BOOL, id))objc_msgSend)(
+            cell, hideSel, YES, NO, nil);
+}
+
 static BOOL B5ACellShouldReveal(id self, SEL _cmd, id interaction,
                                 NSInteger location) {
     if (MMOnDefaultOff(kB5ASwipeClear)) return YES;
@@ -125,12 +176,14 @@ static BOOL B5ACellShouldReveal(id self, SEL _cmd, id interaction,
 static id B5ACellActions(id self, SEL _cmd, id interaction,
                          NSInteger location) {
     if (location == 0 && MMOnDefaultOff(kB5ASwipeClear)) {
+        __weak id weakCell = self;
         UIAction *action = [UIAction
             actionWithTitle:@"清除全部"
                       image:nil
                  identifier:@"com.systembox.swipeClearAll"
                     handler:^(__unused UIAction *a) {
-                        B5APostClearAll();
+                        B5AHideActionButtons(weakCell); // 先 hide
+                        B5APostClearAll();              // 再立即 post
                     }];
         return @[action];
     }
@@ -143,56 +196,44 @@ static id B5ACellActions(id self, SEL _cmd, id interaction,
 static void B5ACellDidMoveXCommon(id self, double x) {
     double threshold = MMNumber(kB5ASwipeSensitivity);
     if (threshold <= 0) threshold = 350.0; // 缺键 0 -> 默认 350
-    if (x <= threshold) { // 回落重置 latch(关时同样重置)
+    if (x < threshold) { // 回落到阈值以下重置 latch(关时同样重置)
         objc_setAssociatedObject(self, &kB5ASwipeLatchKey, nil,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
+    // x >= threshold 触发。
     if (!MMOnDefaultOff(kB5ASwipeClear)) return;
     if (objc_getAssociatedObject(self, &kB5ASwipeLatchKey)) return;
     objc_setAssociatedObject(self, &kB5ASwipeLatchKey, @YES,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    SEL hideSel = NSSelectorFromString(
-        @"hideActionButtonsAnimated:fastAnimation:completion:");
-    if ([self respondsToSelector:hideSel]) {
-        // hide 完成后再广播清除;completion 若系统不回调则清除不
-        // 发生(风险点,真机需验)。BOOL,BOOL,block 签名写准。
-        ((void (*)(id, SEL, BOOL, BOOL, id))objc_msgSend)(
-            self, hideSel, YES, YES, ^(__unused BOOL finished) {
-                B5APostClearAll();
-            });
-    } else {
-        B5APostClearAll();
-    }
+    B5AHideActionButtons(self); // fastAnimation:NO
+    B5APostClearAll();          // 不等 completion,立即 post
 }
-static void B5ACellDidMoveXDouble(id self, SEL _cmd, double x) {
+// 真实签名 (id, SEL, id interaction, double/float x),装 hook 前
+// 按第二显式参数 encoding 选版,见 B5AInstallSwipeClear。
+static void B5ACellDidMoveXDouble(id self, SEL _cmd, id interaction,
+                                  double x) {
     if (b5aOrigDidMoveX)
-        ((void (*)(id, SEL, double))b5aOrigDidMoveX)(self, _cmd, x);
+        ((void (*)(id, SEL, id, double))b5aOrigDidMoveX)(
+            self, _cmd, interaction, x);
     B5ACellDidMoveXCommon(self, x);
 }
-static void B5ACellDidMoveXFloat(id self, SEL _cmd, float x) {
+static void B5ACellDidMoveXFloat(id self, SEL _cmd, id interaction,
+                                 float x) {
     if (b5aOrigDidMoveX)
-        ((void (*)(id, SEL, float))b5aOrigDidMoveX)(self, _cmd, x);
+        ((void (*)(id, SEL, id, float))b5aOrigDidMoveX)(
+            self, _cmd, interaction, x);
     B5ACellDidMoveXCommon(self, (double)x);
 }
 
-// 系统无 clearAll 时的兜底:依次尝试同类无参清除方法(均先
-// respondsToSelector,签名按 void 无参假设,风险点)。
-static void B5AGroupClearAllFallback(id self, SEL _cmd,
-                                     NSNotification *note) {
-    if (!MMOnDefaultOff(kB5ASwipeClear)) return;
-    id object = note.object;
-    if (object && ![object isEqual:kB5AClearAllObject]) return;
-    for (NSString *name in @[@"clearAll", @"clearAllNotifications",
-                             @"removeAllNotifications",
-                             @"dismissAllNotifications"]) {
-        SEL sel = NSSelectorFromString(name);
-        if ([self respondsToSelector:sel]) {
-            @try { ((void (*)(id, SEL))objc_msgSend)(self, sel); }
-            @catch (__unused NSException *e) {}
-            return;
-        }
-    }
+// 只校验系统 -clearAll(void 无参):无此方法或签名不符就不注册,
+// 不猜 clearAllNotifications 等其它清除方法。
+static BOOL B5AGroupHasClearAll(id group) {
+    SEL sel = NSSelectorFromString(@"clearAll");
+    if (!group || ![group respondsToSelector:sel]) return NO;
+    Class cls = [group class];
+    return B5AReturnEncoding(cls, sel) == 'v' &&
+           B5AArgEncoding(cls, sel, 0) == 0;
 }
 
 static id B5AGroupInit(id self, SEL _cmd) {
@@ -200,19 +241,16 @@ static id B5AGroupInit(id self, SEL _cmd) {
         ? ((id (*)(id, SEL))b5aOrigGroupInit)(self, _cmd)
         : self;
     if (result &&
-        !objc_getAssociatedObject(result, &kB5AGroupObserverKey)) {
+        !objc_getAssociatedObject(result, &kB5AGroupObserverKey) &&
+        B5AGroupHasClearAll(result)) {
         objc_setAssociatedObject(result, &kB5AGroupObserverKey, @YES,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         // 始终注册(不看开关):广播只在开关开时发出,热开关开启后
         // 已存在的 group 也能收到。object 不过滤(名称已足够唯一,
         // 避免字符串 object 过滤的相等语义问题)。
-        SEL clearSel = NSSelectorFromString(@"clearAll");
-        SEL useSel = [result respondsToSelector:clearSel]
-            ? clearSel
-            : NSSelectorFromString(@"mm5a_clearAll:");
         [[NSNotificationCenter defaultCenter]
             addObserver:result
-               selector:useSel
+               selector:NSSelectorFromString(@"clearAll")
                    name:kB5AClearAllName
                  object:nil];
     }
@@ -239,11 +277,16 @@ static void B5AInstallSwipeClear(void) {
                 @"swipeInteraction:actionsToRevealFromLayoutLocation:"),
             (IMP)B5ACellActions, &b5aOrigActions, &b5aInstActions);
         if (!b5aInstDidMoveX) {
-            SEL sel = NSSelectorFromString(@"didMoveToNewXPosition:");
-            // 参数 CGFloat:arm64 为 double('d');若 encoding 为
-            // float('f') 用 float 版,其它类型不装(防签名误写)。
-            char arg = B5AFirstArgEncoding(cell, sel);
-            IMP imp = arg == 'd' ? (IMP)B5ACellDidMoveXDouble
+            SEL sel = NSSelectorFromString(
+                @"swipeInteraction:didMoveToNewXPosition:");
+            // 签名 (id, SEL, id, x):校验返回 void、第一参 id、
+            // 第二参 x 为 double('d',arm64 CGFloat)或 float('f')
+            // 才装对应版,其它一律不装(防签名误写)。
+            char arg = B5AArgEncoding(cell, sel, 1);
+            IMP imp = NULL;
+            if (B5AReturnEncoding(cell, sel) == 'v' &&
+                B5AArgEncoding(cell, sel, 0) == '@')
+                imp = arg == 'd' ? (IMP)B5ACellDidMoveXDouble
                     : arg == 'f' ? (IMP)B5ACellDidMoveXFloat : NULL;
             if (imp)
                 B5ASwizzleOnce(cell, sel, imp, &b5aOrigDidMoveX,
@@ -252,8 +295,6 @@ static void B5AInstallSwipeClear(void) {
     }
     Class group = objc_getClass("NCNotificationListPresentableGroup");
     if (group) {
-        MMAddMethod(group, NSSelectorFromString(@"mm5a_clearAll:"),
-                    (IMP)B5AGroupClearAllFallback, "v@:@");
         B5ASwizzleOnce(group, @selector(init), (IMP)B5AGroupInit,
                        &b5aOrigGroupInit, &b5aInstGroupInit);
         B5ASwizzleOnce(group, NSSelectorFromString(@"dealloc"),
@@ -264,9 +305,10 @@ static void B5AInstallSwipeClear(void) {
 
 #pragma mark - 2. 密码随机位置 (randomPasscodeEnabled)
 // SBUIPasscodeLockNumberPad initWithDefaultSizeAndLightStyle: orig
-// 后,开时把 buttons(>=10 个 UIView)的 frame 做 Fisher-Yates
-// 洗牌后回填,数字键位置随机。后续 layout 若系统重排 frame 会
-// 覆盖洗牌结果(照机制只在 init 做,风险点)。
+// 后,开时只取 buttons 里 SBPasscodeNumberPadButton 类的前 10 个
+// (数字键),其 frame 做 Fisher-Yates 洗牌后回填;第 11 个起
+// (紧急/删除等)与非该类按钮一律不动。后续 layout 若系统重排
+// frame 会覆盖洗牌结果(照机制只在 init 做,风险点)。
 
 static IMP b5aOrigPadInit;
 static BOOL b5aInstPadInit;
@@ -280,10 +322,14 @@ static id B5APadInit(id self, SEL _cmd, BOOL lightStyle) {
     if (![buttons isKindOfClass:[NSArray class]])
         buttons = B5AIvarId(result, "_buttons");
     if (![buttons isKindOfClass:[NSArray class]]) return result;
+    Class buttonClass = objc_getClass("SBPasscodeNumberPadButton");
+    if (!buttonClass) return result; // 类不在不洗,不拿普通 UIView 凑
     NSMutableArray<UIView *> *views = [NSMutableArray array];
     for (id button in (NSArray *)buttons) {
-        if ([button isKindOfClass:[UIView class]])
+        if ([button isKindOfClass:buttonClass] &&
+            [button isKindOfClass:[UIView class]])
             [views addObject:button];
+        if (views.count == 10) break; // 只洗前 10 个数字键
     }
     if (views.count < 10) return result;
     NSMutableArray<NSValue *> *frames =
@@ -408,47 +454,69 @@ static void B5AInstallNotiTapDelay(void) {
 }
 
 #pragma mark - 5. AlarmVibrate (alarmVibrateEnabled)
-// TLVibrationManager 三方法机制:vibrationPatternForType:(或
-// vibrationPatternForAlertType:,哪个存在装哪个,均先校验返回 id
-// + 整数参数 encoding)被以 type 13(闹钟)调用时置旗,其它 type
-// 清旗;shouldVibrateOnRing / shouldVibrateForCurrentRingerSwitchState
-// 在开关开且旗置位时强制 YES,关(或旗未置位)走 orig。这样只
-// 闹钟震动被强制,来电/通知等其它 type 不受影响。旗为进程级
-// 静态:pattern 查询与 should 查询之间若插入其它 type 查询会
-// 清旗(原机制同此风险)。SpringBoard 与 mobiletimer 均装。
+// TLVibrationManager 机制(只 SpringBoard + mobiletimerd,入口分流):
+// _sanitizeVibrationIdentifier:forAlertType:topic:
+// correspondingToneIdentifier:didFallbackToCurrentVibrationIdentifier:
+// 先校验 encoding(返回 id;参 id/整数/id/id/指针或 BOOL),校验
+// 不过不装。alertType==13(闹钟)且开关开时置旗,其它 alertType
+// 或开关关时清旗。shouldVibrateOnRing 开+旗时强制 YES 且不清旗
+// (它先被问,清了后面的开关状态查询就失效);
+// shouldVibrateForCurrentRingerSwitchState 开+旗时强制 YES 并清旗
+// (消费掉本轮闹钟标记);开关关时两者都清旗走 orig。
 
 static BOOL b5aAlarmType13;
-static IMP b5aOrigPatternForType, b5aOrigPatternForAlertType;
+static IMP b5aOrigSanitize;
 static IMP b5aOrigShouldVibrateOnRing, b5aOrigShouldVibrateForSwitch;
-static BOOL b5aInstPatternForType, b5aInstPatternForAlertType;
+static BOOL b5aInstSanitize;
 static BOOL b5aInstShouldVibrateOnRing, b5aInstShouldVibrateForSwitch;
 
-static id B5APatternCommon(id self, SEL _cmd, NSInteger type, IMP orig) {
-    b5aAlarmType13 = (type == 13);
-    return orig ? ((id (*)(id, SEL, NSInteger))orig)(self, _cmd, type)
-                : nil;
+// alertType 为 64 位整数(q/Q/l/L)版;末参 void* 原样透传
+// (BOOL* 出参或 BOOL 值都在寄存器里,透传不 retain 不改值)。
+static id B5ASanitizeLong(id self, SEL _cmd, id identifier,
+                          NSInteger alertType, id topic, id tone,
+                          void *didFallback) {
+    b5aAlarmType13 = MMOnDefaultOff(kB5AAlarmVibrate) &&
+                     alertType == 13;
+    return b5aOrigSanitize
+        ? ((id (*)(id, SEL, id, NSInteger, id, id, void *))
+               b5aOrigSanitize)(self, _cmd, identifier, alertType,
+                                topic, tone, didFallback)
+        : identifier;
 }
-static id B5APatternForType(id self, SEL _cmd, NSInteger type) {
-    return B5APatternCommon(self, _cmd, type, b5aOrigPatternForType);
-}
-static id B5APatternForAlertType(id self, SEL _cmd, NSInteger type) {
-    return B5APatternCommon(self, _cmd, type,
-                            b5aOrigPatternForAlertType);
-}
-static BOOL B5AShouldVibrateCommon(id self, SEL _cmd, IMP orig) {
-    if (b5aAlarmType13 && MMOnDefaultOff(kB5AAlarmVibrate)) return YES;
-    return orig ? ((BOOL (*)(id, SEL))orig)(self, _cmd) : NO;
+// alertType 为 32 位及以下整数(i/I/s/S/c/C/B)版,防把 int 读成
+// NSInteger 时高位垃圾导致 ==13 误判。
+static id B5ASanitizeInt(id self, SEL _cmd, id identifier,
+                         int alertType, id topic, id tone,
+                         void *didFallback) {
+    b5aAlarmType13 = MMOnDefaultOff(kB5AAlarmVibrate) &&
+                     alertType == 13;
+    return b5aOrigSanitize
+        ? ((id (*)(id, SEL, id, int, id, id, void *))b5aOrigSanitize)(
+              self, _cmd, identifier, alertType, topic, tone,
+              didFallback)
+        : identifier;
 }
 static BOOL B5AShouldVibrateOnRing(id self, SEL _cmd) {
-    return B5AShouldVibrateCommon(self, _cmd,
-                                  b5aOrigShouldVibrateOnRing);
+    if (!MMOnDefaultOff(kB5AAlarmVibrate)) {
+        b5aAlarmType13 = NO; // 关清旗
+    } else if (b5aAlarmType13) {
+        return YES; // 不清旗,留给 ForCurrentRingerSwitchState 消费
+    }
+    return b5aOrigShouldVibrateOnRing
+        ? ((BOOL (*)(id, SEL))b5aOrigShouldVibrateOnRing)(self, _cmd)
+        : NO;
 }
 static BOOL B5AShouldVibrateForSwitch(id self, SEL _cmd) {
-    return B5AShouldVibrateCommon(self, _cmd,
-                                  b5aOrigShouldVibrateForSwitch);
+    BOOL forced = MMOnDefaultOff(kB5AAlarmVibrate) && b5aAlarmType13;
+    b5aAlarmType13 = NO; // 清旗(关时同样清)
+    if (forced) return YES;
+    return b5aOrigShouldVibrateForSwitch
+        ? ((BOOL (*)(id, SEL))b5aOrigShouldVibrateForSwitch)(self, _cmd)
+        : NO;
 }
 
 static void B5AInstallAlarmVibrate(void) {
+    if (!B5AIsSpringBoard() && !B5AIsMobileTimerd()) return;
     Class cls = objc_getClass("TLVibrationManager");
     if (!cls) {
         // ToneLibrary 未加载时 dlopen 触发类注册,不硬链。
@@ -457,36 +525,52 @@ static void B5AInstallAlarmVibrate(void) {
         cls = objc_getClass("TLVibrationManager");
     }
     if (!cls) return;
-    // type 方法候选:只装 encoding 为「返回 id + 整数参」的,
-    // 防同名方法签名不同误写(标量/结构体返回写 id 会崩)。
+    if (!b5aInstSanitize) {
+        SEL sel = NSSelectorFromString(
+            @"_sanitizeVibrationIdentifier:forAlertType:topic:"
+            @"correspondingToneIdentifier:"
+            @"didFallbackToCurrentVibrationIdentifier:");
+        char alert = B5AArgEncoding(cls, sel, 1);
+        char last = B5AArgEncoding(cls, sel, 4);
+        BOOL longAlert = alert == 'q' || alert == 'Q' ||
+                         alert == 'l' || alert == 'L';
+        BOOL intAlert = alert == 'i' || alert == 'I' ||
+                        alert == 's' || alert == 'S' ||
+                        alert == 'c' || alert == 'C' || alert == 'B';
+        // encoding 全校验:返回 id,identifier/topic/tone 为 id,
+        // alertType 整数,末参指针(^B 出参)或 BOOL;不符不装。
+        if (B5AReturnEncoding(cls, sel) == '@' &&
+            B5AArgEncoding(cls, sel, 0) == '@' &&
+            (longAlert || intAlert) &&
+            B5AArgEncoding(cls, sel, 2) == '@' &&
+            B5AArgEncoding(cls, sel, 3) == '@' &&
+            (last == '^' || last == 'B' || last == 'c'))
+            B5ASwizzleOnce(cls, sel,
+                           longAlert ? (IMP)B5ASanitizeLong
+                                     : (IMP)B5ASanitizeInt,
+                           &b5aOrigSanitize, &b5aInstSanitize);
+    }
+    // should* 只在返回 BOOL(B/c)无参时装,防签名误写。
     struct { const char *name; IMP imp; IMP *orig; BOOL *flag; }
-    candidates[] = {
-        {"vibrationPatternForType:", (IMP)B5APatternForType,
-         &b5aOrigPatternForType, &b5aInstPatternForType},
-        {"vibrationPatternForAlertType:", (IMP)B5APatternForAlertType,
-         &b5aOrigPatternForAlertType, &b5aInstPatternForAlertType},
+    shoulds[] = {
+        {"shouldVibrateOnRing", (IMP)B5AShouldVibrateOnRing,
+         &b5aOrigShouldVibrateOnRing, &b5aInstShouldVibrateOnRing},
+        {"shouldVibrateForCurrentRingerSwitchState",
+         (IMP)B5AShouldVibrateForSwitch,
+         &b5aOrigShouldVibrateForSwitch,
+         &b5aInstShouldVibrateForSwitch},
     };
     for (NSUInteger i = 0; i < 2; i++) {
-        if (*candidates[i].flag) continue;
+        if (*shoulds[i].flag) continue;
         SEL sel = NSSelectorFromString(
-            [NSString stringWithUTF8String:candidates[i].name]);
-        char arg = B5AFirstArgEncoding(cls, sel);
-        BOOL intArg = arg == 'q' || arg == 'Q' || arg == 'i' ||
-                      arg == 'I' || arg == 'l' || arg == 'L' ||
-                      arg == 's' || arg == 'S' || arg == 'c' ||
-                      arg == 'C' || arg == 'B';
-        if (B5AReturnEncoding(cls, sel) != '@' || !intArg) continue;
-        B5ASwizzleOnce(cls, sel, candidates[i].imp, candidates[i].orig,
-                       candidates[i].flag);
+            [NSString stringWithUTF8String:shoulds[i].name]);
+        char ret = B5AReturnEncoding(cls, sel);
+        if ((ret != 'B' && ret != 'c') ||
+            B5AArgEncoding(cls, sel, 0) != 0)
+            continue;
+        B5ASwizzleOnce(cls, sel, shoulds[i].imp, shoulds[i].orig,
+                       shoulds[i].flag);
     }
-    B5ASwizzleOnce(cls, NSSelectorFromString(@"shouldVibrateOnRing"),
-                   (IMP)B5AShouldVibrateOnRing,
-                   &b5aOrigShouldVibrateOnRing,
-                   &b5aInstShouldVibrateOnRing);
-    B5ASwizzleOnce(cls,
-        NSSelectorFromString(@"shouldVibrateForCurrentRingerSwitchState"),
-        (IMP)B5AShouldVibrateForSwitch,
-        &b5aOrigShouldVibrateForSwitch, &b5aInstShouldVibrateForSwitch);
 }
 
 #pragma mark - 6. HideAVControls (hideAVControlsEnabled)
@@ -494,10 +578,12 @@ static void B5AInstallAlarmVibrate(void) {
 // RPCCVideoSettingsModule / RPVideoEffectsModule):
 // CCUIModuleInstanceManager moduleInstances/enabledModuleInstances
 // 开时过滤掉上述模块的 instance(按 instance 类名、其 module
-// 对象类名、moduleClass、moduleIdentifier/identifier 精确匹配);
-// CCUIModuleInstance prototypeModuleSize 对上述模块开时返回
-// {0,0}(结构体返回,按 encoding 区分 NSInteger 对 / CGSize,
-// 两者寄存器传参不同不可混写);CCUIHeaderPocketView
+// 对象类名、moduleClass、moduleIdentifier/identifier 精确匹配),
+// 过滤结果一律以 NSMutableArray 返回(调用方可能继续增删,不能
+// 给不可变 copy/NSSet);CCUIModuleInstance prototypeModuleSize
+// 对上述模块开时返回 {0,0}(结构体返回,精确解析 encoding 字段
+// qq=NSInteger 对 / dd=CGSize,两者寄存器传参不同不可混写,
+// 其它字段组合不装);CCUIHeaderPocketView
 // sensorAttributionsChanged: 开时空实现(不调 orig),关走 orig
 // (参数类型未实锤,用 void* 原样透传不 retain)。
 
@@ -551,11 +637,7 @@ static id B5AFilterModuleInstances(id result) {
     for (id item in items) {
         if (!B5AIsAVModuleItem(item)) [filtered addObject:item];
     }
-    if ([result isKindOfClass:[NSOrderedSet class]])
-        return [NSOrderedSet orderedSetWithArray:filtered];
-    if ([result isKindOfClass:[NSSet class]])
-        return [NSSet setWithArray:filtered];
-    return [filtered copy];
+    return filtered; // 一律 NSMutableArray,不 copy 成不可变
 }
 static id B5AModuleInstances(id self, SEL _cmd) {
     id result = b5aOrigModuleInstances
@@ -613,16 +695,36 @@ static void B5AInstallHideAVControls(void) {
         SEL sel = NSSelectorFromString(@"prototypeModuleSize");
         Method m = class_getInstanceMethod(instance, sel);
         const char *enc = m ? method_getTypeEncoding(m) : NULL;
-        // 结构体返回才装;encoding 含 dd 为 CGSize 版,否则按
-        // struct{NSInteger,NSInteger} 版(预期真实类型)。
+        // 精确解析结构体字段({Name=qq}/{CGSize=dd},字段名引号
+        // 跳过):qq -> struct{NSInteger,NSInteger} 版,
+        // dd -> CGSize 版;其它字段组合/非结构体一律不装
+        // (不能用 strstr 猜,结构体名里也可能含 dd/qq)。
+        IMP imp = NULL;
         if (enc && enc[0] == '{') {
-            IMP imp = strstr(enc, "dd")
-                ? (IMP)B5APrototypeModuleSizeCG
-                : (IMP)B5APrototypeModuleSizeInt;
+            const char *eq = strchr(enc, '=');
+            const char *close = eq ? strchr(eq, '}') : NULL;
+            if (eq && close) {
+                char fields[8] = {0};
+                NSUInteger n = 0;
+                for (const char *p = eq + 1; p < close; p++) {
+                    if (*p == '"') { // 跳过 "fieldName"
+                        p++;
+                        while (p < close && *p != '"') p++;
+                        continue;
+                    }
+                    if (n < sizeof(fields) - 1) fields[n++] = *p;
+                    else { n = sizeof(fields); break; }
+                }
+                if (n == 2 && fields[0] == 'q' && fields[1] == 'q')
+                    imp = (IMP)B5APrototypeModuleSizeInt;
+                else if (n == 2 && fields[0] == 'd' && fields[1] == 'd')
+                    imp = (IMP)B5APrototypeModuleSizeCG;
+            }
+        }
+        if (imp)
             B5ASwizzleOnce(instance, sel, imp,
                            &b5aOrigPrototypeModuleSize,
                            &b5aInstPrototypeModuleSize);
-        }
     }
     Class pocket = objc_getClass("CCUIHeaderPocketView");
     if (pocket) {
@@ -646,7 +748,7 @@ void MMInstallBatch5A(void) {
         B5AInstallNotiTapDelay();
         B5AInstallAlarmVibrate();
         B5AInstallHideAVControls();
-    } else if (B5AIsMobileTimer()) {
+    } else if (B5AIsMobileTimerd()) { // 只 mobiletimerd,不含时钟 App
         B5AInstallAlarmVibrate();
     }
 }

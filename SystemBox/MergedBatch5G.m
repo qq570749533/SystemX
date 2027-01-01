@@ -72,47 +72,75 @@ static NSString *MM5GString(id obj, SEL sel) {
     id v = MM5GMsg(obj, sel);
     return [v isKindOfClass:[NSString class]] ? v : nil;
 }
-// com.systembox 域数组键读写(AppLock 受保护列表)。读:域优先,
-// 文件兜底(jbroot 扫描同 MergedMore 写法);写:CFPreferences 域
-// + 同步。失败一律返回空集/忽略,绝不因此锁死用户。
-static NSArray<NSString *> *MM5GStringArrayPref(NSString *key) {
+// com.systembox 域数组键写(AppLock 受保护列表)。
+static void MM5GSetStringArrayPref(NSString *key, NSArray<NSString *> *value) {
+    CFPreferencesSetAppValue((__bridge CFStringRef)key,
+        (__bridge CFArrayRef)value, CFSTR("com.systembox"));
     CFPreferencesAppSynchronize(CFSTR("com.systembox"));
-    id v = CFBridgingRelease(CFPreferencesCopyAppValue(
-        (__bridge CFStringRef)key, CFSTR("com.systembox")));
-    if (![v isKindOfClass:[NSArray class]]) {
-        NSString *rel = @"/var/mobile/Library/Preferences/com.systembox.plist";
-        NSMutableArray<NSString *> *paths = [NSMutableArray array];
-        Dl_info info;
-        if (dladdr((void *)MMInstallBatch5G, &info) && info.dli_fname) {
-            NSString *image = @(info.dli_fname);
-            NSRange m = [image rangeOfString:@"/.jbroot-"];
-            if (m.location != NSNotFound) {
-                NSRange rest = NSMakeRange(m.location + 1,
-                    image.length - m.location - 1);
-                NSRange slash = [image rangeOfString:@"/" options:0 range:rest];
-                if (slash.location != NSNotFound)
-                    [paths addObject:[[image substringToIndex:slash.location]
-                        stringByAppendingString:rel]];
-            }
-        }
-        [paths addObject:[@"/var/jb" stringByAppendingString:rel]];
-        [paths addObject:rel];
-        for (NSString *path in paths) {
-            NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:path];
-            if ([d isKindOfClass:[NSDictionary class]]) { v = d[key]; break; }
-        }
-    }
-    if (![v isKindOfClass:[NSArray class]]) return @[];
+}
+
+// AppLock 受保护列表:com.systembox 域 appLockProtectedApps 优先
+// (键存在即认,含空数组=用户已清空,不回退);键缺失时回退读
+// 原版 plist(com.p2kdev.applock 域 protectedApps),免得原版
+// 已保护的 App 并入后全部失效。
+static NSArray<NSString *> *MM5GStringArrayFromDict(NSDictionary *d,
+                                                     NSString *key) {
+    id v = [d isKindOfClass:[NSDictionary class]] ? d[key] : nil;
+    if (![v isKindOfClass:[NSArray class]]) return nil;
     NSMutableArray<NSString *> *out = [NSMutableArray array];
     for (id item in (NSArray *)v)
         if ([item isKindOfClass:[NSString class]] && [(NSString *)item length])
             [out addObject:item];
     return out;
 }
-static void MM5GSetStringArrayPref(NSString *key, NSArray<NSString *> *value) {
-    CFPreferencesSetAppValue((__bridge CFStringRef)key,
-        (__bridge CFArrayRef)value, CFSTR("com.systembox"));
+static NSArray<NSString *> *MM5GAppLockProtectedApps(void) {
     CFPreferencesAppSynchronize(CFSTR("com.systembox"));
+    id v = CFBridgingRelease(CFPreferencesCopyAppValue(
+        (__bridge CFStringRef)kAppLockApps, CFSTR("com.systembox")));
+    if ([v isKindOfClass:[NSArray class]])
+        return MM5GStringArrayFromDict(@{kAppLockApps: v}, kAppLockApps) ?: @[];
+    // 域里没有再看 com.systembox 文件本身(沙盒/CFPrefs 读不到时)。
+    NSString *rel = @"/var/mobile/Library/Preferences/com.systembox.plist";
+    NSMutableArray<NSString *> *roots = [NSMutableArray array];
+    Dl_info info;
+    if (dladdr((void *)MMInstallBatch5G, &info) && info.dli_fname) {
+        NSString *image = @(info.dli_fname);
+        NSRange m = [image rangeOfString:@"/.jbroot-"];
+        if (m.location != NSNotFound) {
+            NSRange rest = NSMakeRange(m.location + 1,
+                image.length - m.location - 1);
+            NSRange slash = [image rangeOfString:@"/" options:0 range:rest];
+            if (slash.location != NSNotFound)
+                [roots addObject:[image substringToIndex:slash.location]];
+        }
+    }
+    [roots addObject:@"/var/jb"];
+    [roots addObject:@""];
+    for (NSString *root in roots) {
+        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:
+            [root stringByAppendingString:rel]];
+        NSArray<NSString *> *apps =
+            MM5GStringArrayFromDict(d, kAppLockApps);
+        if (apps) return apps;
+    }
+    // 回退原版:先 CFPreferences 域,再原 plist 文件。
+    CFPreferencesAppSynchronize(CFSTR("com.p2kdev.applock"));
+    v = CFBridgingRelease(CFPreferencesCopyAppValue(
+        CFSTR("protectedApps"), CFSTR("com.p2kdev.applock")));
+    if ([v isKindOfClass:[NSArray class]])
+        return MM5GStringArrayFromDict(@{@"protectedApps": v},
+                                       @"protectedApps") ?: @[];
+    NSString *origRel =
+        @"/var/mobile/Library/Preferences/com.p2kdev.applock.plist";
+    for (NSString *root in roots) {
+        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:
+            [root stringByAppendingString:origRel]];
+        NSArray<NSString *> *apps =
+            MM5GStringArrayFromDict(d, @"protectedApps")
+            ?: MM5GStringArrayFromDict(d, kAppLockApps);
+        if (apps) return apps;
+    }
+    return @[];
 }
 
 #pragma mark - 1. BoardSwipe(UIKit 进程)
@@ -120,49 +148,44 @@ static void MM5GSetStringArrayPref(NSString *key, NSArray<NSString *> *value) {
 // 手势目标单例类运行时创建,避免污染宿主类。
 static Class mm5gBoardHandlerClass;
 static id mm5gBoardHandler;
-static void MM5GBoardHaptic(void) {
-    if (!MMOn(kBoardHaptic)) return;
+static void MM5GBoardHaptic(UIImpactFeedbackStyle style) {
+    if (!MMOnDefaultOff(kBoardHaptic)) return;
     UIImpactFeedbackGenerator *gen =
-        [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        [[UIImpactFeedbackGenerator alloc] initWithStyle:style];
     [gen prepare];
     [gen impactOccurred];
 }
 static void MM5GBoardSwipeDown(id self, SEL _cmd, UISwipeGestureRecognizer *gesture) {
     if (!MMOnDefaultOff(kBoardSwipe)) return;
     if (gesture.state != UIGestureRecognizerStateRecognized) return;
-    MM5GBoardHaptic();
+    MM5GBoardHaptic(UIImpactFeedbackStyleMedium); // 下滑 Medium
     Class implCls = objc_getClass("UIKeyboardImpl");
     id impl = MM5GMsg(implCls, @selector(activeInstance));
-    if (impl && [impl respondsToSelector:@selector(dismissKeyboard)]) {
+    if (impl && [impl respondsToSelector:@selector(dismissKeyboard)])
         ((void (*)(id, SEL))objc_msgSend)(impl, @selector(dismissKeyboard));
-        return;
-    }
+    // dismiss 后再 endEditing:清第一响应者,防键盘收了焦点还在。
     UIWindow *window = gesture.view.window ?: [UIApplication sharedApplication].keyWindow;
     [window endEditing:YES];
 }
 static void MM5GBoardSwipeUp(id self, SEL _cmd, UISwipeGestureRecognizer *gesture) {
     if (!MMOnDefaultOff(kBoardSwipe) || !MMOnDefaultOff(kBoardSwitch)) return;
     if (gesture.state != UIGestureRecognizerStateRecognized) return;
-    MM5GBoardHaptic();
-    // 原版:上滑切换键盘,已装第三方输入法优先。activeInputModes
-    // 重排为第三方(com.apple.* 以外)在前、相对顺序不变,取当前
-    // 的下一个循环;取不到控制器时退回 advanceToNextInputMode。
-    Class ctrlCls = objc_getClass("UIInputModeController");
+    MM5GBoardHaptic(UIImpactFeedbackStyleLight); // 上滑 Light
+    // 原版:上滑切换键盘,按 activeInputModes 原序取当前的下一个
+    // 循环,不重排(第三方优先会打乱系统地球键顺序);取不到
+    // 控制器时退回 advanceToNextInputMode。
+    Class ctrlCls = objc_getClass("UIKeyboardInputModeController");
     id ctrl = MM5GMsg(ctrlCls, @selector(sharedInputModeController));
     NSArray *modes = MM5GMsg(ctrl, @selector(activeInputModes));
+    if (![modes isKindOfClass:[NSArray class]] || modes.count < 2)
+        modes = MM5GMsg(objc_getClass("UITextInputMode"),
+                        @selector(activeInputModes));
     id current = MM5GMsg(ctrl, @selector(currentInputMode));
     if (ctrl && [modes isKindOfClass:[NSArray class]] && modes.count > 1 &&
         [ctrl respondsToSelector:@selector(setCurrentInputMode:)]) {
-        NSMutableArray *ordered = [NSMutableArray array];
-        for (id mode in modes) {
-            NSString *identifier = MM5GString(mode, @selector(identifier)) ?: @"";
-            if (![identifier hasPrefix:@"com.apple."]) [ordered addObject:mode];
-        }
-        for (id mode in modes)
-            if (![ordered containsObject:mode]) [ordered addObject:mode];
-        NSUInteger idx = current ? [ordered indexOfObject:current] : NSNotFound;
-        id next = (idx == NSNotFound) ? ordered.firstObject
-                                      : ordered[(idx + 1) % ordered.count];
+        NSUInteger idx = current ? [modes indexOfObject:current] : NSNotFound;
+        id next = (idx == NSNotFound) ? modes.firstObject
+                                      : modes[(idx + 1) % modes.count];
         if (next && next != current) {
             ((void (*)(id, SEL, id))objc_msgSend)(ctrl,
                 @selector(setCurrentInputMode:), next);
@@ -191,13 +214,17 @@ static id MM5GBoardHandler(void) {
     });
     return mm5gBoardHandler;
 }
-// 给视图加/删本段手势(以 target 类识别,关时全移除恢复)。
+// 给视图加/删本段手势(以关联标记识别,关时全移除恢复)。
+// 禁止 valueForKey:@"target":UIGestureRecognizer 无此 KVC 键,
+// 裸取抛 NSUnknownKeyException,注销启动即崩循环(CI #192 实锤)。
+static const void *kMM5GBoardGestureMark = &kMM5GBoardGestureMark;
 static void MM5GBoardUpdateGestures(UIView *view, BOOL add) {
     if (!view) return;
     id handler = MM5GBoardHandler();
     if (!handler) return;
     for (UIGestureRecognizer *g in [view.gestureRecognizers copy])
-        if ([g valueForKey:@"target"] == handler) [view removeGestureRecognizer:g];
+        if (objc_getAssociatedObject(g, kMM5GBoardGestureMark))
+            [view removeGestureRecognizer:g];
     if (!add) return;
     for (NSNumber *dir in @[@(UISwipeGestureRecognizerDirectionDown),
                             @(UISwipeGestureRecognizerDirectionUp)]) {
@@ -211,6 +238,8 @@ static void MM5GBoardUpdateGestures(UIView *view, BOOL add) {
         g.cancelsTouchesInView = NO;
         g.delaysTouchesBegan = NO;
         g.delaysTouchesEnded = NO;
+        objc_setAssociatedObject(g, kMM5GBoardGestureMark, @YES,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [view addGestureRecognizer:g];
     }
 }
@@ -225,6 +254,33 @@ static void MM5GBoardScanWindows(BOOL add) {
         MM5GBoardUpdateGestures(window, add);
         for (UIView *sub in window.subviews) MM5GBoardUpdateGestures(sub, add);
     }
+}
+
+// 键盘窗口显隐时挂/卸手势:viewDidAppear 之外的主要入口,键盘
+// 窗口复用、子视图晚建时靠这里补挂(标记法识别,见上,勿改)。
+static IMP mm5gOrigRemoteSetHidden, mm5gOrigEffectsSetHidden;
+static void MM5GWindowSetHidden(id self, SEL _cmd, BOOL hidden, IMP orig) {
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, hidden);
+    if (![self isKindOfClass:[UIWindow class]]) return;
+    UIWindow *window = (UIWindow *)self;
+    BOOL add = !hidden && MMOnDefaultOff(kBoardSwipe);
+    MM5GBoardUpdateGestures(window, add);
+    for (UIView *sub in window.subviews) MM5GBoardUpdateGestures(sub, add);
+    if (add) { // 显示后子视图可能才建,下一轮再补挂一次
+        __weak UIWindow *weakWindow = window;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIWindow *w = weakWindow;
+            if (!w || w.hidden || !MMOnDefaultOff(kBoardSwipe)) return;
+            MM5GBoardUpdateGestures(w, YES);
+            for (UIView *sub in w.subviews) MM5GBoardUpdateGestures(sub, YES);
+        });
+    }
+}
+static void MM5GRemoteSetHidden(id self, SEL _cmd, BOOL hidden) {
+    MM5GWindowSetHidden(self, _cmd, hidden, mm5gOrigRemoteSetHidden);
+}
+static void MM5GEffectsSetHidden(id self, SEL _cmd, BOOL hidden) {
+    MM5GWindowSetHidden(self, _cmd, hidden, mm5gOrigEffectsSetHidden);
 }
 
 static IMP mm5gOrigViewDidAppear;
@@ -266,17 +322,45 @@ static BOOL MM5GPredictionVisible(id self, SEL _cmd, id delegate, id views) {
         ? ((BOOL (*)(id, SEL, id, id))mm5gOrigPredictionVisible)(self, _cmd, delegate, views)
         : NO;
 }
+static IMP mm5gOrigSuppressSoftwareKeyboard;
+static BOOL MM5GSuppressSoftwareKeyboard(id self, SEL _cmd) {
+    if (MM5GPredictionOn()) return NO; // 预测栏开时不抑制软件键盘
+    return mm5gOrigSuppressSoftwareKeyboard
+        ? ((BOOL (*)(id, SEL))mm5gOrigSuppressSoftwareKeyboard)(self, _cmd)
+        : NO;
+}
+static IMP mm5gOrigAutocorrectionController;
+static id MM5GAutocorrectionController(id self, SEL _cmd) {
+    id controller = mm5gOrigAutocorrectionController
+        ? ((id (*)(id, SEL))mm5gOrigAutocorrectionController)(self, _cmd)
+        : nil;
+    if (controller || !MM5GPredictionOn()) return controller;
+    // getter 可能因 traits 禁用预测而返 nil:直读 ivar 兜底,
+    // 不自造控制器对象(类/初始化方式未实锤,造错会崩)。
+    Ivar ivar = class_getInstanceVariable([self class],
+                                          "_autocorrectionController");
+    if (ivar) {
+        const char *type = ivar_getTypeEncoding(ivar);
+        if (type && type[0] == '@') {
+            @try { return object_getIvar(self, ivar); }
+            @catch (__unused NSException *e) { return nil; }
+        }
+    }
+    return nil;
+}
 static IMP mm5gOrigAutocorrectionType, mm5gOrigSetAutocorrectionType;
 static IMP mm5gOrigDisablePrediction, mm5gOrigSetDisablePrediction;
 static NSInteger MM5GAutocorrectionType(id self, SEL _cmd) {
-    if (MM5GPredictionOn()) return 1; // UITextAutocorrectionTypeYes
+    if (MM5GPredictionOn()) return 2; // UITextAutocorrectionTypeYes(1=No)
     return mm5gOrigAutocorrectionType
         ? ((NSInteger (*)(id, SEL))mm5gOrigAutocorrectionType)(self, _cmd) : 0;
 }
 static void MM5GSetAutocorrectionType(id self, SEL _cmd, NSInteger type) {
+    // setter 不强制改写为 Yes:原值照存(密码框等设 No 不被污染),
+    // 预测栏开时仅 getter 覆盖为 2。
     if (mm5gOrigSetAutocorrectionType)
         ((void (*)(id, SEL, NSInteger))mm5gOrigSetAutocorrectionType)(
-            self, _cmd, MM5GPredictionOn() ? 1 : type);
+            self, _cmd, type);
 }
 static BOOL MM5GDisablePrediction(id self, SEL _cmd) {
     if (MM5GPredictionOn()) return NO;
@@ -310,7 +394,21 @@ static void MM5GInstallBoardSwipe(void) {
                   (IMP)MM5GShowsCandidateInline, &mm5gOrigShowsCandidateInline);
         MMSwizzle(impl, @selector(candidateSelectionPredictionForTraits),
                   (IMP)MM5GCandidateSelection, &mm5gOrigCandidateSelection);
+        MMSwizzle(impl, NSSelectorFromString(@"_shouldSuppressSoftwareKeyboard"),
+                  (IMP)MM5GSuppressSoftwareKeyboard,
+                  &mm5gOrigSuppressSoftwareKeyboard);
+        MMSwizzle(impl, NSSelectorFromString(@"autocorrectionController"),
+                  (IMP)MM5GAutocorrectionController,
+                  &mm5gOrigAutocorrectionController);
     }
+    Class remoteWindow = objc_getClass("UIRemoteKeyboardWindow");
+    if (remoteWindow)
+        MMSwizzle(remoteWindow, @selector(setHidden:),
+                  (IMP)MM5GRemoteSetHidden, &mm5gOrigRemoteSetHidden);
+    Class effectsWindow = objc_getClass("UITextEffectsWindow");
+    if (effectsWindow)
+        MMSwizzle(effectsWindow, @selector(setHidden:),
+                  (IMP)MM5GEffectsSetHidden, &mm5gOrigEffectsSetHidden);
     Class predictionVC = objc_getClass("UIPredictionViewController");
     if (predictionVC)
         MMSwizzle(predictionVC, @selector(isVisibleForInputDelegate:inputViews:),
@@ -349,18 +447,6 @@ static void MM5GInstallPassBy(void) {
     if (cls)
         MMSwizzle(cls, @selector(_clearAuthenticationLockAssertion),
                   (IMP)MM5GClearAuthAssertion, &mm5gOrigClearAuthAssertion);
-    // 只在开->关转换时主动清除一次,ctor/重试/任意偏好变更不清
-    static BOOL mm5gPassByWasOn = NO;
-    BOOL passByOn = MMOnDefaultOff(kPassBy);
-    BOOL passByTurnedOff = mm5gPassByWasOn && !passByOn;
-    mm5gPassByWasOn = passByOn;
-    if (passByTurnedOff && mm5gOrigClearAuthAssertion && cls) {
-        SEL shared = NSSelectorFromString(@"sharedInstance");
-        id mgr = [cls respondsToSelector:shared]
-            ? ((id (*)(id, SEL))objc_msgSend)(cls, shared) : nil;
-        if (mgr) ((void (*)(id, SEL))mm5gOrigClearAuthAssertion)(
-            mgr, @selector(_clearAuthenticationLockAssertion));
-    }
 }
 
 #pragma mark - 3. AppLock(SpringBoard,默认关/失败放行)
@@ -380,7 +466,30 @@ static BOOL MM5GAppLockExempt(NSString *bundleID) {
 }
 static BOOL MM5GAppLockIsProtected(NSString *bundleID) {
     if (MM5GAppLockExempt(bundleID)) return NO;
-    return [MM5GStringArrayPref(kAppLockApps) containsObject:bundleID];
+    return [MM5GAppLockProtectedApps() containsObject:bundleID];
+}
+// 认证理由尽量用 App 显示名,取不到才退 bundle id。
+static NSString *MM5GAppLockDisplayName(NSString *bundleID) {
+    if (!bundleID.length) return bundleID ?: @"";
+    @try {
+        Class ctrlCls = objc_getClass("SBApplicationController");
+        id ctrl = MM5GMsg(ctrlCls, @selector(sharedInstance));
+        SEL appSel = NSSelectorFromString(@"applicationWithBundleIdentifier:");
+        id app = (ctrl && [ctrl respondsToSelector:appSel])
+            ? ((id (*)(id, SEL, id))objc_msgSend)(ctrl, appSel, bundleID)
+            : nil;
+        NSString *name = MM5GString(app, @selector(displayName));
+        if (name.length) return name;
+        Class proxyCls = objc_getClass("LSApplicationProxy");
+        SEL proxySel = NSSelectorFromString(@"applicationProxyForIdentifier:");
+        id proxy = (proxyCls && [proxyCls respondsToSelector:proxySel])
+            ? ((id (*)(id, SEL, id))objc_msgSend)(proxyCls, proxySel, bundleID)
+            : nil;
+        name = MM5GString(proxy, @selector(localizedName))
+            ?: MM5GString(proxy, @selector(localizedShortName));
+        if (name.length) return name;
+    } @catch (__unused NSException *e) {}
+    return bundleID;
 }
 // LA 认证:先生物识别(policy 1),不可用再设备密码(policy 2),
 // 都不可用/框架缺失 -> completion(YES) 失败放行,绝不锁死;
@@ -408,17 +517,14 @@ static void MM5GAppLockAuthenticate(NSString *reason,
     }
     if (!can) { completion(YES); return; }
     __block BOOL replied = NO;
-    __block id retainedCtx = ctx; // 强持有到回调,防 ARC 提前释放取消认证
     void (^reply)(BOOL, NSError *) = ^(BOOL success, NSError *error) {
-        retainedCtx = nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (replied) return;
             replied = YES;
             // 生物识别锁定/未录入/不可用等系统性失败放行;
             // 仅用户取消(-2)/认证失败(-1)保持拦截。
-            // 仅框架不可用类(-6/-7/-8)放行防锁死;取消/失败/锁定保持拦截
             BOOL failOpen = !success && error &&
-                (error.code == -6 || error.code == -7);
+                error.code != -1 && error.code != -2;
             completion(success || failOpen);
         });
     };
@@ -429,8 +535,7 @@ static void MM5GAppLockAuthenticate(NSString *reason,
                    dispatch_get_main_queue(), ^{
         if (replied) return;
         replied = YES;
-        retainedCtx = nil;
-        completion(NO); // 超时保持拦截,不记已解锁
+        completion(YES);
     });
 }
 static void MM5GAppLockSuspendFrontmost(void) {
@@ -494,15 +599,19 @@ static BOOL MM5GActivateShortcut(id self, SEL _cmd, id shortcut,
         !MM5GAppLockExempt(bundleID)) {
         BOOL protectedApp = MM5GAppLockIsProtected(bundleID);
         void (^toggle)(void) = ^{
+            // 以回退合并后的列表为基线写回,原版已保护的不丢。
             NSMutableArray<NSString *> *apps =
-                [MM5GStringArrayPref(kAppLockApps) mutableCopy];
+                [MM5GAppLockProtectedApps() mutableCopy];
             if (protectedApp) [apps removeObject:bundleID];
             else if (![apps containsObject:bundleID]) [apps addObject:bundleID];
             MM5GSetStringArrayPref(kAppLockApps, apps);
             if (!protectedApp) [MM5GAppLockUnlocked() removeObject:bundleID];
         };
         if (protectedApp) // 取消保护需认证(同原版),失败放行见上
-            MM5GAppLockAuthenticate(@"取消保护需要面容ID", ^(BOOL success) {
+            MM5GAppLockAuthenticate(
+                [NSString stringWithFormat:@"取消保护 %@ 需要面容ID",
+                     MM5GAppLockDisplayName(bundleID)],
+                ^(BOOL success) {
                 if (success) toggle();
             });
         else
@@ -541,10 +650,9 @@ static IMP mm5gOrigSetCurrentTransaction;
 static void MM5GSetCurrentTransaction(id self, SEL _cmd, id transaction) {
     NSString *bundleID = MMOnDefaultOff(kAppLock)
         ? MM5GAppLockBundleIDFromTransaction(transaction) : nil;
-    if (bundleID && [mm5gAppLockPending isEqualToString:bundleID])
-        return; // 认证中同 App 再来:丢弃,绝不放行
     if (!bundleID || !MM5GAppLockIsProtected(bundleID) ||
-        [MM5GAppLockUnlocked() containsObject:bundleID]) {
+        [MM5GAppLockUnlocked() containsObject:bundleID] ||
+        [mm5gAppLockPending isEqualToString:bundleID]) {
         if (mm5gOrigSetCurrentTransaction)
             ((void (*)(id, SEL, id))mm5gOrigSetCurrentTransaction)(self, _cmd, transaction);
         return;
@@ -554,11 +662,12 @@ static void MM5GSetCurrentTransaction(id self, SEL _cmd, id transaction) {
     // 失败保持拦截,系统性失败/超时放行(见 Authenticate)。
     mm5gAppLockPending = [bundleID copy];
     MM5GAppLockSuspendFrontmost();
-    NSString *reason = [NSString stringWithFormat:@"打开 %@ 需要面容ID", bundleID];
+    NSString *reason = [NSString stringWithFormat:@"打开 %@ 需要面容ID",
+                        MM5GAppLockDisplayName(bundleID)];
     MM5GAppLockAuthenticate(reason, ^(BOOL success) {
         BOOL wasPending = [mm5gAppLockPending isEqualToString:bundleID];
         if (wasPending) mm5gAppLockPending = nil;
-        if (!success || !wasPending || !MMOnDefaultOff(kAppLock)) return;
+        if (!success) return;
         [MM5GAppLockUnlocked() addObject:bundleID];
         if (transaction && mm5gOrigSetCurrentTransaction) {
             ((void (*)(id, SEL, id))mm5gOrigSetCurrentTransaction)(

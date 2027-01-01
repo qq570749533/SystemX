@@ -73,7 +73,93 @@ static id MM5EShared(Class cls) {
 static id MM5EIvar(id obj, const char *name) {
     if (!obj || !name) return nil;
     Ivar ivar = class_getInstanceVariable([obj class], name);
-    return ivar ? object_getIvar(obj, ivar) : nil;
+    if (!ivar) return nil;
+    // 类型校验:只读对象型 ivar(@ 开头),标量/结构体误读会把
+    // 原始值当指针 retain 直接崩。
+    const char *type = ivar_getTypeEncoding(ivar);
+    if (!type || type[0] != '@') return nil;
+    return object_getIvar(obj, ivar);
+}
+// 方法 type encoding 解析:跳过限定符/偏移,逐个取类型 token
+// (结构体/联合体整段取)。返回 token 数组,首个为返回类型,
+// 其后依次 self/_cmd/显式参数;解析失败返回 nil。
+static NSArray<NSString *> *MM5EEncodingTokens(const char *enc) {
+    if (!enc) return nil;
+    NSMutableArray<NSString *> *tokens = [NSMutableArray array];
+    const char *p = enc;
+    while (*p) {
+        while (*p == 'r' || *p == 'n' || *p == 'N' || *p == 'o' ||
+               *p == 'O' || *p == 'R' || *p == 'V' || *p == 'A')
+            p++;
+        if (!*p) break;
+        const char *start = p;
+        if (*p == '{' || *p == '(') {
+            char open = *p, close = (*p == '{') ? '}' : ')';
+            int depth = 0;
+            while (*p) {
+                if (*p == open) depth++;
+                else if (*p == close && --depth == 0) { p++; break; }
+                p++;
+            }
+            if (depth != 0) return nil;
+        } else if (*p == '@' && p[1] == '"') {
+            p += 2;
+            while (*p && *p != '"') p++;
+            if (*p == '"') p++;
+            [tokens addObject:@"@"];
+            while (*p >= '0' && *p <= '9') p++;
+            continue;
+        } else if (*p == '@' && p[1] == '?') {
+            p += 2;
+        } else if (*p == '^') {
+            p++;
+            if (*p == '{' || *p == '(') {
+                char open = *p, close = (*p == '{') ? '}' : ')';
+                int depth = 0;
+                while (*p) {
+                    if (*p == open) depth++;
+                    else if (*p == close && --depth == 0) { p++; break; }
+                    p++;
+                }
+                if (depth != 0) return nil;
+            } else if (*p) {
+                p++;
+            }
+        } else {
+            p++;
+        }
+        [tokens addObject:[[NSString alloc]
+            initWithBytes:start length:(NSUInteger)(p - start)
+                 encoding:NSUTF8StringEncoding]];
+        while (*p >= '0' && *p <= '9') p++;
+    }
+    return tokens.count >= 3 ? tokens : nil;
+}
+// 完整签名校验:expected[0]=返回类型,其后为显式参数类型
+// (self/_cmd 由本函数补 @/:);BOOL 接受 B/c 两种编码。
+static BOOL MM5ESignatureMatches(Class cls, SEL sel,
+                                 NSArray<NSString *> *expected) {
+    if (!cls || !sel || !expected.count) return NO;
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return NO;
+    NSArray<NSString *> *tokens =
+        MM5EEncodingTokens(method_getTypeEncoding(m));
+    if (tokens.count != expected.count + 2) return NO;
+    if (![tokens[1] isEqualToString:@"@"] ||
+        ![tokens[2] isEqualToString:@":"])
+        return NO;
+    for (NSUInteger i = 0; i < expected.count; i++) {
+        NSString *want = expected[i];
+        NSString *got = tokens[i == 0 ? 0 : i + 2];
+        if ([want isEqualToString:@"B"] &&
+            ([got isEqualToString:@"B"] || [got isEqualToString:@"c"]))
+            continue;
+        if ([want isEqualToString:@"@"] &&
+            [got hasPrefix:@"@"])
+            continue;
+        if (![got isEqualToString:want]) return NO;
+    }
+    return YES;
 }
 
 // 当前 jbroot 前缀(dladdr 推导,同 MergedMore/Batch4 写法),无则 nil。
@@ -177,101 +263,61 @@ static NSString *MM5EText(NSString *key) {
 
 #pragma mark - 1. HideSerialNumber(仅 Preferences)
 // PSGAboutController tableView:cellForRowAtIndexPath: 按
-// specifier.identifier 替换 detail;BatteryHealthUIController 最大
-// 容量;PSGSWVersionDetailCell 标题/摘要;PSGResetPrefController
-// fullErase 行手势 + deviceFullErase: 拦截弹菜单。
-// identifier 别名表 approx:关于页 specifier 多为程序化创建,
-// identifier 命名各 iOS 版本不一,故精确别名 + 归一化关键词兜底;
-// 匹配不到就不替换(不误伤)。WARRANTY 为任务给定 identifier。
+// specifier.identifier 精确表替换 detail(无关键词/归一化兜底,
+// 表外 identifier 一律不替换,防误伤);BatteryHealthUIController
+// 最大容量;PSGSWVersionDetailCell 标题/摘要只钩 getter;
+// PSGResetOrEraseListController fullErase 行 tap 手势 +
+// PSGResetPrefChildViewController deviceFullErase: 拦截弹菜单。
 
 static IMP mm5eOrigAboutCell;
 static IMP mm5eOrigBatteryCell;
 static IMP mm5eOrigResetCell;
+static IMP mm5eOrigEraseListCell;
 static IMP mm5eOrigDeviceFullErase;
-static IMP mm5eOrigSWTitleSetter, mm5eOrigSWTitleGetter;
-static IMP mm5eOrigSWSummarySetter, mm5eOrigSWSummaryGetter;
+static IMP mm5eOrigSWTitleGetter;
+static IMP mm5eOrigSWSummaryGetter;
 
-// identifier(小写去非字母数字) -> hs 文本键。
-static NSDictionary<NSString *, NSString *> *MM5EAboutAliases(void) {
-    static NSDictionary *aliases;
+// 精确 identifier -> hs 文本键全表(大小写/标点敏感,逐字匹配;
+// 无归一化、无关键词兜底,表外不替换)。双卡机型蜂窝项带
+// .1/.2 后缀分别成行,两行同键。WARRANTY_DESCRIPTION 为
+// 保修行(text=hsWarrantyTxt/detail=hsWarrantyDate 双替换,
+// 由调用方特判),表中映射到 hsWarrantyDate 仅作占位识别。
+static NSDictionary<NSString *, NSString *> *MM5EAboutTable(void) {
+    static NSDictionary *table;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        aliases = @{
-            @"name": @"hsDeviceName", @"devicename": @"hsDeviceName",
-            @"device": @"hsDeviceName",
-            @"softwareversion": @"hsSoftware", @"version": @"hsSoftware",
-            @"iosversion": @"hsSoftware", @"software": @"hsSoftware",
-            @"modelname": @"hsModelName", @"model": @"hsModelName",
-            @"modelnumber": @"hsModelNum", @"modelnum": @"hsModelNum",
-            @"serialnumber": @"hsSerialNum", @"serial": @"hsSerialNum",
-            @"serialnum": @"hsSerialNum",
-            @"network": @"hsNetwork",
-            @"songs": @"hsSongs", @"song": @"hsSongs",
-            @"videos": @"hsVideos", @"video": @"hsVideos",
-            @"photos": @"hsPhotos", @"photo": @"hsPhotos",
-            @"applications": @"hsApps", @"apps": @"hsApps",
-            @"application": @"hsApps",
-            @"capacity": @"hsCapacity", @"totalcapacity": @"hsCapacity",
-            @"available": @"hsAvailable",
-            @"availablecapacity": @"hsAvailable",
-            @"carrier": @"hsCarrier", @"carrierversion": @"hsCarrier",
-            @"wifiaddress": @"hsWifi", @"wifi": @"hsWifi",
-            @"wifimac": @"hsWifi",
-            @"bluetoothaddress": @"hsBluetooth",
-            @"bluetooth": @"hsBluetooth", @"bluetoothmac": @"hsBluetooth",
-            @"imei": @"hsIMEI", @"imei2": @"hsIMEI",
-            @"iccid": @"hsICCID", @"meid": @"hsMEID",
-            @"modemfirmware": @"hsModem", @"modem": @"hsModem",
-            @"baseband": @"hsModem",
-            @"eid": @"hsEID",
-            @"carrierlock": @"hsCarrierLock", @"simlock": @"hsCarrierLock",
-            @"lockstatus": @"hsCarrierLock",
-            @"warranty": @"hsWarrantyDate",
+        table = @{
+            @"NAME_CELL_ID": @"hsDeviceName",
+            @"SOFTWARE_VERSION": @"hsSoftware",
+            @"ProductModel": @"hsModelName",
+            @"MODEL_NUMBER": @"hsModelNum",
+            @"PartNumber": @"hsModelNum",
+            @"SerialNumber": @"hsSerialNum",
+            @"WARRANTY_DESCRIPTION": @"hsWarrantyDate",
+            @"NETWORK.1": @"hsNetwork", @"NETWORK.2": @"hsNetwork",
+            @"SONGS": @"hsSongs",
+            @"VIDEOS": @"hsVideos",
+            @"PHOTOS": @"hsPhotos",
+            @"APPLICATIONS": @"hsApps",
+            @"CAPACITY": @"hsCapacity",
+            @"AVAILABLE": @"hsAvailable",
+            @"CARRIER_VERSION.1": @"hsCarrier",
+            @"CARRIER_VERSION.2": @"hsCarrier",
+            @"MACAddress": @"hsWifi",
+            @"BluetoothAddress": @"hsBluetooth",
+            @"IMEI.1": @"hsIMEI", @"IMEI.2": @"hsIMEI",
+            @"ICCID.1": @"hsICCID", @"ICCID.2": @"hsICCID",
+            @"MEID": @"hsMEID",
+            @"ModemFirmware": @"hsModem",
+            @"EID": @"hsEID",
+            @"CARRIER_LOCK": @"hsCarrierLock",
         };
     });
-    return aliases;
+    return table;
 }
-static NSString *MM5ENormalizeID(NSString *identifier) {
-    if (![identifier isKindOfClass:[NSString class]]) return @"";
-    NSMutableString *out = [NSMutableString string];
-    NSString *lower = identifier.lowercaseString;
-    for (NSUInteger i = 0; i < lower.length; i++) {
-        unichar c = [lower characterAtIndex:i];
-        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
-            [out appendFormat:@"%C", c];
-    }
-    return out;
-}
-// identifier -> hs 键;WARRANTY 单独由调用方处理 text/detail 双替换。
 static NSString *MM5EAboutKeyForIdentifier(NSString *identifier) {
-    NSString *norm = MM5ENormalizeID(identifier);
-    if (!norm.length) return nil;
-    NSString *key = MM5EAboutAliases()[norm];
-    if (key) return key;
-    // 关键词兜底(顺序敏感:先具体后宽泛,防 model 吞 modelnumber)。
-    static NSArray<NSArray<NSString *> *> *rules;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        rules = @[
-            @[@"serial", @"hsSerialNum"], @[@"imei", @"hsIMEI"],
-            @[@"iccid", @"hsICCID"], @[@"meid", @"hsMEID"],
-            @[@"carrierlock", @"hsCarrierLock"],
-            @[@"modelnumber", @"hsModelNum"],
-            @[@"modelname", @"hsModelName"],
-            @[@"software", @"hsSoftware"], @[@"version", @"hsSoftware"],
-            @[@"devicename", @"hsDeviceName"],
-            @[@"wifi", @"hsWifi"], @[@"bluetooth", @"hsBluetooth"],
-            @[@"modem", @"hsModem"], @[@"baseband", @"hsModem"],
-            @[@"capacity", @"hsCapacity"], @[@"available", @"hsAvailable"],
-            @[@"carrier", @"hsCarrier"], @[@"network", @"hsNetwork"],
-            @[@"song", @"hsSongs"], @[@"video", @"hsVideos"],
-            @[@"photo", @"hsPhotos"], @[@"application", @"hsApps"],
-            @[@"eid", @"hsEID"], @[@"model", @"hsModelName"],
-        ];
-    });
-    for (NSArray<NSString *> *rule in rules)
-        if ([norm containsString:rule[0]]) return rule[1];
-    return nil;
+    if (![identifier isKindOfClass:[NSString class]]) return nil;
+    return MM5EAboutTable()[identifier];
 }
 // 取 cell 对应 specifier:PSTableCell.specifier 优先,其次控制器
 // specifierAtIndexPath:(PSListController 私有,动态调用)。
@@ -301,8 +347,8 @@ static UITableViewCell *MM5EAboutCell(id self, SEL _cmd,
     id specifier = MM5ESpecifierForCell(self, cell, indexPath);
     NSString *identifier = MM5ESpecifierIdentifier(specifier);
     BOOL hideAll = MMOnDefaultOff(kMM5EHideSerialHideAll);
-    if ([MM5ENormalizeID(identifier) isEqualToString:@"warranty"]) {
-        // WARRANTY:text=hsWarrantyTxt,detail=hsWarrantyDate,
+    if ([identifier isEqualToString:@"WARRANTY_DESCRIPTION"]) {
+        // WARRANTY_DESCRIPTION:text=hsWarrantyTxt,detail=hsWarrantyDate,
         // 各自缺省不替换;hideAll 全空格。
         if (hideAll) {
             cell.textLabel.text = @" ";
@@ -334,15 +380,23 @@ static UITableViewCell *MM5EBatteryCell(id self, SEL _cmd,
               self, _cmd, tableView, indexPath)
         : nil;
     if (!cell || !MMOnDefaultOff(kMM5EHideSerial)) return cell;
-    // 最大容量行:identifier 含 maximumcapacity/maxcapacity,或标题
-    // 含「最大容量」/Maximum Capacity(approx 双判)。
+    // 最大容量行:精确 identifier 表,或标题逐字相等(无关键词)。
     id specifier = MM5ESpecifierForCell(self, cell, indexPath);
-    NSString *norm = MM5ENormalizeID(MM5ESpecifierIdentifier(specifier));
+    NSString *identifier = MM5ESpecifierIdentifier(specifier);
     NSString *title = cell.textLabel.text ?: @"";
-    BOOL isMax = [norm containsString:@"maximumcapacity"] ||
-                 [norm containsString:@"maxcapacity"] ||
-                 [title containsString:@"最大容量"] ||
-                 [title.lowercaseString containsString:@"maximum capacity"];
+    static NSSet<NSString *> *maxIDs;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        maxIDs = [NSSet setWithArray:@[
+            @"MAXIMUM_CAPACITY", @"MaximumCapacity",
+            @"BATTERY_HEALTH_MAXIMUM_CAPACITY",
+            @"BatteryHealthMaximumCapacity",
+        ]];
+    });
+    BOOL isMax = identifier && [maxIDs containsObject:identifier];
+    if (!isMax)
+        isMax = [title isEqualToString:@"最大容量"] ||
+                [title isEqualToString:@"Maximum Capacity"];
     if (!isMax) return cell;
     if (MMOnDefaultOff(kMM5EHideSerialHideAll)) {
         cell.detailTextLabel.text = @" ";
@@ -358,16 +412,9 @@ static UITableViewCell *MM5EBatteryCell(id self, SEL _cmd,
 }
 
 // PSGSWVersionDetailCell:titleLabelString=hsVersion,
-// releaseNotesSummaryString=hsSummary。setter 拦截替换 + getter
-// 兜底(值在 hook 安装前已设时 getter 仍返回替换值)。
-static void MM5ESWTitleSetter(id self, SEL _cmd, NSString *value) {
-    if (MMOnDefaultOff(kMM5EHideSerial)) {
-        NSString *replacement = MM5EText(@"hsVersion");
-        if (replacement) value = replacement;
-    }
-    if (mm5eOrigSWTitleSetter)
-        ((void (*)(id, SEL, id))mm5eOrigSWTitleSetter)(self, _cmd, value);
-}
+// releaseNotesSummaryString=hsSummary。只钩 getter(不钩 setter:
+// setter 拦截会把替换值写回存储,关开关后仍残留假值;getter
+// 替换不落盘,关开关即恢复原值)。
 static NSString *MM5ESWTitleGetter(id self, SEL _cmd) {
     if (MMOnDefaultOff(kMM5EHideSerial)) {
         NSString *replacement = MM5EText(@"hsVersion");
@@ -376,14 +423,6 @@ static NSString *MM5ESWTitleGetter(id self, SEL _cmd) {
     return mm5eOrigSWTitleGetter
         ? ((NSString * (*)(id, SEL))mm5eOrigSWTitleGetter)(self, _cmd)
         : nil;
-}
-static void MM5ESWSummarySetter(id self, SEL _cmd, NSString *value) {
-    if (MMOnDefaultOff(kMM5EHideSerial)) {
-        NSString *replacement = MM5EText(@"hsSummary");
-        if (replacement) value = replacement;
-    }
-    if (mm5eOrigSWSummarySetter)
-        ((void (*)(id, SEL, id))mm5eOrigSWSummarySetter)(self, _cmd, value);
 }
 static NSString *MM5ESWSummaryGetter(id self, SEL _cmd) {
     if (MMOnDefaultOff(kMM5EHideSerial)) {
@@ -395,11 +434,13 @@ static NSString *MM5ESWSummaryGetter(id self, SEL _cmd) {
         : nil;
 }
 
-// PSGResetPrefController:fullErase 行加手势 + deviceFullErase: 拦截,
-// 两类入口都弹 actionSheet 标题「隐藏序列号」:activation 开时有
+// 抹掉入口:PSGResetOrEraseListController 的 fullErase 行加 tap
+// 手势(cancelsTouchesInView 吞掉行选中,防与原抹掉确认双弹),
+// PSGResetPrefChildViewController deviceFullErase: 拦截兜底
+// (手势未装上/程序化触发时仍弹菜单不真抹)。两类入口都弹
+// actionSheet 标题「隐藏序列号」带 message:activation 开时有
 // 「进入激活模式」(删 purplebuddy plist + 用户空间重启),恒有
-// 「用户空间重启」/「取消」。手势用长按(approx,原版触发方式未
-// 给定;长按不干扰原行点击进入抹掉确认)。
+// 「用户空间重启」/「取消」。
 static void MM5EUserspaceReboot(void) {
     // launchctl 候选路径:jbroot / /var/jb / /usr/bin / /bin。
     for (NSString *posix in @[@"/usr/bin/launchctl", @"/bin/launchctl"]) {
@@ -428,7 +469,8 @@ static void MM5EShowHideSerialSheet(UIViewController *presenter,
     if (!presenter) return;
     UIAlertController *sheet = [UIAlertController
         alertControllerWithTitle:@"隐藏序列号"
-                         message:nil
+                         message:@"抹掉入口已被隐藏序列号接管，"
+                                  @"选择要执行的操作。"
                   preferredStyle:UIAlertControllerStyleActionSheet];
     if (MMOnDefaultOff(kMM5EHideSerialActivation)) {
         [sheet addAction:[UIAlertAction
@@ -460,23 +502,32 @@ static void MM5EShowHideSerialSheet(UIViewController *presenter,
 }
 static char kMM5EFullEraseGestureKey;
 static void MM5EFullEraseGesture(id self, SEL _cmd,
-                                 UILongPressGestureRecognizer *gesture) {
-    if (gesture.state != UIGestureRecognizerStateBegan) return;
+                                 UITapGestureRecognizer *gesture) {
+    if (gesture.state != UIGestureRecognizerStateEnded) return;
     if (!MMOnDefaultOff(kMM5EHideSerial)) return;
     MM5EShowHideSerialSheet((UIViewController *)self, gesture.view);
 }
 static BOOL MM5EIsFullEraseRow(id controller, UITableViewCell *cell,
                                NSIndexPath *indexPath) {
     id specifier = MM5ESpecifierForCell(controller, cell, indexPath);
-    NSString *norm = MM5ENormalizeID(MM5ESpecifierIdentifier(specifier));
-    if ([norm containsString:@"fullerase"] ||
-        [norm containsString:@"eraseall"] ||
-        [norm isEqualToString:@"erase"])
-        return YES;
-    NSString *title = cell.textLabel.text ?: @"";
-    return [title containsString:@"抹掉所有内容"] ||
-           [title.lowercaseString
-               containsString:@"erase all content"];
+    // 精确 identifier(与 keepmyjb 移除项同名),无标题关键词兜底。
+    return [MM5ESpecifierIdentifier(specifier)
+        isEqualToString:@"fullErase"];
+}
+static UITableViewCell *MM5EAttachFullEraseTap(
+    id controller, UITableViewCell *cell, NSIndexPath *indexPath) {
+    if (!cell || !MMOnDefaultOff(kMM5EHideSerial)) return cell;
+    if (!MM5EIsFullEraseRow(controller, cell, indexPath)) return cell;
+    if (objc_getAssociatedObject(cell, &kMM5EFullEraseGestureKey))
+        return cell; // 已加过,防 cell 复用叠加手势
+    UITapGestureRecognizer *gesture = [[UITapGestureRecognizer alloc]
+        initWithTarget:controller
+                action:@selector(mm5e_fullEraseGesture:)];
+    gesture.cancelsTouchesInView = YES; // 吞选中,防双弹抹掉确认
+    [cell addGestureRecognizer:gesture];
+    objc_setAssociatedObject(cell, &kMM5EFullEraseGestureKey, gesture,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return cell;
 }
 static UITableViewCell *MM5EResetCell(id self, SEL _cmd,
                                       UITableView *tableView,
@@ -485,22 +536,19 @@ static UITableViewCell *MM5EResetCell(id self, SEL _cmd,
         ? ((UITableViewCell * (*)(id, SEL, id, id))mm5eOrigResetCell)(
               self, _cmd, tableView, indexPath)
         : nil;
-    if (!cell || !MMOnDefaultOff(kMM5EHideSerial)) return cell;
-    if (!MM5EIsFullEraseRow(self, cell, indexPath)) return cell;
-    if (objc_getAssociatedObject(cell, &kMM5EFullEraseGestureKey))
-        return cell; // 已加过,防 cell 复用叠加手势
-    UILongPressGestureRecognizer *gesture =
-        [[UILongPressGestureRecognizer alloc]
-            initWithTarget:self
-                    action:@selector(mm5e_fullEraseGesture:)];
-    gesture.minimumPressDuration = 0.5;
-    [cell addGestureRecognizer:gesture];
-    objc_setAssociatedObject(cell, &kMM5EFullEraseGestureKey, gesture,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    return cell;
+    return MM5EAttachFullEraseTap(self, cell, indexPath);
 }
-// deviceFullErase:(approx 签名 id specifier):开启时拦截弹菜单,
-// 不走原抹掉流程;关闭走原逻辑。
+static UITableViewCell *MM5EEraseListCell(id self, SEL _cmd,
+                                          UITableView *tableView,
+                                          NSIndexPath *indexPath) {
+    UITableViewCell *cell = mm5eOrigEraseListCell
+        ? ((UITableViewCell * (*)(id, SEL, id, id))mm5eOrigEraseListCell)(
+              self, _cmd, tableView, indexPath)
+        : nil;
+    return MM5EAttachFullEraseTap(self, cell, indexPath);
+}
+// PSGResetPrefChildViewController deviceFullErase:(签名
+// v@:@,装前校验):开启时拦截弹菜单,不走原抹掉流程;关闭走原逻辑。
 static void MM5EDeviceFullErase(id self, SEL _cmd, id specifier) {
     if (MMOnDefaultOff(kMM5EHideSerial)) {
         MM5EShowHideSerialSheet((UIViewController *)self, nil);
@@ -513,6 +561,17 @@ static void MM5EDeviceFullErase(id self, SEL _cmd, id specifier) {
 
 static void MM5EInstallHideSerial(void) {
     if (![MMBundleID() isEqualToString:@"com.apple.Preferences"]) return;
+    // Battery 段类在 PreferenceBundle 里晚加载:监听 bundle 加载
+    // 补装(只注册一次;通知到达时整段重试,各 swizzle 幂等)。
+    static dispatch_once_t bundleOnce;
+    dispatch_once(&bundleOnce, ^{
+        [[NSNotificationCenter defaultCenter]
+            addObserverForName:NSBundleDidLoadNotification object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(__unused NSNotification *note) {
+                        MM5EInstallHideSerial();
+                    }];
+    });
     Class about = objc_getClass("PSGAboutController");
     if (about)
         MMSwizzle(about,
@@ -525,16 +584,18 @@ static void MM5EInstallHideSerial(void) {
                   (IMP)MM5EBatteryCell, &mm5eOrigBatteryCell);
     Class swCell = objc_getClass("PSGSWVersionDetailCell");
     if (swCell) {
-        MMSwizzle(swCell, NSSelectorFromString(@"setTitleLabelString:"),
-                  (IMP)MM5ESWTitleSetter, &mm5eOrigSWTitleSetter);
-        MMSwizzle(swCell, NSSelectorFromString(@"titleLabelString"),
-                  (IMP)MM5ESWTitleGetter, &mm5eOrigSWTitleGetter);
-        MMSwizzle(swCell,
-                  NSSelectorFromString(@"setReleaseNotesSummaryString:"),
-                  (IMP)MM5ESWSummarySetter, &mm5eOrigSWSummarySetter);
-        MMSwizzle(swCell,
-                  NSSelectorFromString(@"releaseNotesSummaryString"),
-                  (IMP)MM5ESWSummaryGetter, &mm5eOrigSWSummaryGetter);
+        // 只钩 getter,不钩 setter(见上方说明)。
+        if (MM5ESignatureMatches(swCell,
+                NSSelectorFromString(@"titleLabelString"), @[@"@"]))
+            MMSwizzle(swCell, NSSelectorFromString(@"titleLabelString"),
+                      (IMP)MM5ESWTitleGetter, &mm5eOrigSWTitleGetter);
+        if (MM5ESignatureMatches(swCell,
+                NSSelectorFromString(@"releaseNotesSummaryString"),
+                @[@"@"]))
+            MMSwizzle(swCell,
+                      NSSelectorFromString(@"releaseNotesSummaryString"),
+                      (IMP)MM5ESWSummaryGetter,
+                      &mm5eOrigSWSummaryGetter);
     }
     Class reset = objc_getClass("PSGResetPrefController");
     if (reset) {
@@ -543,20 +604,37 @@ static void MM5EInstallHideSerial(void) {
         MMSwizzle(reset,
                   @selector(tableView:cellForRowAtIndexPath:),
                   (IMP)MM5EResetCell, &mm5eOrigResetCell);
-        MMSwizzle(reset, NSSelectorFromString(@"deviceFullErase:"),
-                  (IMP)MM5EDeviceFullErase, &mm5eOrigDeviceFullErase);
     }
-    // 私有类可能晚加载:未装上的段靠宿主延迟重试 MMInstallBatch5E
-    // 补装(MMSwizzle 幂等,重复调用无副作用)。
+    // iOS16 抹掉列表页:fullErase 行 tap 手势在此类 cell 上。
+    Class eraseList = objc_getClass("PSGResetOrEraseListController");
+    if (eraseList) {
+        MMAddMethod(eraseList, @selector(mm5e_fullEraseGesture:),
+                    (IMP)MM5EFullEraseGesture, "v@:@");
+        MMSwizzle(eraseList,
+                  @selector(tableView:cellForRowAtIndexPath:),
+                  (IMP)MM5EEraseListCell, &mm5eOrigEraseListCell);
+    }
+    // 真正执行抹掉的 deviceFullErase: 在 Child 类上拦截。
+    Class resetChild = objc_getClass("PSGResetPrefChildViewController");
+    if (resetChild &&
+        MM5ESignatureMatches(resetChild,
+            NSSelectorFromString(@"deviceFullErase:"), @[@"v", @"@"]))
+        MMSwizzle(resetChild, NSSelectorFromString(@"deviceFullErase:"),
+                  (IMP)MM5EDeviceFullErase, &mm5eOrigDeviceFullErase);
+    // 私有类可能晚加载:未装上的段靠 bundle 监听 + 宿主延迟重试
+    // MMInstallBatch5E 补装(MMSwizzle 幂等,重复调用无副作用)。
 }
 
 #pragma mark - 2. LiquidSiri(简化版,SpringBoard + SiriViewService)
 // 简化版注明:原版液态 Siri 的完整流体/折射效果未复刻;此处只在
 // SiriUIBackgroundBlurViewController viewDidAppear: 时叠加全屏边缘
 // 发光(边框渐变 layer + 脉冲动画),保留原生球不改;viewWillDisappear
-// 移除。SUICOrbView setPowerLevel: 存电平调发光强度(approx 签名
-// float,电平归一化钳制 0-1;若真机签名为 double 需改一处)。
-// 发光视图不拦截触摸(userInteractionEnabled=NO)。
+// 移除。SUICOrbView setPowerLevel: 存电平调发光强度,装前按
+// type encoding 校验参数型:f 走 float IMP、d 走 double IMP,
+// 其它编码不装(防标量 ABI 错位)。进程分流:SpringBoard 侧
+// Siri 界面类在 SystemUI 框架,SiriViewService 侧在 SiriUI/
+// SiriUICore 框架,按进程 dlopen 对应框架后再取类;框架晚加载
+// 靠 bundle 监听补装。发光视图不拦截触摸。
 
 static IMP mm5eOrigSiriDidAppear;
 static IMP mm5eOrigSiriWillDisappear;
@@ -682,60 +760,114 @@ static void MM5ESiriWillDisappear(id self, SEL _cmd, BOOL animated) {
         ((void (*)(id, SEL, BOOL))mm5eOrigSiriWillDisappear)(self, _cmd,
                                                              animated);
 }
-static void MM5EOrbSetPowerLevel(id self, SEL _cmd, float level) {
+static void MM5EOrbApplyLevel(double level) {
+    if (!MMOnDefaultOff(kMM5ELiquidSiri)) return;
+    // 电平量纲 approx:>1 时按百分比粗归一,钳制 0-1。
+    double normalized = level;
+    if (normalized > 1.0 && normalized <= 100.0) normalized /= 100.0;
+    mm5eOrbPowerLevel = (float)MAX(0.0, MIN(1.0, normalized));
+    MM5EApplyGlowIntensity(mm5eActiveGlowView);
+}
+static void MM5EOrbSetPowerLevelFloat(id self, SEL _cmd, float level) {
     if (mm5eOrigOrbSetPowerLevel)
         ((void (*)(id, SEL, float))mm5eOrigOrbSetPowerLevel)(self, _cmd,
                                                              level);
-    if (!MMOnDefaultOff(kMM5ELiquidSiri)) return;
-    // 电平量纲 approx:>1 时按百分比/分贝粗归一,钳制 0-1。
-    float normalized = level;
-    if (normalized > 1.0f && normalized <= 100.0f) normalized /= 100.0f;
-    mm5eOrbPowerLevel = MAX(0.0f, MIN(1.0f, normalized));
-    MM5EApplyGlowIntensity(mm5eActiveGlowView);
+    MM5EOrbApplyLevel(level);
+}
+static void MM5EOrbSetPowerLevelDouble(id self, SEL _cmd, double level) {
+    if (mm5eOrigOrbSetPowerLevel)
+        ((void (*)(id, SEL, double))mm5eOrigOrbSetPowerLevel)(self, _cmd,
+                                                              level);
+    MM5EOrbApplyLevel(level);
 }
 
-static BOOL MM5EIsSiriProcess(void) {
-    NSString *bundleID = MMBundleID();
-    if ([bundleID isEqualToString:@"com.apple.springboard"] ||
-        [bundleID isEqualToString:@"com.apple.SiriViewService"])
+static BOOL MM5EIsSpringBoardProcess(void) {
+    return [MMBundleID() isEqualToString:@"com.apple.springboard"];
+}
+static BOOL MM5EIsSiriViewServiceProcess(void) {
+    if ([MMBundleID() isEqualToString:@"com.apple.SiriViewService"])
         return YES;
     // bundle id approx 兜底:可执行文件名含 SiriViewService。
     NSString *exe = [NSBundle mainBundle].executablePath ?: @"";
     return [exe.lastPathComponent containsString:@"SiriViewService"];
 }
+static BOOL MM5EIsSiriProcess(void) {
+    return MM5EIsSpringBoardProcess() || MM5EIsSiriViewServiceProcess();
+}
 static void MM5EInstallLiquidSiri(void) {
-    if (!MM5EIsSiriProcess()) return;
+    BOOL inSpringBoard = MM5EIsSpringBoardProcess();
+    BOOL inSiriService = MM5EIsSiriViewServiceProcess();
+    if (!inSpringBoard && !inSiriService) return;
+    // SystemUI/SiriUI 分流:按进程加载对应私有框架再取类,
+    // 不跨进程乱 dlopen(SpringBoard 无 SiriUI 界面类、
+    // SiriViewService 无 SystemUI 宿主类)。
+    if (inSpringBoard) {
+        dlopen("/System/Library/PrivateFrameworks/SystemUI.framework/"
+               "SystemUI", RTLD_LAZY);
+    } else {
+        dlopen("/System/Library/PrivateFrameworks/SiriUI.framework/"
+               "SiriUI", RTLD_LAZY);
+        dlopen("/System/Library/PrivateFrameworks/SiriUICore.framework/"
+               "SiriUICore", RTLD_LAZY);
+    }
+    // 框架/类晚加载补装(只注册一次 bundle 监听)。
+    static dispatch_once_t bundleOnce;
+    dispatch_once(&bundleOnce, ^{
+        [[NSNotificationCenter defaultCenter]
+            addObserverForName:NSBundleDidLoadNotification object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(__unused NSNotification *note) {
+                        MM5EInstallLiquidSiri();
+                    }];
+    });
     Class blur = objc_getClass("SiriUIBackgroundBlurViewController");
     if (blur) {
-        MMSwizzle(blur, @selector(viewDidAppear:),
-                  (IMP)MM5ESiriDidAppear, &mm5eOrigSiriDidAppear);
-        MMSwizzle(blur, @selector(viewWillDisappear:),
-                  (IMP)MM5ESiriWillDisappear, &mm5eOrigSiriWillDisappear);
+        if (MM5ESignatureMatches(blur, @selector(viewDidAppear:),
+                                 @[@"v", @"B"]))
+            MMSwizzle(blur, @selector(viewDidAppear:),
+                      (IMP)MM5ESiriDidAppear, &mm5eOrigSiriDidAppear);
+        if (MM5ESignatureMatches(blur, @selector(viewWillDisappear:),
+                                 @[@"v", @"B"]))
+            MMSwizzle(blur, @selector(viewWillDisappear:),
+                      (IMP)MM5ESiriWillDisappear,
+                      &mm5eOrigSiriWillDisappear);
     }
     Class orb = objc_getClass("SUICOrbView");
-    if (orb)
-        MMSwizzle(orb, NSSelectorFromString(@"setPowerLevel:"),
-                  (IMP)MM5EOrbSetPowerLevel, &mm5eOrigOrbSetPowerLevel);
+    if (orb) {
+        SEL sel = NSSelectorFromString(@"setPowerLevel:");
+        // encoding 校验决定 IMP:float/double 分开,其它不装。
+        if (MM5ESignatureMatches(orb, sel, @[@"v", @"f"]))
+            MMSwizzle(orb, sel, (IMP)MM5EOrbSetPowerLevelFloat,
+                      &mm5eOrigOrbSetPowerLevel);
+        else if (MM5ESignatureMatches(orb, sel, @[@"v", @"d"]))
+            MMSwizzle(orb, sel, (IMP)MM5EOrbSetPowerLevelDouble,
+                      &mm5eOrigOrbSetPowerLevel);
+    }
 }
 
 #pragma mark - 3. DynamicX(SpringBoard,八开关)
-// 动态创建 SAElement 子类(objc_allocateClassPair + class_addMethod
-// 必要方法)注册到 SBSystemApertureViewController registerElement:。
-// SAElement / element 协议方法集 approx(elementIdentifier /
-// leadingView / trailingView / suppressed 等为常见形态,真机若
-// 协议不同需按头文件调整方法集);SAElement 类不存在时退化为
-// NSObject 子类(approx,registerElement: 可能拒绝)。
+// 动态创建 element 子类:父类优先系统 element 基类候选,并
+// class_addProtocol 挂系统 element 协议候选;协议 required
+// 方法按运行时 introspection 补齐(按返回类型选通用 IMP),
+// elementIdentifier 每 kind 唯一稳定并写入存储 ivar。注册走
+// SBSystemApertureController/ViewController 的 registerElement:
+// client: 类入口(client 传本插件标识串),签名逐个校验,
+// 全部入口不存在/抛异常则不标记已注册、下个 tick 重试。
 // 岛占用仲裁简化单例:静态仲裁器按优先级只放行一个 element,
 // 其余 suppressed;瞬时模块(通知/方向/蓝牙变化)带有效期,
 // 持久模块(温度/FPS)仅在无更高优先级时占岛。任一开关开才注册
 // 对应 element,关则 suppressed(已注册不注销,靠 suppressed 隐藏)。
-// 状态源:方向锁 SBOrientationLockManager、手电
-// SBUIFlashlightController、低电量 NSProcessInfo、温度 IOKit
-// IOPMPowerSource Temperature(dlopen)、蓝牙 BluetoothManager
-// connectedDevices、下载 LSApplicationWorkspace observer+轮询、
+// 状态源尽量原版:方向锁 SBOrientationLockManager isUserLocked、
+// 手电 SBUIFlashlightController 离散 level(Q 0..4)/原生
+// _flashlight flashlightLevel(f)、低电量 NSProcessInfo、温度
+// IOKit IOPMPowerSource Temperature(dlopen)、蓝牙
+// BluetoothManager bluetoothState/_state + connectedDevices、
+// 下载 LSApplicationWorkspace defaultWorkspace 安装中应用、
 // FPS CADisplayLink 计数、通知 NCNotificationDispatcher
-// postNotificationWithRequest: 拦截显示标题。全部 approx 兜底:
-// 状态源取不到时显示占位文案,不崩、不误占岛(持久模块除外)。
+// postNotificationWithRequest: 的 content.title。所有私有
+// getter 装前/调用前校验 type encoding,取不到不占岛。
+// 八开关全关:停 timer/displayLink、不装通知钩(靠宿主
+// prefschanged 再次调用本 install 时按新开关重装)。
 
 typedef NS_ENUM(NSInteger, MM5EDynamicXKind) {
     MM5EDXOrientation = 0, MM5EDXDownload, MM5EDXBluetooth,
@@ -848,9 +980,37 @@ static NSInteger MM5EDXElementKind(id self) {
                 : 0;
 }
 static NSString *MM5EDXElementIdentifier(id self, SEL _cmd) {
+    id stored = MM5EIvar(self, "_mm5eIdentifier");
+    if ([stored isKindOfClass:[NSString class]] &&
+        ((NSString *)stored).length)
+        return stored;
     NSInteger kind = MM5EDXElementKind(self);
     if (kind < 0 || kind >= MM5EDXKindCount) kind = 0;
     return MM5EDXIdentifiers()[(NSUInteger)kind];
+}
+// 协议 required 方法通用 IMP(按返回类型分派,见补齐逻辑)。
+static id MM5EDXElementGenericObject(id self, SEL _cmd) {
+    NSString *name = NSStringFromSelector(_cmd);
+    if ([name containsString:@"dentifier"])
+        return MM5EDXElementIdentifier(self, _cmd);
+    if ([name containsString:@"eading"] ||
+        [name containsString:@"inimal"])
+        return MM5EDXElementLeadingView(self, _cmd);
+    return MM5EDXElementTrailingView(self, _cmd);
+}
+static NSInteger MM5EDXElementGenericInt(id self, SEL _cmd) {
+    return MM5EDXElementLayoutMode(self, _cmd);
+}
+static double MM5EDXElementGenericDouble(id self, SEL _cmd) {
+    return 0;
+}
+static void MM5EDXElementGenericVoid(id self, SEL _cmd) {}
+static void MM5EDXElementGenericVoid1(id self, SEL _cmd, id arg) {
+    // setSuppressed: 类单参 void:BOOL 以指针宽传入,低字节即值。
+    NSString *name = NSStringFromSelector(_cmd);
+    if ([name isEqualToString:@"setSuppressed:"])
+        MM5EDXElementSetSuppressed(
+            self, _cmd, (BOOL)(uintptr_t)(__bridge void *)arg);
 }
 static BOOL MM5EDXElementSuppressed(id self, SEL _cmd) {
     Ivar ivar = class_getInstanceVariable([self class], "_mm5eSuppressed");
@@ -877,7 +1037,7 @@ static UIView *MM5EDXElementLeadingView(id self, SEL _cmd) {
             initWithFrame:CGRectMake(0, 0, 20, 20)];
         view.contentMode = UIViewContentModeScaleAspectFit;
         view.tintColor = [UIColor whiteColor];
-        if (ivar) { object_setIvar(self, ivar, view); objc_setAssociatedObject(self, "_mm5eLeading", view, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        if (ivar) object_setIvar(self, ivar, view);
     }
     return view;
 }
@@ -890,7 +1050,7 @@ static UIView *MM5EDXElementTrailingView(id self, SEL _cmd) {
                                        weight:UIFontWeightSemibold];
         label.textColor = [UIColor whiteColor];
         label.lineBreakMode = NSLineBreakByTruncatingTail;
-        if (ivar) { object_setIvar(self, ivar, label); objc_setAssociatedObject(self, "_mm5eTrailing", label, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        if (ivar) object_setIvar(self, ivar, label);
     }
     return label;
 }
@@ -915,7 +1075,15 @@ static Class MM5EDXMakeElementClass(void) {
     if (mm5eDXElementClass) return mm5eDXElementClass;
     Class existing = objc_getClass("MM5EDynamicXElement");
     if (existing) { mm5eDXElementClass = existing; return existing; }
-    Class superclass = objc_getClass("SAElement") ?: [NSObject class];
+    // 父类候选:系统 element 基类(存在才用),否则 NSObject。
+    Class superclass = nil;
+    for (NSString *name in @[@"SAElement", @"SBSystemApertureElement",
+                             @"SBUISystemApertureElement",
+                             @"SystemApertureElement"]) {
+        superclass = objc_getClass(name.UTF8String);
+        if (superclass) break;
+    }
+    if (!superclass) superclass = [NSObject class];
     Class cls = objc_allocateClassPair(superclass, "MM5EDynamicXElement", 0);
     if (!cls) return nil;
     class_addIvar(cls, "_mm5eKind", sizeof(NSInteger),
@@ -924,7 +1092,9 @@ static Class MM5EDXMakeElementClass(void) {
                   log2(sizeof(BOOL)), @encode(BOOL));
     class_addIvar(cls, "_mm5eLeading", sizeof(id), log2(sizeof(id)), "@");
     class_addIvar(cls, "_mm5eTrailing", sizeof(id), log2(sizeof(id)), "@");
-    // 必要方法集(approx):标识/左右视图/suppressed/布局。
+    class_addIvar(cls, "_mm5eIdentifier", sizeof(id),
+                  log2(sizeof(id)), "@");
+    // 必要方法集:elementIdentifier/左右视图/suppressed/布局。
     class_addMethod(cls, @selector(mm5e_initWithKind:),
                     (IMP)MM5EDXElementInit, "@@:q");
     class_addMethod(cls, @selector(elementIdentifier),
@@ -942,11 +1112,11 @@ static Class MM5EDXMakeElementClass(void) {
     class_addMethod(cls, @selector(expandedView),
                     (IMP)MM5EDXElementTrailingView, "@@:");
     class_addMethod(cls, @selector(suppressed),
-                    (IMP)MM5EDXElementSuppressed, "c@:");
+                    (IMP)MM5EDXElementSuppressed, "B@:");
     class_addMethod(cls, @selector(isSuppressed),
-                    (IMP)MM5EDXElementSuppressed, "c@:");
+                    (IMP)MM5EDXElementSuppressed, "B@:");
     class_addMethod(cls, @selector(setSuppressed:),
-                    (IMP)MM5EDXElementSetSuppressed, "v@:c");
+                    (IMP)MM5EDXElementSetSuppressed, "v@:B");
     class_addMethod(cls, @selector(preferredLayoutMode),
                     (IMP)MM5EDXElementLayoutMode, "q@:");
     class_addMethod(cls, @selector(layoutMode),
@@ -958,9 +1128,61 @@ static Class MM5EDXMakeElementClass(void) {
     class_addMethod(cls, @selector(preferredContentSize),
                     (IMP)MM5EDXElementSize, "{CGSize=dd}@:");
     class_addMethod(cls, @selector(isExpanded),
-                    (IMP)MM5EDXElementBoolNo, "c@:");
+                    (IMP)MM5EDXElementBoolNo, "B@:");
     class_addMethod(cls, @selector(mm5e_updateText:symbol:),
                     (IMP)MM5EDXElementUpdate, "v@:@@");
+    // element 协议:候选协议存在则挂上,并按 required 方法表
+    // introspection 补齐未实现的方法(已实现的跳过)。通用 IMP
+    // 按返回 token 选:对象/整数/浮点/结构体尺寸/void。
+    for (NSString *name in @[@"SAElement", @"SBSystemApertureElement",
+                             @"SBUISystemApertureElement",
+                             @"SystemApertureElement",
+                             @"SAElementProtocol"]) {
+        Protocol *protocol = objc_getProtocol(name.UTF8String);
+        if (!protocol) continue;
+        class_addProtocol(cls, protocol);
+        unsigned int count = 0;
+        struct objc_method_description *methods =
+            protocol_copyMethodDescriptionList(protocol, YES, YES,
+                                               &count);
+        for (unsigned int i = 0; i < count; i++) {
+            SEL sel = methods[i].name;
+            const char *types = methods[i].types;
+            if (!sel || !types) continue;
+            if (class_getInstanceMethod(cls, sel)) continue;
+            NSArray<NSString *> *tokens = MM5EEncodingTokens(types);
+            if (!tokens.count) continue;
+            NSString *ret = tokens[0];
+            IMP imp = NULL;
+            if ([ret hasPrefix:@"@"])
+                imp = (IMP)MM5EDXElementGenericObject;
+            else if ([ret isEqualToString:@"B"] ||
+                     [ret isEqualToString:@"c"])
+                imp = (IMP)MM5EDXElementBoolNo;
+            else if ([ret isEqualToString:@"q"] ||
+                     [ret isEqualToString:@"Q"] ||
+                     [ret isEqualToString:@"i"] ||
+                     [ret isEqualToString:@"I"] ||
+                     [ret isEqualToString:@"l"] ||
+                     [ret isEqualToString:@"L"] ||
+                     [ret isEqualToString:@"s"] ||
+                     [ret isEqualToString:@"S"])
+                imp = (IMP)MM5EDXElementGenericInt;
+            else if ([ret isEqualToString:@"d"] ||
+                     [ret isEqualToString:@"f"])
+                imp = (IMP)MM5EDXElementGenericDouble;
+            else if ([ret hasPrefix:@"{CGSize"] ||
+                     [ret hasPrefix:@"{CGPoint"] ||
+                     [ret hasPrefix:@"{CGRect"])
+                imp = (IMP)MM5EDXElementSize;
+            else if ([ret isEqualToString:@"v"])
+                imp = tokens.count > 3
+                    ? (IMP)MM5EDXElementGenericVoid1
+                    : (IMP)MM5EDXElementGenericVoid;
+            if (imp) class_addMethod(cls, sel, imp, types);
+        }
+        free(methods);
+    }
     objc_registerClassPair(cls);
     mm5eDXElementClass = cls;
     return cls;
@@ -980,6 +1202,27 @@ static id MM5EDXElementForKind(MM5EDynamicXKind kind) {
         *(NSInteger *)((char *)(__bridge void *)element +
                        ivar_getOffset(kindIvar)) = kind;
     (void)initSel;
+    // elementIdentifier 落存储:自有 ivar + 父类同名对象 ivar
+    // (类型校验后写),父类 setter 存在且签名 v@:@ 时也调,
+    // 保证系统侧无论读 getter 还是 ivar 都拿到同一标识。
+    NSString *identifier = MM5EDXIdentifiers()[(NSUInteger)kind];
+    for (NSString *ivarName in @[@"_mm5eIdentifier",
+                                 @"_elementIdentifier",
+                                 @"elementIdentifier", @"_identifier"]) {
+        Ivar ivar = class_getInstanceVariable(cls, ivarName.UTF8String);
+        if (!ivar) continue;
+        const char *type = ivar_getTypeEncoding(ivar);
+        if (type && type[0] == '@')
+            object_setIvar(element, ivar, identifier);
+    }
+    SEL setID = NSSelectorFromString(@"setElementIdentifier:");
+    if (MM5ESignatureMatches(cls, setID, @[@"v", @"@"]) &&
+        class_getInstanceMethod(cls, setID)) {
+        @try {
+            ((void (*)(id, SEL, id))objc_msgSend)(element, setID,
+                                                  identifier);
+        } @catch (__unused NSException *e) {}
+    }
     MM5EDXElementSetSuppressed(element, NULL, YES);
     mm5eDXElements[@(kind)] = element;
     return element;
@@ -1009,54 +1252,50 @@ static void MM5EDXNoteState(MM5EDynamicXKind kind, id state,
 }
 
 static BOOL MM5EDXOrientationState(NSString **text, NSString **symbol) {
+    // 原版源:SBOrientationLockManager sharedInstance isUserLocked
+    // (Indicators 同源),签名 B@: 校验后才调。
     Class cls = objc_getClass("SBOrientationLockManager");
     id manager = MM5EShared(cls);
-    BOOL locked = NO, known = NO;
-    for (NSString *name in @[@"isLocked", @"locked",
-                             @"orientationLockEnabled", @"isLockEnabled"]) {
-        SEL sel = NSSelectorFromString(name);
-        if (manager && [manager respondsToSelector:sel]) {
-            locked = ((BOOL (*)(id, SEL))objc_msgSend)(manager, sel);
-            known = YES;
-            break;
-        }
-    }
-    if (!known) { // approx 兜底:设备方向文案,不误报锁定
+    SEL sel = NSSelectorFromString(@"isUserLocked");
+    if (!manager || !MM5ESignatureMatches([manager class], sel,
+                                          @[@"B"])) {
         *text = @"方向";
         *symbol = @"lock.rotation";
-        return NO;
+        return NO; // 取不到不误报、不占岛
     }
+    BOOL locked = ((BOOL (*)(id, SEL))objc_msgSend)(manager, sel);
     MM5EDXNoteState(MM5EDXOrientation, @(locked), 3.0);
     *text = locked ? @"方向锁定" : @"方向解锁";
     *symbol = locked ? @"lock.rotation" : @"lock.open.rotation";
     return MM5EDXTransientActive(MM5EDXOrientation);
 }
 static BOOL MM5EDXFlashlightState(NSString **text, NSString **symbol) {
+    // 原版源(同 Flashlight18):控制器离散 level(Q,0..4),
+    // 或原生 _flashlight 对象的 flashlightLevel(f,0..1);
+    // 均按 encoding 校验后读取,不再猜 float level。
     Class cls = objc_getClass("SBUIFlashlightController");
     id controller = MM5EShared(cls);
     float level = 0;
     BOOL known = NO;
-    for (NSString *name in @[@"level", @"flashlightLevel",
-                             @"currentLevel"]) {
-        SEL sel = NSSelectorFromString(name);
-        if (controller && [controller respondsToSelector:sel]) {
-            // approx 签名 float;若为 double/NSInteger 需真机校正。
-            level = ((float (*)(id, SEL))objc_msgSend)(controller, sel);
+    SEL levelSel = NSSelectorFromString(@"level");
+    if (controller &&
+        MM5ESignatureMatches([controller class], levelSel, @[@"Q"])) {
+        NSUInteger discrete =
+            ((NSUInteger (*)(id, SEL))objc_msgSend)(controller, levelSel);
+        level = (float)MIN(discrete, (NSUInteger)4) / 4.0f;
+        known = YES;
+    } else if (controller) {
+        id native = MM5EIvar(controller, "_flashlight");
+        SEL flashSel = NSSelectorFromString(@"flashlightLevel");
+        if (native &&
+            MM5ESignatureMatches([native class], flashSel, @[@"f"])) {
+            level = ((float (*)(id, SEL))objc_msgSend)(native, flashSel);
             known = YES;
-            break;
         }
     }
-    if (!known && controller &&
-        [controller respondsToSelector:NSSelectorFromString(@"isOn")]) {
-        level = MM5EMsgBool(controller,
-                            NSSelectorFromString(@"isOn")) ? 1 : 0;
-        known = YES;
-    }
     BOOL on = known && level > 0.01f;
-    *text = on ? (level <= 1.0f
-                      ? [NSString stringWithFormat:@"手电筒 %.0f%%",
-                                                   level * 100]
-                      : @"手电筒开")
+    *text = on ? [NSString stringWithFormat:@"手电筒 %.0f%%",
+                                            level * 100]
                : @"手电筒关";
     *symbol = on ? @"flashlight.on.fill" : @"flashlight.off.fill";
     return on;
@@ -1095,6 +1334,12 @@ static BOOL MM5EDXTemperatureState(NSString **text, NSString **symbol) {
                 if ([temperature isKindOfClass:[NSNumber class]]) {
                     double value = [temperature doubleValue];
                     if (value > 80 && value < 10000) value /= 100.0;
+                    if (value < -20 || value > 80) {
+                        CFRelease(list);
+                        if (info) CFRelease(info);
+                        *text = @"温度--";
+                        return NO;
+                    }
                     *text = [NSString stringWithFormat:@"%.0f°C", value];
                     CFRelease(list);
                     if (info) CFRelease(info);
@@ -1105,32 +1350,61 @@ static BOOL MM5EDXTemperatureState(NSString **text, NSString **symbol) {
             if (info) CFRelease(info);
         }
     }
-    // approx 兜底:热状态文案(取不到真实温度时)。
-    switch ([NSProcessInfo processInfo].thermalState) {
-        case NSProcessInfoThermalStateFair: *text = @"温度偏高"; break;
-        case NSProcessInfoThermalStateSerious: *text = @"温度高"; break;
-        case NSProcessInfoThermalStateCritical: *text = @"温度过高"; break;
-        default: *text = @"温度正常"; break;
-    }
-    return YES; // 持久候选,优先级低
+    // 取不到真实温度不占岛(热状态文案会长期误占持久位)。
+    *text = @"温度--";
+    return NO;
 }
 static BOOL MM5EDXBluetoothState(NSString **text, NSString **symbol) {
     *symbol = @"antenna.radiowaves.left.and.right";
     Class cls = objc_getClass("BluetoothManager");
-    if (!cls) { // approx 框架路径,dlopen 后再找类
+    if (!cls) {
         dlopen("/System/Library/PrivateFrameworks/BluetoothManager."
                "framework/BluetoothManager", RTLD_LAZY);
         cls = objc_getClass("BluetoothManager");
     }
     id manager = MM5EShared(cls);
-    id devices = MM5EMsg(manager,
-                         NSSelectorFromString(@"connectedDevices"));
+    if (!manager) { *text = @"蓝牙--"; return NO; }
+    // 原版源:bluetoothState(i,_state==3 为开,Indicators 同源);
+    // 关时直接不占岛,开时再读 connectedDevices 显示设备/数量。
+    NSInteger state = -1;
+    SEL stateSel = NSSelectorFromString(@"bluetoothState");
+    if (MM5ESignatureMatches([manager class], stateSel, @[@"i"]))
+        state = ((int (*)(id, SEL))objc_msgSend)(manager, stateSel);
+    else {
+        @try {
+            id v = [manager valueForKey:@"_state"];
+            if ([v isKindOfClass:[NSNumber class]])
+                state = [v integerValue];
+        } @catch (__unused NSException *e) {}
+    }
+    if (state != -1 && state != 3) {
+        MM5EDXNoteState(MM5EDXBluetooth, @0, 3.0);
+        *text = @"蓝牙关";
+        return MM5EDXTransientActive(MM5EDXBluetooth);
+    }
+    id devices = nil;
+    SEL devicesSel = NSSelectorFromString(@"connectedDevices");
+    if (MM5ESignatureMatches([manager class], devicesSel, @[@"@"]))
+        devices = ((id (*)(id, SEL))objc_msgSend)(manager, devicesSel);
     NSUInteger count = [devices respondsToSelector:@selector(count)]
         ? [devices count] : 0;
     MM5EDXNoteState(MM5EDXBluetooth, @(count), 3.0);
-    *text = count ? [NSString stringWithFormat:@"蓝牙 %lu 台",
-                                                (unsigned long)count]
-                  : @"蓝牙未连接";
+    if (count == 1) {
+        id device = [devices respondsToSelector:@selector(firstObject)]
+            ? [devices firstObject] : nil;
+        NSString *name = nil;
+        SEL nameSel = NSSelectorFromString(@"name");
+        if (device &&
+            MM5ESignatureMatches([device class], nameSel, @[@"@"])) {
+            id v = ((id (*)(id, SEL))objc_msgSend)(device, nameSel);
+            if ([v isKindOfClass:[NSString class]]) name = v;
+        }
+        *text = name.length ? name : @"蓝牙已连接";
+    } else {
+        *text = count ? [NSString stringWithFormat:@"蓝牙 %lu 台",
+                                                    (unsigned long)count]
+                      : @"蓝牙未连接";
+    }
     return MM5EDXTransientActive(MM5EDXBluetooth);
 }
 static id MM5EDXWorkspace(void) {
@@ -1140,35 +1414,79 @@ static id MM5EDXWorkspace(void) {
                "MobileCoreServices", RTLD_LAZY);
         cls = objc_getClass("LSApplicationWorkspace");
     }
-    return MM5EShared(cls);
+    // 原版入口 defaultWorkspace(签名 @ 校验),不猜其它单例名。
+    SEL sel = NSSelectorFromString(@"defaultWorkspace");
+    if (cls && MM5ESignatureMatches(object_getClass(cls), sel, @[@"@"]))
+        return ((id (*)(id, SEL))objc_msgSend)(cls, sel);
+    return nil;
 }
 static BOOL MM5EDXDownloadState(NSString **text, NSString **symbol) {
     *symbol = @"arrow.down.circle.fill";
     id workspace = MM5EDXWorkspace();
-    if (workspace && !mm5eDXObserverAdded) {
-        // LSApplicationWorkspace observer 注册(approx,失败靠轮询)。
+    if (!workspace) { *text = @"无下载"; return NO; }
+    if (!mm5eDXObserverAdded) {
         SEL addSel = NSSelectorFromString(@"addObserver:");
-        if ([workspace respondsToSelector:addSel]) {
+        if (MM5ESignatureMatches([workspace class], addSel,
+                                 @[@"v", @"@"])) {
             @try {
                 ((void (*)(id, SEL, id))objc_msgSend)(
                     workspace, addSel, MM5EDXObserver());
-                mm5eDXObserverAdded = YES;
-            } @catch (NSException *e) { mm5eDXObserverAdded = YES; }
+            } @catch (__unused NSException *e) {}
+        }
+        mm5eDXObserverAdded = YES; // 只试一次,失败靠轮询
+    }
+    // 安装中应用:优先 installingApplications,兜底
+    // allInstalledApplications 里 placeholder/未安装的代理。
+    NSArray *installing = nil;
+    SEL installingSel = NSSelectorFromString(@"installingApplications");
+    if (MM5ESignatureMatches([workspace class], installingSel,
+                             @[@"@"])) {
+        id apps = ((id (*)(id, SEL))objc_msgSend)(workspace,
+                                                  installingSel);
+        if ([apps isKindOfClass:[NSArray class]]) installing = apps;
+    }
+    if (!installing) {
+        SEL allSel = NSSelectorFromString(@"allInstalledApplications");
+        if (MM5ESignatureMatches([workspace class], allSel, @[@"@"])) {
+            id apps = ((id (*)(id, SEL))objc_msgSend)(workspace, allSel);
+            if ([apps isKindOfClass:[NSArray class]]) {
+                NSMutableArray *pending = [NSMutableArray array];
+                for (id proxy in (NSArray *)apps) {
+                    BOOL placeholder = NO, installed = YES;
+                    SEL phSel = NSSelectorFromString(@"isPlaceholder");
+                    if (MM5ESignatureMatches([proxy class], phSel,
+                                             @[@"B"]))
+                        placeholder = ((BOOL (*)(id, SEL))objc_msgSend)(
+                            proxy, phSel);
+                    SEL inSel = NSSelectorFromString(@"isInstalled");
+                    if (MM5ESignatureMatches([proxy class], inSel,
+                                             @[@"B"]))
+                        installed = ((BOOL (*)(id, SEL))objc_msgSend)(
+                            proxy, inSel);
+                    if (placeholder || !installed)
+                        [pending addObject:proxy];
+                }
+                installing = pending;
+            }
         }
     }
-    NSUInteger count = 0;
-    for (NSString *name in @[@"installingApplications",
-                             @"downloadingApplications",
-                             @"applicationsBeingInstalled"]) {
-        id apps = MM5EMsg(workspace, NSSelectorFromString(name));
-        if ([apps respondsToSelector:@selector(count)]) {
-            count = [apps count];
-            break;
+    NSUInteger count = installing.count;
+    if (count == 1) {
+        NSString *name = nil;
+        SEL nameSel = NSSelectorFromString(@"localizedName");
+        id proxy = installing.firstObject;
+        if (MM5ESignatureMatches([proxy class], nameSel, @[@"@"])) {
+            id v = ((id (*)(id, SEL))objc_msgSend)(proxy, nameSel);
+            if ([v isKindOfClass:[NSString class]]) name = v;
         }
+        *text = name.length
+            ? [NSString stringWithFormat:@"下载 %@", name]
+            : @"下载中 1";
+    } else {
+        *text = count ? [NSString stringWithFormat:@"下载中 %lu",
+                                                    (unsigned long)count]
+                      : @"无下载";
     }
-    *text = count ? [NSString stringWithFormat:@"下载中 %lu",
-                                                (unsigned long)count]
-                  : @"无下载";
     return count > 0;
 }
 static BOOL MM5EDXFPSState(NSString **text, NSString **symbol) {
@@ -1207,15 +1525,19 @@ static BOOL MM5EDXStateForKind(MM5EDynamicXKind kind, NSString **text,
 // (approx;另挂 options 变体)。只读标题存仲裁器,恒走原逻辑。
 static NSString *MM5EDXTitleFromRequest(id request) {
     if (!request) return nil;
-    NSMutableArray<id> *candidates = [NSMutableArray arrayWithObject:request];
-    for (NSString *name in @[@"content", @"bulletin", @"notification"]) {
-        id sub = MM5EMsg(request, NSSelectorFromString(name));
-        if (sub) [candidates addObject:sub];
-    }
-    for (id obj in candidates) {
-        for (NSString *name in @[@"title", @"header", @"subtitle",
-                                 @"message", @"body"]) {
-            id value = MM5EMsg(obj, NSSelectorFromString(name));
+    // 原版路径:request.content.title(签名 @ 校验逐级读),
+    // 取不到再退 content.header / request.title。
+    id content = nil;
+    SEL contentSel = NSSelectorFromString(@"content");
+    if (MM5ESignatureMatches([request class], contentSel, @[@"@"]))
+        content = ((id (*)(id, SEL))objc_msgSend)(request, contentSel);
+    for (id obj in @[content ?: [NSNull null], request]) {
+        if ([obj isKindOfClass:[NSNull class]]) continue;
+        for (NSString *name in @[@"title", @"header"]) {
+            SEL sel = NSSelectorFromString(name);
+            if (!MM5ESignatureMatches([obj class], sel, @[@"@"]))
+                continue;
+            id value = ((id (*)(id, SEL))objc_msgSend)(obj, sel);
             if ([value isKindOfClass:[NSString class]] &&
                 ((NSString *)value).length)
                 return value;
@@ -1290,20 +1612,63 @@ static id MM5EDXFindApertureVC(void) {
     if (vc && [vc isKindOfClass:cls]) mm5eDXApertureVC = vc;
     return mm5eDXApertureVC;
 }
+// 注册宿主候选:SBSystemApertureController 单例优先,其次
+// SBSystemApertureViewController 实例。
+static NSArray *MM5EDXRegistrationHosts(void) {
+    NSMutableArray *hosts = [NSMutableArray array];
+    Class controller = objc_getClass("SBSystemApertureController");
+    id host = MM5EShared(controller);
+    if (host) [hosts addObject:host];
+    id vc = MM5EDXFindApertureVC();
+    if (vc && ![hosts containsObject:vc]) [hosts addObject:vc];
+    return hosts;
+}
 static void MM5EDXEnsureRegistered(MM5EDynamicXKind kind) {
     if (!mm5eDXRegistered) mm5eDXRegistered = [NSMutableSet set];
     if ([mm5eDXRegistered containsObject:@(kind)]) return;
-    id aperture = MM5EDXFindApertureVC();
     id element = MM5EDXElementForKind(kind);
-    if (!aperture || !element) return; // 下个 tick 重试
-    SEL sel = NSSelectorFromString(@"registerElement:");
-    if (![aperture respondsToSelector:sel]) return;
-    @try {
-        ((void (*)(id, SEL, id))objc_msgSend)(aperture, sel, element);
-        [mm5eDXRegistered addObject:@(kind)];
-    } @catch (NSException *e) {
-        // approx 协议不符时不反复抛:标记已试,靠 suppressed 兜底。
-        [mm5eDXRegistered addObject:@(kind)];
+    if (!element) return;
+    // 注册前 elementIdentifier 必须非空且与 kind 表一致。
+    NSString *identifier = MM5EDXElementIdentifier(element, NULL);
+    if (![identifier isEqualToString:MM5EDXIdentifiers()[(NSUInteger)kind]])
+        return;
+    // client 标识:注册入口带 client 时传本插件 client id;
+    // 入口按带 client 优先、裸 registerElement: 兜底逐个试,
+    // 签名 v@:@ / v@:@@ 校验后才调,抛异常换下一个入口,
+    // 全部失败不标记已注册(下个 tick 重试,不假装成功)。
+    NSString *clientID = @"com.systembox.dynamicx";
+    NSArray<NSString *> *twoArg = @[
+        @"registerElement:client:",
+        @"registerElement:forClient:",
+        @"registerElement:withClientIdentifier:",
+        @"registerElement:clientIdentifier:",
+        @"addElement:client:",
+    ];
+    NSArray<NSString *> *oneArg = @[@"registerElement:", @"addElement:"];
+    for (id host in MM5EDXRegistrationHosts()) {
+        for (NSString *name in twoArg) {
+            SEL sel = NSSelectorFromString(name);
+            if (!MM5ESignatureMatches([host class], sel,
+                                      @[@"v", @"@", @"@"]))
+                continue;
+            @try {
+                ((void (*)(id, SEL, id, id))objc_msgSend)(
+                    host, sel, element, clientID);
+                [mm5eDXRegistered addObject:@(kind)];
+                return;
+            } @catch (__unused NSException *e) {}
+        }
+        for (NSString *name in oneArg) {
+            SEL sel = NSSelectorFromString(name);
+            if (!MM5ESignatureMatches([host class], sel,
+                                      @[@"v", @"@"]))
+                continue;
+            @try {
+                ((void (*)(id, SEL, id))objc_msgSend)(host, sel, element);
+                [mm5eDXRegistered addObject:@(kind)];
+                return;
+            } @catch (__unused NSException *e) {}
+        }
     }
 }
 
@@ -1334,6 +1699,9 @@ static void MM5EDXTick(void) {
     if (!anyOn) {
         for (NSNumber *kindNum in mm5eDXElements.allKeys)
             MM5EDXElementSetSuppressed(mm5eDXElements[kindNum], NULL, YES);
+        // 全关停 timer(重开靠宿主 prefschanged 再调 install)。
+        [mm5eDXTimer invalidate];
+        mm5eDXTimer = nil;
         return;
     }
     MM5EDynamicXKind winner = MM5EDXKindCount;
@@ -1367,34 +1735,63 @@ static void MM5EDXTick(void) {
     }
 }
 
+static BOOL MM5EDXAnyOn(void) {
+    for (NSString *key in MM5EDXKeys())
+        if (MMOnDefaultOff(key)) return YES;
+    return NO;
+}
 static void MM5EInstallDynamicX(void) {
     if (![MMBundleID() isEqualToString:@"com.apple.springboard"]) return;
-    Class dispatcher = objc_getClass("NCNotificationDispatcher");
-    if (dispatcher) {
-        MMSwizzle(dispatcher,
-                  NSSelectorFromString(@"postNotificationWithRequest:"),
-                  (IMP)MM5EDXPostNotification, &mm5eOrigPostNotification);
-        MMSwizzle(dispatcher,
-                  NSSelectorFromString(
-                      @"postNotificationWithRequest:options:"),
-                  (IMP)MM5EDXPostNotificationOptions,
-                  &mm5eOrigPostNotificationOptions);
+    if (!MM5EDXAnyOn()) {
+        // 全关:停 timer/displayLink、压住已注册 element,
+        // 且不装通知钩/观察者(已装的钩子内部按开关走原逻辑;
+        // 从未开过时进程里不留任何 DynamicX 钩子)。
+        [mm5eDXTimer invalidate];
+        mm5eDXTimer = nil;
+        [mm5eDXDisplayLink invalidate];
+        mm5eDXDisplayLink = nil;
+        mm5eDXFPS = 0;
+        for (NSNumber *kindNum in mm5eDXElements.allKeys)
+            MM5EDXElementSetSuppressed(mm5eDXElements[kindNum], NULL,
+                                       YES);
+        return;
     }
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
+    // 通知钩只在通知模块开时装(签名校验 v@:@ / v@:@@)。
+    if (MMOnDefaultOff(MM5EDXKeys()[MM5EDXNotification])) {
+        Class dispatcher = objc_getClass("NCNotificationDispatcher");
+        if (dispatcher) {
+            SEL sel = NSSelectorFromString(
+                @"postNotificationWithRequest:");
+            if (MM5ESignatureMatches(dispatcher, sel, @[@"v", @"@"]))
+                MMSwizzle(dispatcher, sel,
+                          (IMP)MM5EDXPostNotification,
+                          &mm5eOrigPostNotification);
+            SEL sel2 = NSSelectorFromString(
+                @"postNotificationWithRequest:options:");
+            if (MM5ESignatureMatches(dispatcher, sel2,
+                                     @[@"v", @"@", @"@"]))
+                MMSwizzle(dispatcher, sel2,
+                          (IMP)MM5EDXPostNotificationOptions,
+                          &mm5eOrigPostNotificationOptions);
+        }
+    }
+    static dispatch_once_t observerOnce;
+    dispatch_once(&observerOnce, ^{
         [[NSNotificationCenter defaultCenter]
             addObserver:MM5EDXObserver()
                selector:@selector(mm5e_stateChanged:)
                    name:NSProcessInfoPowerStateDidChangeNotification
                  object:nil];
-        // 1 秒轮询仲裁:兼作 aperture VC 晚出现/开关热开的重试。
-        // 全关时 tick 仅查 8 个缓存开关即返回,开销可忽略。
+    });
+    // 1 秒轮询仲裁:兼作 aperture 晚出现重试;全关时 tick
+    // 自停,重开时此处重建。
+    if (!mm5eDXTimer) {
         mm5eDXTimer = [NSTimer scheduledTimerWithTimeInterval:1.0
                                                        repeats:YES
                                                          block:^(NSTimer *t) {
             MM5EDXTick();
         }];
-    });
+    }
     MM5EDXTick();
 }
 
