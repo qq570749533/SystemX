@@ -336,9 +336,33 @@ static void ISCRescanVC(id vc) {
     }
 }
 
+static NSString *ISCZhErasePopup(NSString *s) {
+    // HideSerialNumber 在抹掉页弹的英文菜单精确汉化(截图实锤)
+    if ([s isEqualToString:@"HideSerialNumber"]) return @"隐藏序列号";
+    if ([s isEqualToString:@"Userspace Reboot"]) return @"用户空间重启";
+    if ([s isEqualToString:@"Cancel"]) return @"取消";
+    return s;
+}
 static void ISCTranslateAlert(id presentingVC, id alert) {
     @try {
         if (![alert isKindOfClass:[UIAlertController class]]) return;
+        // 抹掉弹窗汉化不依赖内部存储开关/目标页:精确文案才翻
+        {
+            NSString *t = ISCSend(alert, @selector(title));
+            NSString *nt = ISCZhErasePopup(t);
+            if (t.length && ![nt isEqualToString:t])
+                [alert setValue:nt forKey:@"title"];
+            for (id action in ISCSend(alert, @selector(actions)) ?: @[]) {
+                NSString *at = ISCSend(action, @selector(title));
+                if (![at isKindOfClass:[NSString class]]) continue;
+                NSString *nat = ISCZhErasePopup(
+                    [at stringByTrimmingCharactersInSet:
+                        [NSCharacterSet whitespaceAndNewlineCharacterSet]]);
+                if (![nat isEqualToString:at])
+                    [action setValue:nat forKey:@"title"];
+            }
+        }
+        if (!ISCEnabled(NO)) return;
         if (!ISCVCChainContainsTarget(presentingVC) &&
             !ISCTargetVisibleNow()) return;
         NSString *title = ISCSend(alert, @selector(title));
@@ -403,7 +427,7 @@ static void ISCBarItemSetTitle(id self, SEL _cmd, NSString *title) {
 static void (*ISCOrigPresentVC)(id, SEL, id, BOOL, void (^)(void));
 static void ISCPresentVC(id self, SEL _cmd, id vc, BOOL animated,
                          void (^completion)(void)) {
-    if (ISCEnabled(NO)) ISCTranslateAlert(self, vc);
+    ISCTranslateAlert(self, vc); // 内含开关门控,抹掉弹窗精确汉化常开
     ISCOrigPresentVC(self, _cmd, vc, animated, completion);
 }
 
@@ -416,7 +440,8 @@ static void ISCViewDidAppear(id self, SEL _cmd, BOOL animated) {
 static id (*ISCOrigAlertWithTitle)(id, SEL, NSString *, NSString *, NSInteger);
 static id ISCAlertWithTitle(id self, SEL _cmd, NSString *title,
                             NSString *message, NSInteger style) {
-    // 只翻译已知诊断弹窗文案,其它弹窗原样
+    // 抹掉弹窗标题精确汉化常开;其余只翻译已知诊断弹窗文案
+    title = ISCZhErasePopup(title);
     if (ISCEnabled(NO)) {
         NSString *newTitle = ISCZh(title);
         NSString *newMessage = ISCZh(message);

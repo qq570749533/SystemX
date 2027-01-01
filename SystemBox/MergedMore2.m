@@ -440,6 +440,7 @@ static BOOL MM2IsRecording(id vc, BOOL *found) {
 //   __bottomMaskingView 遮罩、CAMVideoPreviewView 的
 //   videoPreviewLayer videoGravity=ResizeAspectFill(关时恢复
 //   ResizeAspect)。开关关全部走 orig/恢复,不残留。
+static void MM2ApplyAspectFillRecursively(id obj);
 static BOOL mm2Aspect169Applied;
 static void MM2ApplyAspect169(id vc) {
     if (!MM2CamOn()) { mm2Aspect169Applied = NO; return; }
@@ -456,6 +457,7 @@ static void MM2ApplyAspect169(id vc) {
         if (cur != 2)
             ((void (*)(id, SEL, NSInteger))objc_msgSend)(vc, setSel, 2);
         mm2Aspect169Applied = YES;
+        MM2ApplyAspectFillRecursively(vc);
         // graph 晚就绪时首调可能被吞,延迟再校正一次
         __weak id weakVC = vc;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
@@ -471,20 +473,88 @@ static void MM2ApplyAspect169(id vc) {
         });
     } @catch (__unused NSException *e) {}
 }
+static void MM2ApplyAspectFillLayer(CALayer *layer, NSInteger depth) {
+    if (!layer || depth > 10) return;
+    @try {
+        SEL sel = NSSelectorFromString(@"setVideoGravity:");
+        if ([layer respondsToSelector:sel]) {
+            NSString *gravity = MM2CamOn()
+                ? @"AVLayerVideoGravityResizeAspectFill"
+                : @"AVLayerVideoGravityResizeAspect";
+            ((void (*)(id, SEL, id))objc_msgSend)(layer, sel, gravity);
+            if (MM2CamOn() && layer.superlayer &&
+                CGRectGetWidth(layer.superlayer.bounds) > 1 &&
+                CGRectGetHeight(layer.superlayer.bounds) > 1)
+                layer.frame = layer.superlayer.bounds;
+        }
+        for (CALayer *sub in [layer.sublayers copy])
+            MM2ApplyAspectFillLayer(sub, depth + 1);
+    } @catch (__unused NSException *e) {}
+}
+static void MM2ApplyAspectFillRecursively(id obj) {
+    if (!obj) return;
+    @try {
+        if ([obj isKindOfClass:[UIView class]]) {
+            UIView *v = (UIView *)obj;
+            MM2ApplyAspectFillLayer(v.layer, 0);
+            for (UIView *sub in [v.subviews copy])
+                MM2ApplyAspectFillRecursively(sub);
+        } else if ([obj isKindOfClass:[CALayer class]]) {
+            MM2ApplyAspectFillLayer((CALayer *)obj, 0);
+        } else if ([obj isKindOfClass:[UIViewController class]]) {
+            MM2ApplyAspectFillRecursively([(UIViewController *)obj view]);
+        }
+    } @catch (__unused NSException *e) {}
+}
 static void MM2ApplyPreviewGravity(id videoPreviewView) {
     if (!videoPreviewView) return;
     @try {
         id layer = MM2KVC(videoPreviewView,
                           @[@"videoPreviewLayer", @"_videoPreviewLayer"]);
-        if (!layer) return;
-        SEL sel = NSSelectorFromString(@"setVideoGravity:");
-        if (![layer respondsToSelector:sel]) return;
-        // AVLayerVideoGravityResizeAspectFill / ResizeAspect 字面量
-        NSString *gravity = MM2CamOn()
-            ? @"AVLayerVideoGravityResizeAspectFill"
-            : @"AVLayerVideoGravityResizeAspect";
-        ((void (*)(id, SEL, id))objc_msgSend)(layer, sel, gravity);
+        if (layer) MM2ApplyAspectFillLayer(layer, 0);
+        MM2ApplyAspectFillRecursively(videoPreviewView);
     } @catch (__unused NSException *e) {}
+}
+// 原版 camerafullscreen: setPrimaryCaptureRectAspectRatio:centerPoint:
+// 全屏时 aspect=min/max(bounds),center=0.5,0.5;overcapture 合成/自动
+// 变暗强制关。候选类逐个装(方法不存在跳过),orig 按类名存防串。
+static NSMutableDictionary *mm2PrimaryOrigs;
+static IMP MM2PrimaryOrig(id self, NSString *key) {
+    NSValue *v = mm2PrimaryOrigs[[NSString stringWithFormat:@"%@|%@",
+        NSStringFromClass(object_getClass(self)), key]];
+    return v ? (IMP)[v pointerValue] : NULL;
+}
+static void MM2SetPrimaryCaptureRect(id self, SEL _cmd, double aspect,
+                                     CGPoint center) {
+    if (MM2CamOn()) {
+        CGRect b = CGRectZero;
+        if ([self isKindOfClass:[UIView class]]) b = [(UIView *)self bounds];
+        else if ([self isKindOfClass:[CALayer class]]) b = [(CALayer *)self bounds];
+        CGFloat w = CGRectGetWidth(b), h = CGRectGetHeight(b);
+        if (w > 1 && h > 1) {
+            aspect = MIN(w, h) / MAX(w, h);
+            center = CGPointMake(0.5, 0.5);
+        }
+    }
+    IMP orig = MM2PrimaryOrig(self, @"primary");
+    if (orig) ((void (*)(id, SEL, double, CGPoint))orig)(self, _cmd, aspect, center);
+}
+static void MM2SetOverCaptureBool(id self, SEL _cmd, BOOL v) {
+    NSString *key = NSStringFromSelector(_cmd);
+    if (MM2CamOn()) v = NO;
+    IMP orig = MM2PrimaryOrig(self, key);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, v);
+}
+static IMP camOrigPreviewVCUpdateAspect, camOrigViewfinderLayout;
+static void MM2PreviewVCUpdateAspect(id self, SEL _cmd) {
+    if (camOrigPreviewVCUpdateAspect)
+        ((void (*)(id, SEL))camOrigPreviewVCUpdateAspect)(self, _cmd);
+    if (MM2CamOn()) MM2ApplyAspectFillRecursively(self);
+}
+static void MM2ViewfinderLayout(id self, SEL _cmd) {
+    if (camOrigViewfinderLayout)
+        ((void (*)(id, SEL))camOrigViewfinderLayout)(self, _cmd);
+    if (MM2CamOn()) MM2ApplyAspectFillRecursively(self);
 }
 static void MM2HideReticleMasks(id reticle) {
     if (!MM2CamOn() || !reticle) return;
@@ -1070,6 +1140,7 @@ static void MM2EnsurePauseButton(id self, SEL _cmd) {
             if ([button respondsToSelector:modeSel])
                 ((void (*)(id, SEL, NSInteger))objc_msgSend)
                     (button, modeSel, 1);
+            button.userInteractionEnabled = YES;
             if ([button isKindOfClass:[UIControl class]]) {
                 ((UIControl *)button).exclusiveTouch = YES;
                 [(UIControl *)button addTarget:self
@@ -1077,6 +1148,15 @@ static void MM2EnsurePauseButton(id self, SEL _cmd) {
                         @"handlePauseResumeDuringVideoButtonPressed:")
                     forControlEvents:UIControlEventTouchUpInside];
             }
+            // CUShutterButton 自身触摸处理可能吞掉 UIControl 事件:
+            // 再挂点按手势兜底,handler 内防抖防双触发翻两次。
+            UITapGestureRecognizer *ptap = [[UITapGestureRecognizer alloc]
+                initWithTarget:self
+                        action:NSSelectorFromString(@"mm2PauseButtonTapped:")];
+            ptap.cancelsTouchesInView = NO;
+            ptap.delaysTouchesBegan = NO;
+            ptap.delaysTouchesEnded = NO;
+            [button addGestureRecognizer:ptap];
             MM2SetPauseButtonOf(self, button);
             SEL setBtn = NSSelectorFromString(
                 @"set_pauseResumeDuringVideoButton:");
@@ -1154,6 +1234,10 @@ static void MM2SyncPauseButtonIMP(id self, SEL _cmd) {
 // pause/resumeTimer + pause/resumeRecording。
 static void MM2PauseButtonTapped(id self, SEL _cmd, id sender) {
     if (!MM2CamOn()) return;
+    static NSTimeInterval mm2LastPauseTap;
+    NSTimeInterval nowTap = [NSDate date].timeIntervalSince1970;
+    if (nowTap - mm2LastPauseTap < 0.45) return;
+    mm2LastPauseTap = nowTap;
     @try {
         id controller = MM2KVC(self, @[@"_captureController",
                                        @"captureController"]);
@@ -1171,6 +1255,8 @@ static void MM2PauseButtonTapped(id self, SEL _cmd, id sender) {
             : nil;
         id out = engine ? MM2KVC(engine, @[@"movieFileOutput",
                                            @"_movieFileOutput"]) : nil;
+        if (!out && controller)
+            out = MM2KVC(controller, @[@"movieFileOutput", @"_movieFileOutput"]);
         SEL pauseSel = NSSelectorFromString(@"pauseRecording");
         SEL resumeSel = NSSelectorFromString(@"resumeRecording");
         if (!out || ![out respondsToSelector:pauseSel] ||
@@ -1184,7 +1270,7 @@ static void MM2PauseButtonTapped(id self, SEL _cmd, id sender) {
             BOOL pf = NO;
             paused = MM2RecordingPaused(self, &pf);
         }
-        if (f && !capturing && !paused) return;
+        (void)f; (void)capturing; // 不以 isCapturingVideo 门控:暂停态/探针误报会吞点按
         id elapsed = MM2ElapsedView(self);
         if (!elapsed)
             elapsed = MM2KVC([(UIViewController *)self view],
@@ -1347,6 +1433,13 @@ static NSString *MM2VideoConfigLabel(NSInteger cfg) {
 // readUserPreferencesAndHandleChangesWithOverrides:nil 刷新。
 static void MM2TapConfig(id self, SEL _cmd, UIGestureRecognizer *gesture) {
     if (!MM2TapConfigOn()) return;
+    // 指示器手势+DidTap回调同一次点按会多次进入:防抖只弹一次。
+    static NSTimeInterval mm2LastTapConfig;
+    NSTimeInterval nowCfg = [NSDate date].timeIntervalSince1970;
+    if (nowCfg - mm2LastTapConfig < 0.8) return;
+    mm2LastTapConfig = nowCfg;
+    if ([self isKindOfClass:[UIViewController class]] &&
+        [(UIViewController *)self presentedViewController]) return;
     if (gesture && gesture.state != UIGestureRecognizerStateEnded) return;
     if (![self isKindOfClass:[UIViewController class]]) return;
     @try {
@@ -1388,7 +1481,7 @@ static void MM2TapConfig(id self, SEL _cmd, UIGestureRecognizer *gesture) {
         UIAlertController *alert = [UIAlertController
             alertControllerWithTitle:@"更改视频配置"
                              message:@"选择视频配置"
-                      preferredStyle:UIAlertControllerStyleActionSheet];
+                      preferredStyle:UIAlertControllerStyleAlert]; // 原版居中小弹窗,非底部大菜单
         __weak id weakSelf = self;
         for (NSNumber *num in supported) {
             NSInteger cfg = num.integerValue;
@@ -1456,16 +1549,7 @@ static void MM2AttachTapConfigGesture(id vc, UIView *indicator) {
     // 挂上也收不到触摸:祖先链逐个打开交互,并给父视图也挂一份。
     for (UIView *a = indicator.superview; a; a = a.superview)
         a.userInteractionEnabled = YES;
-    UIView *parent = indicator.superview;
-    if (parent && !objc_getAssociatedObject(parent, &mm2KeyTapConfigGesture)) {
-        UITapGestureRecognizer *ptap = [[UITapGestureRecognizer alloc]
-            initWithTarget:vc action:NSSelectorFromString(@"mm2TapConfig:")];
-        ptap.numberOfTouchesRequired = 1;
-        ptap.cancelsTouchesInView = NO;
-        [parent addGestureRecognizer:ptap];
-        objc_setAssociatedObject(parent, &mm2KeyTapConfigGesture, ptap,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
+    // 不给父视图挂手势:与指示器手势同触摸双触发弹两次。
 }
 static void MM2EnsureTapConfigGesture(id vc) {
     if (!MM2TapConfigOn()) return;
@@ -1660,6 +1744,45 @@ static void MM2InstallCamera(void) {
                   (IMP)MM2ReticleMaterial, &camOrigReticleMaterial);
         MMSwizzle(reticle, NSSelectorFromString(@"setMaterial:withDuration:"),
                   (IMP)MM2ReticleSetMaterial, &camOrigReticleSetMaterial);
+    }
+    Class previewVC = objc_getClass("CAMPreviewViewController");
+    if (previewVC)
+        MMSwizzle(previewVC, NSSelectorFromString(
+                      @"_updatePreviewViewAspectMode"),
+                  (IMP)MM2PreviewVCUpdateAspect,
+                  &camOrigPreviewVCUpdateAspect);
+    Class viewfinderView = objc_getClass("CAMViewfinderView");
+    if (viewfinderView)
+        MMSwizzle(viewfinderView, @selector(layoutSubviews),
+                  (IMP)MM2ViewfinderLayout, &camOrigViewfinderLayout);
+    if (!mm2PrimaryOrigs) mm2PrimaryOrigs = [NSMutableDictionary dictionary];
+    for (NSString *clsName in @[@"CAMPreviewView", @"CAMVideoPreviewView",
+                                @"AVCaptureVideoPreviewLayer",
+                                @"AVSpatialOverCaptureVideoPreviewLayer"]) {
+        Class c = objc_getClass(clsName.UTF8String);
+        if (!c) continue;
+        struct { NSString *sel; IMP imp; NSString *key; } hooks[] = {
+            {@"setPrimaryCaptureRectAspectRatio:centerPoint:",
+             (IMP)MM2SetPrimaryCaptureRect, @"primary"},
+            {@"setPrimaryAndOverCaptureCompositingEnabled:",
+             (IMP)MM2SetOverCaptureBool,
+             @"setPrimaryAndOverCaptureCompositingEnabled:"},
+            {@"setAutomaticallyDimsOverCaptureRegion:",
+             (IMP)MM2SetOverCaptureBool,
+             @"setAutomaticallyDimsOverCaptureRegion:"},
+        };
+        for (unsigned i = 0; i < 3; i++) {
+            SEL sel = NSSelectorFromString(hooks[i].sel);
+            if (!class_getInstanceMethod(c, sel)) continue;
+            IMP orig = NULL;
+            if (MMSwizzle(c, sel, hooks[i].imp, &orig) && orig) {
+                NSString *k = [NSString stringWithFormat:@"%@|%@",
+                               clsName, hooks[i].key];
+                if (!mm2PrimaryOrigs[k])
+                    mm2PrimaryOrigs[k] =
+                        [NSValue valueWithPointer:(void *)orig];
+            }
+        }
     }
     Class videoPreview = objc_getClass("CAMVideoPreviewView");
     if (videoPreview) {

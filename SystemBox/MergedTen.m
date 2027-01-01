@@ -710,11 +710,42 @@ static void MTInstallBatman(void) {
 
 #pragma mark - 隐藏更新与抹掉入口(com.icraze.keepmyjb 机制,仅 Preferences)
 static IMP mtOrigGeneralWillAppear, mtOrigResetWillAppear, mtOrigResetChildWillAppear;
+static IMP mtOrigEraseListWillAppear, mtOrigPSUIGeneralWillAppear, mtOrigPSUIResetWillAppear;
+static IMP mtOrigGeneralDidAppear, mtOrigResetDidAppear, mtOrigEraseListDidAppear;
 static void MTRemoveSpecifier(id controller, NSString *specifierID) {
     SEL sel = NSSelectorFromString(@"removeSpecifierID:animated:");
     if ([controller respondsToSelector:sel])
         ((void (*)(id, SEL, NSString *, BOOL))objc_msgSend)
             (controller, sel, specifierID, NO);
+}
+// 未隐藏根因:只钩 Reset/ResetChild 的 willAppear,iOS16 抹掉页是
+// PSGResetOrEraseListController,且 specifier 可能晚于 willAppear 填充。
+// 补该类+PSUI 类,will/didAppear 双扫,并按 id/名称过滤抹掉项。
+static void MTHideEraseSpecifiers(id controller) {
+    if (!MTOn(@"hideUpdateEraseEnabled")) return;
+    MTRemoveSpecifier(controller, @"fullErase");
+    @try {
+        id specs = nil;
+        SEL specSel = NSSelectorFromString(@"specifiers");
+        if ([controller respondsToSelector:specSel])
+            specs = ((id (*)(id, SEL))objc_msgSend)(controller, specSel);
+        if (![specs isKindOfClass:[NSArray class]]) return;
+        NSMutableArray *ids = [NSMutableArray array];
+        for (id spec in [specs copy]) {
+            NSString *sid = nil, *name = nil;
+            SEL idSel = NSSelectorFromString(@"identifier");
+            SEL nameSel = NSSelectorFromString(@"name");
+            if ([spec respondsToSelector:idSel])
+                sid = ((id (*)(id, SEL))objc_msgSend)(spec, idSel);
+            if ([spec respondsToSelector:nameSel])
+                name = ((id (*)(id, SEL))objc_msgSend)(spec, nameSel);
+            if ([sid isEqualToString:@"fullErase"] ||
+                [name containsString:@"抹掉所有内容"] ||
+                [name containsString:@"Erase All Content"])
+                if (sid.length) [ids addObject:sid];
+        }
+        for (NSString *sid in ids) MTRemoveSpecifier(controller, sid);
+    } @catch (__unused NSException *e) {}
 }
 static void MTGeneralWillAppear(id self, SEL _cmd, BOOL animated) {
     ((void (*)(id, SEL, BOOL))mtOrigGeneralWillAppear)(self, _cmd, animated);
@@ -723,30 +754,87 @@ static void MTGeneralWillAppear(id self, SEL _cmd, BOOL animated) {
 }
 static void MTResetWillAppear(id self, SEL _cmd, BOOL animated) {
     ((void (*)(id, SEL, BOOL))mtOrigResetWillAppear)(self, _cmd, animated);
-    if (MTOn(@"hideUpdateEraseEnabled")) MTRemoveSpecifier(self, @"fullErase");
+    MTHideEraseSpecifiers(self);
 }
 static void MTResetChildWillAppear(id self, SEL _cmd, BOOL animated) {
     ((void (*)(id, SEL, BOOL))mtOrigResetChildWillAppear)(self, _cmd, animated);
-    if (MTOn(@"hideUpdateEraseEnabled")) MTRemoveSpecifier(self, @"fullErase");
+    MTHideEraseSpecifiers(self);
+}
+static void MTEraseListWillAppear(id self, SEL _cmd, BOOL animated) {
+    if (mtOrigEraseListWillAppear)
+        ((void (*)(id, SEL, BOOL))mtOrigEraseListWillAppear)(self, _cmd, animated);
+    MTHideEraseSpecifiers(self);
+}
+static void MTPSUIGeneralWillAppear(id self, SEL _cmd, BOOL animated) {
+    if (mtOrigPSUIGeneralWillAppear)
+        ((void (*)(id, SEL, BOOL))mtOrigPSUIGeneralWillAppear)(self, _cmd, animated);
+    if (MTOn(@"hideUpdateEraseEnabled"))
+        MTRemoveSpecifier(self, @"SOFTWARE_UPDATE_LINK");
+}
+static void MTPSUIResetWillAppear(id self, SEL _cmd, BOOL animated) {
+    if (mtOrigPSUIResetWillAppear)
+        ((void (*)(id, SEL, BOOL))mtOrigPSUIResetWillAppear)(self, _cmd, animated);
+    MTHideEraseSpecifiers(self);
+}
+static void MTGeneralDidAppear(id self, SEL _cmd, BOOL animated) {
+    if (mtOrigGeneralDidAppear)
+        ((void (*)(id, SEL, BOOL))mtOrigGeneralDidAppear)(self, _cmd, animated);
+    if (MTOn(@"hideUpdateEraseEnabled"))
+        MTRemoveSpecifier(self, @"SOFTWARE_UPDATE_LINK");
+}
+static void MTResetDidAppear(id self, SEL _cmd, BOOL animated) {
+    if (mtOrigResetDidAppear)
+        ((void (*)(id, SEL, BOOL))mtOrigResetDidAppear)(self, _cmd, animated);
+    MTHideEraseSpecifiers(self);
+}
+static void MTEraseListDidAppear(id self, SEL _cmd, BOOL animated) {
+    if (mtOrigEraseListDidAppear)
+        ((void (*)(id, SEL, BOOL))mtOrigEraseListDidAppear)(self, _cmd, animated);
+    MTHideEraseSpecifiers(self);
 }
 static BOOL mtKeepGeneralInstalled, mtKeepResetInstalled, mtKeepResetChildInstalled;
+static BOOL mtKeepEraseListInstalled, mtKeepPSUIGeneralInstalled, mtKeepPSUIResetInstalled;
 static void MTInstallKeepMyJB(void) {
     // 每类独立标志:晚加载的类靠重试补装,不被先到类挡住
     Class general = objc_getClass("PSGGeneralController");
     Class reset = objc_getClass("PSGResetPrefController");
     Class resetChild = objc_getClass("PSGResetPrefChildViewController");
+    Class eraseList = objc_getClass("PSGResetOrEraseListController");
+    Class psuiGeneral = objc_getClass("PSUIGeneralController");
+    Class psuiReset = objc_getClass("PSUIResetPrefController");
     if (general && !mtKeepGeneralInstalled &&
         MTInstall(general, @selector(viewWillAppear:),
-                  (IMP)MTGeneralWillAppear, &mtOrigGeneralWillAppear))
+                  (IMP)MTGeneralWillAppear, &mtOrigGeneralWillAppear)) {
+        MTInstall(general, @selector(viewDidAppear:),
+                  (IMP)MTGeneralDidAppear, &mtOrigGeneralDidAppear);
         mtKeepGeneralInstalled = YES;
+    }
     if (reset && !mtKeepResetInstalled &&
         MTInstall(reset, @selector(viewWillAppear:),
-                  (IMP)MTResetWillAppear, &mtOrigResetWillAppear))
+                  (IMP)MTResetWillAppear, &mtOrigResetWillAppear)) {
+        MTInstall(reset, @selector(viewDidAppear:),
+                  (IMP)MTResetDidAppear, &mtOrigResetDidAppear);
         mtKeepResetInstalled = YES;
+    }
     if (resetChild && !mtKeepResetChildInstalled &&
         MTInstall(resetChild, @selector(viewWillAppear:),
                   (IMP)MTResetChildWillAppear, &mtOrigResetChildWillAppear))
         mtKeepResetChildInstalled = YES;
+    if (eraseList && !mtKeepEraseListInstalled &&
+        MTInstall(eraseList, @selector(viewWillAppear:),
+                  (IMP)MTEraseListWillAppear, &mtOrigEraseListWillAppear)) {
+        MTInstall(eraseList, @selector(viewDidAppear:),
+                  (IMP)MTEraseListDidAppear, &mtOrigEraseListDidAppear);
+        mtKeepEraseListInstalled = YES;
+    }
+    if (psuiGeneral && !mtKeepPSUIGeneralInstalled &&
+        MTInstall(psuiGeneral, @selector(viewWillAppear:),
+                  (IMP)MTPSUIGeneralWillAppear, &mtOrigPSUIGeneralWillAppear))
+        mtKeepPSUIGeneralInstalled = YES;
+    if (psuiReset && !mtKeepPSUIResetInstalled &&
+        MTInstall(psuiReset, @selector(viewWillAppear:),
+                  (IMP)MTPSUIResetWillAppear, &mtOrigPSUIResetWillAppear))
+        mtKeepPSUIResetInstalled = YES;
 }
 
 #pragma mark - 文件 App 仅浏览页(com.dvntm.fbos 机制)

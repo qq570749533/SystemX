@@ -328,7 +328,7 @@ static BOOL MM2ONLIsStack(id group) { // orderedRequests.count > 1
 }
 static void MM2ONLScheduleSync(void);
 static void MM2ONLRegisterGroup(id group) {
-    if (!group || !MM2ONLIsStack(group)) return;
+    if (!group) return; // 不以当前条数门控:view 创建时可能只有1条,后插入成堆叠
     if (!MM2ONLGroups) MM2ONLGroups = [NSHashTable weakObjectsHashTable];
     if ([MM2ONLGroups containsObject:group]) return;
     [MM2ONLGroups addObject:group];
@@ -382,8 +382,7 @@ static void MM2ONLInstallStackTap(id group, id view) {
     // cancels/delays 全 NO,关联对象防重复。旧版只加了 handler 方法
     // 没挂手势,折叠堆叠点按无反应根因。
     if (!MM2ONLOn() || MM2OSMajor() != 16) return;
-    if (!group || ![view isKindOfClass:[UIView class]]) return;
-    if (!MM2ONLIsStack(group)) return;
+    if (!group || ![view isKindOfClass:[UIView class]]) return; // handler 内再判堆叠
     if (objc_getAssociatedObject(view, MM2ONLTapKey)) return;
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
         initWithTarget:group
@@ -445,7 +444,9 @@ static void MM2ONLRevealAll(void) {
     }
 }
 static void MM2ONLSyncGroupNow(id group) {
-    if (!group || !MM2ONLOn() || !MM2ONLIsStack(group)) return;
+    if (!group || !MM2ONLOn()) return;
+    { id v=MM2Ivar(group,"_groupListView"); if(v) MM2ONLInstallStackTap(group,v); }
+    if (!MM2ONLIsStack(group)) return;
     BOOL expanded = MM2ONLUserExpanded(group);
     BOOL changed = NO;
     if (MM2ONLRawIsGrouped(group) != !expanded &&
@@ -596,9 +597,20 @@ static void MM2ONLSetGrouped(id self, SEL _cmd, BOOL grouped, BOOL animated) {
         ((void (*)(id, SEL, BOOL, BOOL))MM2ONLOrigSetGrouped)(self, _cmd, grouped, animated);
     if (MM2ONLOn() && !grouped) MM2ONLMarkExpanded(self);
 }
+static IMP MM2ONLOrigInsert;
+static void MM2ONLInsert(id self, SEL _cmd, id req) {
+    if (MM2ONLOrigInsert) ((void (*)(id, SEL, id))MM2ONLOrigInsert)(self, _cmd, req);
+    if (MM2ONLOn()) {
+        MM2ONLRegisterGroup(self);
+        id v = MM2Ivar(self, "_groupListView");
+        if (v) MM2ONLInstallStackTap(self, v);
+        MM2ONLScheduleSync();
+    }
+}
 static BOOL MM2ONLIsGrouped(id self, SEL _cmd) {
     if (MM2ONLOn()) {
         MM2ONLRegisterGroup(self);
+        { id v=MM2Ivar(self,"_groupListView"); if(v) MM2ONLInstallStackTap(self,v); }
         // 原版:未被用户展开的堆叠强制报折叠;已展开报 raw 值。
         if (MM2ONLIsStack(self) && !MM2ONLUserExpanded(self)) return YES;
     }
@@ -849,6 +861,15 @@ static BOOL MM2ONLExpandIfCollapsed(id group) {
     }
     MM2ONLHideSwipeActions(group);
     MM2ONLSyncGroup(group);
+    id gv = MM2Ivar(group, "_groupListView");
+    if ([gv isKindOfClass:[UIView class]]) {
+        [(UIView *)gv setNeedsLayout];
+        [[(UIView *)gv superview] setNeedsLayout];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [(UIView *)gv layoutIfNeeded];
+            [[(UIView *)gv superview] layoutIfNeeded];
+        });
+    }
     return YES;
 }
 static void MM2ONLStructuredTap(id self, SEL _cmd, id component) {
@@ -902,6 +923,8 @@ static void MM2InstallOneNotif(void) {
         }
         MM2ONLSwizzle("NCNotificationGroupList", "isGrouped",
                       (IMP)MM2ONLIsGrouped, &MM2ONLOrigIsGrouped);
+        MM2ONLSwizzle("NCNotificationGroupList", "insertNotificationRequest:",
+                      (IMP)MM2ONLInsert, &MM2ONLOrigInsert);
         MM2ONLSwizzle("NCNotificationGroupList", "toggleGroupedState",
                       (IMP)MM2ONLToggle, &MM2ONLOrigToggle);
         MM2ONLSwizzle("NCNotificationGroupList", "_handleTapToExpandGroupForNotificationRequest:",
