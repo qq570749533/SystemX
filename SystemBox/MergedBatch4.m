@@ -562,11 +562,13 @@ static void MM4PIPStashPadding(id self, SEL _cmd, id scene) {
         ((void (*)(id, SEL, id))mm4OrigPIPStashPadding)(
             self, _cmd, scene);
 }
-static void MM4PIPStashInsets(id self, SEL _cmd, id scene, id state,
+// withCurrentLayoutState: 是 NSInteger 枚举(日志实锤 x3=1),不是对象;
+// 写成 id 会被 ARC retain(1) 崩溃卡注销。
+static void MM4PIPStashInsets(id self, SEL _cmd, id scene, NSInteger state,
                               BOOL shouldUpdate) {
     if (MM4PIPStashOn()) return;
     if (mm4OrigPIPStashInsets)
-        ((void (*)(id, SEL, id, id, BOOL))mm4OrigPIPStashInsets)(
+        ((void (*)(id, SEL, id, NSInteger, BOOL))mm4OrigPIPStashInsets)(
             self, _cmd, scene, state, shouldUpdate);
 }
 
