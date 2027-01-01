@@ -1964,8 +1964,6 @@ static void MM2CamViewDidLoad(id self, SEL _cmd) {
     // 标志残留、crop 永不重调。
     mm2Aspect169Applied = NO;
     if (!MM2CamOn()) return;
-    MM2ApplyAspect169Delayed(self, 0.25); // 原版 didLoad 后0.25s
-    MM2RelayoutCameraDelayed(self, 0.3);
 }
 static void MM2ViewDidAppear(id self, SEL _cmd, BOOL animated) {
     mm2WeakVC = self;
@@ -1974,13 +1972,10 @@ static void MM2ViewDidAppear(id self, SEL _cmd, BOOL animated) {
     if (camOrigViewDidAppear)
         ((void (*)(id, SEL, BOOL))camOrigViewDidAppear)(self, _cmd, animated);
     if (!MM2CamOn()) { mm2Aspect169Applied = NO; return; }
-    MM2ApplyAspect169Delayed(self, 0.1); // 原版 didAppear 后0.1s(仅未应用)
     MM2EnsureDoubleTap(self);
     MM2EnsurePauseButton(self, _cmd);
     MM2EnsureTapConfigGesture(self);
     // 16:9 立即生效:原版 Relayout 双布局,不等切模式。
-    MM2RelayoutCamera(self);
-    MM2RelayoutCameraDelayed(self, 0.15);
 }
 static void MM2ViewWillAppear(id self, SEL _cmd, BOOL animated) {
     mm2WeakVC = self;
@@ -1989,7 +1984,6 @@ static void MM2ViewWillAppear(id self, SEL _cmd, BOOL animated) {
     MMGateReload();
     if (camOrigViewWillAppear)
         ((void (*)(id, SEL, BOOL))camOrigViewWillAppear)(self, _cmd, animated);
-    if (MM2CamOn()) MM2ApplyAspect169Delayed(self, 0.15);
 }
 static void MM2CamViewWillDisappear(id self, SEL _cmd, BOOL animated) {
     if (camOrigViewWillDisappear)
@@ -2007,9 +2001,6 @@ static void MM2ChangeMode(id self, SEL _cmd, NSInteger mode,
         // 切到视频模式后容器/gravity 需重刷,否则视频恒4:3。
         MM2EnsurePauseButton(self, _cmd);
         MM2EnsureTapConfigGesture(self);
-        MM2RelayoutCamera(self);
-        MM2RelayoutCameraDelayed(self, 0.1);
-        MM2RelayoutCameraDelayed(self, 0.35);
     }
 }
 static void MM2CreateControls(id self, SEL _cmd) {
@@ -2073,89 +2064,7 @@ static void MM2InstallCamera(void) {
     MMAddMethod(vc, NSSelectorFromString(@"mm2TapConfig:"),
                 (IMP)MM2TapConfig, "v@:@");
 
-    Class previewView = objc_getClass("CAMPreviewView");
-    if (previewView) {
-        MMSwizzle(previewView, NSSelectorFromString(@"setViewportFrame:"),
-                  (IMP)MM2SetViewportFrame, &camOrigSetViewportFrame);
-        MMSwizzle(previewView, NSSelectorFromString(@"setOverlayFrame:"),
-                  (IMP)MM2SetOverlayFrame, &camOrigSetOverlayFrame);
-    }
-    Class reticle = objc_getClass("CAMViewfinderReticleView");
-    if (reticle) {
-        MMSwizzle(reticle, NSSelectorFromString(
-                      @"setViewportTopInset:bottomInset:animated:"),
-                  (IMP)MM2ReticleInsets, &camOrigReticleInsets);
-        MMSwizzle(reticle, @selector(layoutSubviews),
-                  (IMP)MM2ReticleLayout, &camOrigReticleLayout);
-        MMSwizzle(reticle, NSSelectorFromString(
-                      @"_updateMaterialOpacityWithDuration:"),
-                  (IMP)MM2ReticleMaterial, &camOrigReticleMaterial);
-        MMSwizzle(reticle, NSSelectorFromString(@"setMaterial:withDuration:"),
-                  (IMP)MM2ReticleSetMaterial, &camOrigReticleSetMaterial);
-    }
-    Class previewVC = objc_getClass("CAMPreviewViewController");
-    if (previewVC) {
-        MMSwizzle(previewVC, NSSelectorFromString(
-                      @"_updatePreviewViewAspectMode"),
-                  (IMP)MM2PreviewVCUpdateAspect,
-                  &camOrigPreviewVCUpdateAspect);
-        MMSwizzle(previewVC, @selector(viewDidLoad),
-                  (IMP)MM2PreviewVCDidLoad, &camOrigPreviewVCDidLoad);
-        MMSwizzle(previewVC, @selector(viewDidAppear:),
-                  (IMP)MM2PreviewVCDidAppear, &camOrigPreviewVCDidAppear);
-    }
-    Class viewfinderView = objc_getClass("CAMViewfinderView");
-    if (viewfinderView)
-        MMSwizzle(viewfinderView, @selector(layoutSubviews),
-                  (IMP)MM2ViewfinderLayout, &camOrigViewfinderLayout);
-    Class fullscreenView = objc_getClass("CAMFullscreenViewfinder");
-    if (fullscreenView)
-        MMSwizzle(fullscreenView, @selector(layoutSubviews),
-                  (IMP)MM2FullscreenLayout, &camOrigFullscreenLayout);
-    if (!mm2PrimaryOrigs) mm2PrimaryOrigs = [NSMutableDictionary dictionary];
-    for (NSString *clsName in @[@"AVSpatialOverCaptureVideoPreviewLayer"]) {
-        Class c = objc_getClass(clsName.UTF8String);
-        if (!c) continue;
-        struct { NSString *sel; IMP imp; NSString *key; } hooks[] = {
-            {@"setPrimaryCaptureRectAspectRatio:centerPoint:",
-             (IMP)MM2SetPrimaryCaptureRect, @"primary"},
-            {@"setPrimaryAndOverCaptureCompositingEnabled:",
-             (IMP)MM2SetOverCaptureBool,
-             @"setPrimaryAndOverCaptureCompositingEnabled:"},
-            {@"setAutomaticallyDimsOverCaptureRegion:",
-             (IMP)MM2SetOverCaptureBool,
-             @"setAutomaticallyDimsOverCaptureRegion:"},
-            {@"layoutSublayers",
-             (IMP)MM2OverCaptureLayoutSublayers,
-             @"layoutSublayers"},
-        };
-        for (unsigned i = 0; i < 4; i++) {
-            SEL sel = NSSelectorFromString(hooks[i].sel);
-            if (!class_getInstanceMethod(c, sel)) continue;
-            IMP orig = NULL;
-            if (MMSwizzle(c, sel, hooks[i].imp, &orig) && orig) {
-                NSString *k = [NSString stringWithFormat:@"%@|%@",
-                               clsName, hooks[i].key];
-                if (!mm2PrimaryOrigs[k])
-                    mm2PrimaryOrigs[k] =
-                        [NSValue valueWithPointer:(void *)orig];
-            }
-        }
-    }
-    Class videoPreview = objc_getClass("CAMVideoPreviewView");
-    if (videoPreview) {
-        MMSwizzle(videoPreview, NSSelectorFromString(@"setVideoPreviewLayer:"),
-                  (IMP)MM2SetVideoPreviewLayer, &camOrigSetVideoPreviewLayer);
-        MMSwizzle(videoPreview, NSSelectorFromString(
-                      @"setPreviewViewAspectMode:"),
-                  (IMP)MM2SetPreviewAspectMode, &camOrigSetPreviewAspectMode);
-        MMSwizzle(videoPreview, NSSelectorFromString(
-                      @"_updateAspectModeForSublayers"),
-                  (IMP)MM2UpdateAspectSublayers,
-                  &camOrigUpdateAspectSublayers);
-        MMSwizzle(videoPreview, @selector(layoutSubviews),
-                  (IMP)MM2VideoPreviewLayout, &camOrigVideoPreviewLayout);
-    }
+    // 全屏容器层已删:不装 preview/reticle/overcapture 等钩子。
     MMSwizzle(vc, NSSelectorFromString(
                   @"_showControlsForGraphConfiguration:animated:"),
               (IMP)MM2ShowControlsCfg, &camOrigShowControlsCfg);
@@ -2178,57 +2087,7 @@ static void MM2InstallCamera(void) {
               (IMP)MM2CamViewWillDisappear, &camOrigViewWillDisappear);
     MMSwizzle(vc, @selector(viewDidLoad),
               (IMP)MM2CamViewDidLoad, &camOrigViewDidLoad);
-    // pscamera iOS16 全屏路径:_aspectRatioForMode: 恒返回4。
-    // camerafullscreen 的容器机制是 iOS17 类名,iOS16.5 上单靠它
-    // 不生效;两条一起装,单/双参都装(不存在自动跳过)。
-    MMSwizzle(vc, NSSelectorFromString(@"_aspectRatioForMode:"),
-              (IMP)MM2AspectForMode, &camOrigAspectForMode);
-    MMSwizzle(vc, NSSelectorFromString(@"_aspectRatioForMode:devicePosition:"),
-              (IMP)MM2AspectForModeDevice, &camOrigAspectForModeDevice);
-    // 子类若重写 _aspectRatioForMode:,基类钩子不命中(实例走子类
-    // 实现),逐子类补装;orig 按类名存,关开关走各自原实现。
-    if (!mm2AspectOrigs) mm2AspectOrigs = [NSMutableDictionary dictionary];
-    {
-        int count = objc_getClassList(NULL, 0);
-        Class *classes = count > 0
-            ? (Class *)malloc(sizeof(Class) * (unsigned)count) : NULL;
-        if (classes) {
-            count = objc_getClassList(classes, count);
-            for (int i = 0; i < count; i++) {
-                Class c = classes[i];
-                if (c == vc) continue;
-                BOOL isSub = NO;
-                for (Class sup = class_getSuperclass(c); sup;
-                     sup = class_getSuperclass(sup))
-                    if (sup == vc) { isSub = YES; break; }
-                if (!isSub) continue;
-                struct { NSString *sel; IMP imp; NSString *key; } ah[] = {
-                    {@"_aspectRatioForMode:", (IMP)MM2AspectForMode, @"aspect"},
-                    {@"_aspectRatioForMode:devicePosition:",
-                     (IMP)MM2AspectForModeDevice, @"aspectDevice"},
-                };
-                for (unsigned j = 0; j < 2; j++) {
-                    SEL sel = NSSelectorFromString(ah[j].sel);
-                    unsigned mcount = 0;
-                    Method *methods = class_copyMethodList(c, &mcount);
-                    BOOL own = NO;
-                    for (unsigned k = 0; k < mcount; k++)
-                        if (method_getName(methods[k]) == sel) own = YES;
-                    if (methods) free(methods);
-                    if (!own) continue;
-                    IMP orig = NULL;
-                    if (MMSwizzle(c, sel, ah[j].imp, &orig) && orig) {
-                        NSString *k = [NSString stringWithFormat:@"%@|%@",
-                                       NSStringFromClass(c), ah[j].key];
-                        if (!mm2AspectOrigs[k])
-                            mm2AspectOrigs[k] =
-                                [NSValue valueWithPointer:(void *)orig];
-                    }
-                }
-            }
-            free(classes);
-        }
-    }
+    // 全屏已删:不装 _aspectRatioForMode: 钩子,画幅走原生。
     MMSwizzle(vc, NSSelectorFromString(@"changeToMode:device:animated:"),
               (IMP)MM2ChangeMode, &camOrigChangeMode);
     MMSwizzle(vc, NSSelectorFromString(@"_startCapturingVideoWithRequest:"),
@@ -2253,10 +2112,7 @@ static void MM2InstallCamera(void) {
     MMSwizzle(vc, NSSelectorFromString(@"updateControlVisibilityAnimated:"),
               (IMP)MM2UpdateVisibility, &camOrigUpdateVisibility);
 
-    Class photoSettings = objc_getClass("AVCapturePhotoSettings");
-    if (photoSettings)
-        MMSwizzle(photoSettings, NSSelectorFromString(@"shutterSound"),
-                  (IMP)MM2ShutterSound, &camOrigShutterSound);
+    // 快门声已删:不装 shutterSound 钩子,走原生。
 
     Class elapsed = objc_getClass("CAMElapsedTimeView");
     if (elapsed) {

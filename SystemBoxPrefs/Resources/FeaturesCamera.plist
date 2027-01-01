@@ -40,7 +40,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>相机16:9全屏、双击切镜头、禁用快门声、录制暂停/快速手电、计时毫秒、点按帧率指示器选择视频配置；开关后重开相机生效。</string>
+			<string>双击切镜头、录制暂停/快速手电、计时毫秒、点按帧率指示器选择视频配置；开关后重开相机生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
