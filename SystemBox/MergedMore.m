@@ -29,6 +29,9 @@ static BOOL MMIsSpringBoard(void);
 // autoScroll 热路径缓存:gate reload 时更新,hook 内只读此静态变量,
 // 不读文件/notify。默认开,reload 前为 YES。
 static BOOL mmAutoScrollOn = YES;
+// 通知多行 getter 在通知布局热路径高频调用,同 autoScroll 缓存静态变量,
+// reload 时更新,hook 内不加锁不查字典。默认开,reload 前为 YES。
+static BOOL mmMoreLinesOn = YES;
 
 static NSArray<NSString *> *MMDefaultOnKeys(void) {
     return @[@"moreLinesNotificationsEnabled", @"storageAppCountEnabled",
@@ -142,6 +145,7 @@ static void MMReloadGates(void) {
         mmGateCache[[@"off:" stringByAppendingString:key]] =
             @(MMComputeGate(key, NO));
     mmAutoScrollOn = MMComputeGate(@"autoScrollEnabled", YES);
+    mmMoreLinesOn = MMComputeGate(@"moreLinesNotificationsEnabled", YES);
     [mmGateLock unlock];
 }
 
@@ -285,20 +289,21 @@ static MMOrigEntry mmLineVCGetters[] = {
 static void MMLineSetter(id self, SEL _cmd, NSUInteger lines) {
     IMP orig = MMOrigFor(mmLineSetters, 5, _cmd);
     if (!orig) return;
-    if (MMOn(@"moreLinesNotificationsEnabled")) lines = 80;
+    if (mmMoreLinesOn) lines = 80;
     ((void (*)(id, SEL, NSUInteger))orig)(self, _cmd, lines);
 }
 static NSUInteger MMLineGetter(id self, SEL _cmd) {
-    if (MMOn(@"moreLinesNotificationsEnabled")) return 80;
+    if (mmMoreLinesOn) return 80;
     IMP orig = MMOrigFor(mmLineGetters, 4, _cmd);
     return orig ? ((NSUInteger (*)(id, SEL))orig)(self, _cmd) : 0;
 }
-// 末参 content 仅为兼容可能带参的签名:无参时 x2 垃圾值 orig 不读,
-// 带参时原样透传;arm64 下两种情况都安全。
-static NSUInteger MMLineVCGetter(id self, SEL _cmd, id content) {
-    if (MMOn(@"moreLinesNotificationsEnabled")) return 80;
+// VC getter 实际无参(选择器无冒号),x2 是寄存器垃圾值。末参绝不能
+// 写 id:ARC 会对垃圾值(如 0x103)做 objc_retain 直接崩 SpringBoard
+// (2027-01-01 关全部功能日志实锤)。用 void * 原样透传不 retain。
+static NSUInteger MMLineVCGetter(id self, SEL _cmd, void *content) {
+    if (mmMoreLinesOn) return 80;
     IMP orig = MMOrigFor(mmLineVCGetters, 4, _cmd);
-    return orig ? ((NSUInteger (*)(id, SEL, id))orig)(self, _cmd, content) : 0;
+    return orig ? ((NSUInteger (*)(id, SEL, void *))orig)(self, _cmd, content) : 0;
 }
 static BOOL mmMoreLinesViewInstalled, mmMoreLinesVCInstalled;
 static void MMInstallMoreLines(void) {
