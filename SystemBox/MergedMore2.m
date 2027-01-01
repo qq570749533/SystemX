@@ -782,7 +782,11 @@ static void MM2ApplyAspect169(id vc) {
     // 旧版进函数先置 applied,vc 未就绪/selector 不响应/默认模式切换
     // 把 crop 重置回 4:3 后永不重试,表现为默认画幅无效。现确认
     // crop 真为 2 才置位,未生效靠多次延迟调度重试。
-    if (!MM2Default169On() || mm2Aspect169Applied) return;
+    if (!MM2Default169On()) return;
+    // 不再用 applied 一次性闩锁:首试时 crop 读到 2/引擎未就绪就
+    // 置位,之后默认模式切换把 crop 重置回 4:3 也永不重试,表现为
+    // 默认画幅无效。每次进相机/切回照片都现查 crop,不是 2 就设。
+    if (MM2CurrentCaptureMode() == 1) return; // 视频模式不设照片画幅
     @try {
         SEL getSel = NSSelectorFromString(@"photoModeAspectRatioCrop");
         SEL setSel = NSSelectorFromString(@"_handleUserChangedToAspectRatioCrop:");
@@ -795,6 +799,10 @@ static void MM2ApplyAspect169(id vc) {
         if ([vc respondsToSelector:getSel])
             cur = ((NSInteger (*)(id, SEL))objc_msgSend)(vc, getSel);
         if (cur == 2) mm2Aspect169Applied = YES;
+        MM2ProbeLog([NSString stringWithFormat:
+            @"default169 crop=%ld applied=%d on=%d mode=%ld",
+            (long)cur, mm2Aspect169Applied, MM2Default169On(),
+            (long)MM2CurrentCaptureMode()]);
         MM2ApplyAspectFillRecursively(vc);
         // 原版 ApplyDefaults 后 Relayout 双布局,否则帧不刷新
         if ([vc isKindOfClass:[UIViewController class]]) {
@@ -807,7 +815,7 @@ static void MM2ApplyAspect169(id vc) {
     } @catch (__unused NSException *e) {}
 }
 static void MM2ApplyAspect169Delayed(id vc, NSTimeInterval delay) {
-    if (!MM2Default169On() || mm2Aspect169Applied) return;
+    if (!MM2Default169On()) return;
     __weak id weakVC = vc;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
         (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -865,9 +873,17 @@ static void MM2ApplyPreviewGravity(id videoPreviewView) {
 // 变暗强制关。候选类逐个装(方法不存在跳过),orig 按类名存防串。
 static NSMutableDictionary *mm2PrimaryOrigs;
 static IMP MM2PrimaryOrig(id self, NSString *key) {
-    NSValue *v = mm2PrimaryOrigs[[NSString stringWithFormat:@"%@|%@",
-        NSStringFromClass(object_getClass(self)), key]];
-    return v ? (IMP)[v pointerValue] : NULL;
+    // 探针实锤 layer 类是 NSKVONotifying_AV... 子类,orig 按
+    // AVSpatialOverCaptureVideoPreviewLayer 存、按实际类名查永远
+    // 查不到,compositing/dims/primary/layoutSublayers 的 orig
+    // 全没调用,OverCapture 强制从未生效(帧铺满内容仍黑边)。
+    // 沿父类链逐个查,KVO 子类自动落到基类键。
+    for (Class c = object_getClass(self); c; c = class_getSuperclass(c)) {
+        NSValue *v = mm2PrimaryOrigs[[NSString stringWithFormat:@"%@|%@",
+            NSStringFromClass(c), key]];
+        if (v) return (IMP)[v pointerValue];
+    }
+    return NULL;
 }
 static char mm2KeyOrigPrimaryAspect, mm2KeyOrigPrimaryCenter,
     mm2KeyOrigCompositing, mm2KeyOrigDims;
@@ -926,7 +942,10 @@ static void MM2ApplyOverCaptureSettings(id layer) {
                     ((void (*)(id, SEL, BOOL))orig)
                         (layer, NSSelectorFromString(bools[i].setSel), NO);
             }
-            if (objc_getAssociatedObject(layer, &mm2KeyOrigPrimaryAspect)) {
+            // 系统在视频模式可能从不调 setPrimaryCaptureRect,assoc
+            // 不存在时旧版永不强制 primary,内容恒 16:9 黑边。探针
+            // 帧已 430x932 铺满,全屏时无条件强制 primary 全屏比例。
+            if (YES) {
                 CGRect b = [(CALayer *)layer bounds];
                 CGFloat w = CGRectGetWidth(b), h = CGRectGetHeight(b);
                 IMP orig = MM2PrimaryOrig(layer, @"primary");
@@ -1516,6 +1535,12 @@ static void MM2ShutterSoundVoid(id self, SEL _cmd) {
         ((void (*)(id, SEL))camOrigShutterSound)(self, _cmd);
 }
 static void MM2InstallShutterSoundHook(void) {
+    // 微信崩溃 ips:异常在 CAMPreparePhotoSettingsCommand ->
+    // AVCaptureSession isBeingConfigured,点相机即闪退。原版
+    // camerafullscreen 微信侧只有 AudioServices/AVAudioPlayer,
+    // 无 shutterSound 钩;此钩是后加嫌疑,微信进程不装(系统
+    // 相机照 PSCamera 原版保留)。
+    if (mm2AudioProcess == 2) return;
     Class cls = objc_getClass("AVCapturePhotoSettings");
     SEL sel = NSSelectorFromString(@"shutterSound");
     Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
@@ -1877,20 +1902,11 @@ static void MM2CapturePhoto(id self, SEL _cmd, id settings, id delegate) {
             settings ? NSStringFromClass(object_getClass(settings)) : @"nil",
             responds,
             settings ? MM2MethodReturnsBool(object_getClass(settings), getSel) : NO];
-        MM2ProbeLog(text);
-        MM2ProbeShow(nil, text);
+        MM2ProbeLog(text); // 微信内只记日志,不弹探针窗不改 settings
     }
-    // 微信内系统相机(UIImagePickerController/AVCapture)快门声由
-    // capture 层播放,不走 AudioServices,旧版只钩音频函数故无效。
-    // 拍照前把 settings 的 shutterSound 关掉(响应才调,签名守卫)。
-    if (MM2WeChatMuteOn() && settings) {
-        SEL setSel = NSSelectorFromString(@"setShutterSound:");
-        @try {
-            if ([settings respondsToSelector:setSel] &&
-                MM2MethodFirstArgBool(object_getClass(settings), setSel))
-                ((void (*)(id, SEL, BOOL))objc_msgSend)(settings, setSel, NO);
-        } @catch (__unused NSException *e) {}
-    }
+    // setShutterSound: 与 shutterSound 钩同属后加路径,ips 指向
+    // preparePhotoSettings 异常,先撤掉保不闪退;静音靠原版
+    // AudioServices/AVAudioPlayer,日志确认 capturePhoto 路径后再议。
     if (camOrigCapturePhoto)
         ((void (*)(id, SEL, id, id))camOrigCapturePhoto)
             (self, _cmd, settings, delegate);
@@ -1900,7 +1916,7 @@ static void MM2InstallWeChatMute(void) {
     // 此处按原版代码意图补注入,进程判定隔离其他功能)。
     MM2InstallAudioMute(2);
     MM2InstallAVPlayerMute();
-    MM2InstallShutterSoundHook();
+    // 不装 shutterSound 钩(见 MM2InstallShutterSoundHook 注释)
     Class photoOutput = objc_getClass("AVCapturePhotoOutput");
     if (photoOutput)
         MMSwizzle(photoOutput,
@@ -3103,6 +3119,8 @@ static void MM2ViewDidAppear(id self, SEL _cmd, BOOL animated) {
     MM2ApplyDefaultModeDelayed(self, 0.1);
     MM2ApplyAspect169Delayed(self, 0.15);
     MM2ApplyAspect169Delayed(self, 0.45);
+    MM2ApplyAspect169Delayed(self, 0.9);
+    MM2ApplyAspect169Delayed(self, 1.5);
     MM2RelayoutCamera(self);
     MM2RelayoutCameraDelayed(self, 0.15);
     MM2RelayoutCameraDelayed(self, 0.45);
@@ -3141,6 +3159,10 @@ static void MM2ChangeMode(id self, SEL _cmd, NSInteger mode,
     if (camOrigChangeMode)
         ((void (*)(id, SEL, NSInteger, NSInteger, BOOL))camOrigChangeMode)
             (self, _cmd, mode, device, animated);
+    if (mode == 0) { // 切回照片重设默认画幅(changeToMode 会重置 crop)
+        MM2ApplyAspect169Delayed(self, 0.2);
+        MM2ApplyAspect169Delayed(self, 0.6);
+    }
     MM2RelayoutCamera(self);
     MM2RelayoutCameraDelayed(self, 0.1);
     MM2RelayoutCameraDelayed(self, 0.35);
