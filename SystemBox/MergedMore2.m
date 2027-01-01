@@ -896,6 +896,7 @@ static id MM2DynamicShutterControl(id vc) {
                                    @"_dynamicShutterControl"]);
     return nil;
 }
+extern CGRect UIRectIntegralWithScale(CGRect rect, CGFloat scale);
 // 原版布局(pscamera 逆向):bottomBar layoutSubviews 与
 // CAMDynamicShutterControl layoutSubviews 内按 intrinsicContentSize
 // 对齐快门 alignmentRect 中心 Y;dynamic 宿主靠左 15,bottomBar 靠右
