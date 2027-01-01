@@ -367,6 +367,15 @@ static IMP camOrigIsCapturing;      // CUCaptureController -(BOOL)isCapturingVid
 static IMP camOrigCreateControls;   // -_createVideoControlsIfNecessary
 static IMP camOrigUpdateVisibility; // -updateControlVisibilityAnimated:(BOOL)
 static IMP camOrigInteractiveFmt;   // CAMCaptureCapabilities -(BOOL)interactiveVideoFormatControlAlwaysEnabled
+static IMP camOrigBottomBarLayout;  // CAMBottomBar -layoutSubviews
+static IMP camOrigHideFramerateCfg; // -_shouldHideFramerateIndicatorForGraphConfiguration:
+static IMP camOrigHideFramerateMode;// -_shouldHideFramerateIndicatorForMode:device:
+static IMP camOrigCreateFramerate;  // -_createFramerateIndicatorViewIfNecessary
+static IMP camOrigCreateStatusInd;  // -_createVideoConfigurationStatusIndicatorIfNecessary
+static IMP camOrigDidTapFramerate;  // -videoConfigurationStatusIndicatorDidTapFramerate:
+static IMP camOrigDidTapResolution; // -videoConfigurationStatusIndicatorDidTapResolution:
+static IMP camOrigFramesPerSecond;  // CAMFramerateIndicatorView -_framesPerSecond
+static IMP camOrigFramerateSetStyle;// CAMFramerateIndicatorView -setStyle:
 
 static BOOL MM2CamOn(void) { return MMOn(@"psCameraEnabled"); }
 
@@ -413,9 +422,10 @@ static BOOL MM2IsRecording(id vc, BOOL *found) {
 #pragma mark 全屏 / 双击切镜头 / 快门声
 
 static NSInteger MM2AspectRatio(id self, SEL _cmd, NSInteger mode) {
-    // 16:9/全屏并入相机增强总开关,同原版 pfFullScreenMode:
-    // 开恒返回枚举4(不看 mode),关走 orig 恢复原比例。
-    if (MM2CamOn()) return 4;
+    // 16:9 并入相机增强总开关。原版 pfFullScreenMode 恒返回枚举4
+    // (全屏,真机表现为全屏预览不是 16:9);16:9 是枚举3,开恒返回3,
+    // 关走 orig 恢复原比例。
+    if (MM2CamOn()) return 3;
     if (camOrigAspectRatio)
         return ((NSInteger (*)(id, SEL, NSInteger))camOrigAspectRatio)
             (self, _cmd, mode);
@@ -426,11 +436,11 @@ static NSInteger MM2AspectRatio(id self, SEL _cmd, NSInteger mode) {
 // 两参都钩,哪版系统有哪个生效哪个。
 static NSInteger MM2AspectRatioDev(id self, SEL _cmd, NSInteger mode,
                                    NSInteger devicePosition) {
-    if (MM2CamOn()) return 4;
+    if (MM2CamOn()) return 3;
     if (camOrigAspectRatioDev)
         return ((NSInteger (*)(id, SEL, NSInteger, NSInteger))
                     camOrigAspectRatioDev)(self, _cmd, mode, devicePosition);
-    return 4;
+    return 3;
 }
 
 // 新增到 CAMViewfinderViewController 的方法(双击手势 target/action 与
@@ -771,13 +781,21 @@ static void MM2LayoutPauseButton(id control) {
     UIView *host = (UIView *)control;
     CGRect hb = host.bounds;
     if (hb.size.width <= 0) return;
-    // 原版竖排:47x47,水平居中,快门上方 126pt;找不到快门时贴底居中。
-    UIView *shutter = MM2KVCView(control, @[@"shutterButton",
-                                            @"_shutterButton"]);
-    CGFloat y = shutter ? CGRectGetMinY(shutter.frame) - 126.0
-                        : hb.size.height - 47.0;
+    // 原版 CAMBottomBar 布局:47x47,水平居中,y=maxY(bottomBar.frame)-126
+    // (bottomBar 为全高覆盖层,快门上方 126pt);超出 bounds 时钳制。
+    CGFloat y = CGRectGetMaxY(host.frame) - 126.0;
+    if (y > hb.size.height - 47.0) y = hb.size.height - 126.0;
     if (y < 0) y = 0;
     button.frame = CGRectMake(hb.size.width / 2.0 - 23.5, y, 47.0, 47.0);
+    UIView *icon = [button viewWithTag:2024];
+    if (icon) icon.frame = button.bounds;
+}
+static id MM2BottomBar(id vc) {
+    id viewfinder = MM2KVC(vc, @[@"viewfinderView", @"_viewfinderView"]);
+    id bar = viewfinder ? MM2KVC(viewfinder, @[@"bottomBar", @"_bottomBar"])
+                        : nil;
+    if (!bar) bar = MM2KVC(vc, @[@"bottomBar", @"_bottomBar"]);
+    return bar;
 }
 static void MM2SyncPauseButton(id vc); // 前置声明
 static void MM2EnsurePauseButton(id self, SEL _cmd) {
@@ -786,10 +804,24 @@ static void MM2EnsurePauseButton(id self, SEL _cmd) {
     @try {
         UIButton *button = MM2PauseButtonOf(self);
         if (!button) {
+            // 原版:smallShutterButtonWithLayoutStyle:(_layoutStyle?:1),
+            // 图标是 tag2024 的 UIImageView 子视图(setImage 会被快门
+            // 自身渲染盖掉,是旧版白圆无图标根因)。
             Class shutterClass = objc_getClass("CUShutterButton");
+            NSInteger layoutStyle = 1;
+            BOOL lsFound = NO;
+            NSInteger ls = MM2KVCInt(self, @[@"_layoutStyle", @"layoutStyle"],
+                                     &lsFound);
+            if (lsFound) layoutStyle = ls;
+            SEL styledSel = NSSelectorFromString(
+                @"smallShutterButtonWithLayoutStyle:");
             SEL smallSel = NSSelectorFromString(@"smallShutterButton");
             if (shutterClass &&
-                [shutterClass respondsToSelector:smallSel])
+                [shutterClass respondsToSelector:styledSel])
+                button = ((id (*)(id, SEL, NSInteger))objc_msgSend)
+                    (shutterClass, styledSel, layoutStyle);
+            else if (shutterClass &&
+                     [shutterClass respondsToSelector:smallSel])
                 button = ((id (*)(id, SEL))objc_msgSend)(shutterClass,
                                                           smallSel);
             if (![button isKindOfClass:[UIButton class]]) {
@@ -798,32 +830,45 @@ static void MM2EnsurePauseButton(id self, SEL _cmd) {
                     colorWithAlphaComponent:0.35];
                 button.layer.cornerRadius = 23.5;
             }
-            button.tag = 2024;
             UIImageSymbolConfiguration *cfg =
                 [UIImageSymbolConfiguration
                     configurationWithPointSize:24.0];
-            [button setImage:[UIImage systemImageNamed:@"pause.fill"
-                                     withConfiguration:cfg]
-                    forState:UIControlStateNormal];
-            button.tintColor = [UIColor whiteColor];
-            button.imageView.contentMode = UIViewContentModeCenter;
+            UIImageView *icon = [[UIImageView alloc] initWithImage:
+                [UIImage systemImageNamed:@"pause.fill"
+                        withConfiguration:cfg]];
+            icon.tintColor = [UIColor whiteColor];
+            icon.contentMode = UIViewContentModeCenter;
+            icon.autoresizingMask = UIViewAutoresizingFlexibleWidth |
+                                    UIViewAutoresizingFlexibleHeight;
+            icon.tag = 2024;
+            icon.frame = button.bounds;
+            [button addSubview:icon];
+            SEL modeSel = NSSelectorFromString(@"setMode:");
+            if ([button respondsToSelector:modeSel])
+                ((void (*)(id, SEL, NSInteger))objc_msgSend)(button,
+                                                              modeSel, 1);
+            button.exclusiveTouch = YES;
             [button addTarget:self
                        action:NSSelectorFromString(
                            @"handlePauseResumeDuringVideoButtonPressed:")
              forControlEvents:UIControlEventTouchUpInside];
             MM2SetPauseButtonOf(self, button);
         }
-        id control = MM2DynamicShutterControl(self);
-        UIView *host = [control isKindOfClass:[UIView class]]
-            ? (UIView *)control : [(UIViewController *)self view];
+        // 原版嵌进 bottomBar(_shouldCreateAndEmbedControls 时),
+        // 否则嵌 dynamicShutterControl;旧版嵌小控件导致压快门。
+        id hostObj = MM2BottomBar(self);
+        if (![hostObj isKindOfClass:[UIView class]])
+            hostObj = MM2DynamicShutterControl(self);
+        UIView *host = [hostObj isKindOfClass:[UIView class]]
+            ? (UIView *)hostObj : [(UIViewController *)self view];
         if (host && button.superview != host) [host addSubview:button];
-        if (control) {
-            MM2SetPauseButtonOf(control, button);
-            MM2LayoutPauseButton(control);
+        if (hostObj && [hostObj isKindOfClass:[UIView class]]) {
+            MM2SetPauseButtonOf(hostObj, button);
+            MM2LayoutPauseButton(hostObj);
         } else if (host) {
             CGRect hb = host.bounds;
             button.frame = CGRectMake(hb.size.width / 2.0 - 23.5,
-                                      hb.size.height - 160.0, 47.0, 47.0);
+                                      hb.size.height - 126.0, 47.0, 47.0);
         }
         MM2SyncPauseButton(self);
     } @catch (__unused NSException *e) {}
@@ -842,11 +887,11 @@ static void MM2SyncPauseButton(id vc) {
     button.alpha = show ? 1.0 : 0.0;
     UIImageSymbolConfiguration *cfg =
         [UIImageSymbolConfiguration configurationWithPointSize:24.0];
-    [button setImage:[UIImage systemImageNamed:
-        (paused ? @"play.fill" : @"pause.fill") withConfiguration:cfg]
-            forState:UIControlStateNormal];
-    id control = MM2DynamicShutterControl(vc);
-    if (control) MM2LayoutPauseButton(control);
+    UIImageView *icon = (UIImageView *)[button viewWithTag:2024];
+    if ([icon isKindOfClass:[UIImageView class]])
+        icon.image = [UIImage systemImageNamed:
+            (paused ? @"play.fill" : @"pause.fill") withConfiguration:cfg];
+    if (button.superview) MM2LayoutPauseButton(button.superview);
 }
 static void MM2SyncPauseButtonIMP(id self, SEL _cmd) {
     MM2SyncPauseButton(self);
@@ -902,9 +947,11 @@ static void MM2PauseButtonTapped(id self, SEL _cmd, id sender) {
         if (button) {
             UIImageSymbolConfiguration *cfg =
                 [UIImageSymbolConfiguration configurationWithPointSize:24.0];
-            [button setImage:[UIImage systemImageNamed:
-                (paused ? @"pause.fill" : @"play.fill")
-                withConfiguration:cfg] forState:UIControlStateNormal];
+            UIImageView *icon = (UIImageView *)[button viewWithTag:2024];
+            if ([icon isKindOfClass:[UIImageView class]])
+                icon.image = [UIImage systemImageNamed:
+                    (paused ? @"pause.fill" : @"play.fill")
+                    withConfiguration:cfg];
             button.hidden = NO;
             button.alpha = 1.0;
         }
@@ -988,16 +1035,25 @@ static BOOL MM2ConfigSupported(id vc, NSInteger cfg, NSInteger mode,
 // 配置编号对应分辨率/帧率的文案未逆向确认,暂用「配置 N」占位。
 static void MM2TapConfig(id self, SEL _cmd, UIGestureRecognizer *gesture) {
     if (!MM2TapConfigOn()) return;
-    if (gesture.state != UIGestureRecognizerStateEnded) return;
+    if (gesture && gesture.state != UIGestureRecognizerStateEnded) return;
     if (![self isKindOfClass:[UIViewController class]]) return;
     @try {
+        // 原版从 _currentGraphConfiguration 取 mode/device。
+        id graphConfig = MM2KVC(self, @[@"_currentGraphConfiguration",
+                                        @"currentGraphConfiguration"]);
         BOOL modeFound = NO, devFound = NO;
-        NSInteger mode = MM2KVCInt(self, @[@"_currentMode", @"currentMode",
-                                           @"_mode", @"mode"], &modeFound);
-        NSInteger device = MM2KVCInt(self, @[@"_currentDevice",
-                                             @"currentDevice",
-                                             @"_device", @"device"], &devFound);
-        if (!modeFound || !devFound) return; // fail-closed
+        NSInteger mode = graphConfig
+            ? MM2KVCInt(graphConfig, @[@"mode", @"_mode"], &modeFound) : 0;
+        NSInteger device = graphConfig
+            ? MM2KVCInt(graphConfig, @[@"device", @"_device"], &devFound) : 0;
+        if (!modeFound)
+            mode = MM2KVCInt(self, @[@"_currentMode", @"currentMode"],
+                             &modeFound);
+        if (!devFound)
+            device = MM2KVCInt(self, @[@"_currentDevice", @"currentDevice"],
+                               &devFound);
+        if (!modeFound) { mode = 1; modeFound = YES; } // 视频模式兜底
+        if (!devFound) { device = 0; devFound = YES; }
         NSMutableArray<NSNumber *> *supported = [NSMutableArray array];
         for (NSInteger cfg = 0; cfg <= 14; cfg++) {
             BOOL found = NO;
@@ -1060,8 +1116,8 @@ static char mm2KeyTapConfigGesture;
 static UIView *MM2FindIndicator(UIView *view, NSInteger depth) {
     if (!view || depth > 8) return nil;
     NSString *name = NSStringFromClass([view class]);
-    if ([name containsString:@"FrameRate"] ||
-        [name containsString:@"VideoFormat"] ||
+    if ([name containsString:@"Framerate"] ||
+        [name containsString:@"VideoConfigurationStatus"] ||
         [name containsString:@"FormatIndicator"])
         return view;
     for (UIView *sub in view.subviews) {
@@ -1070,21 +1126,12 @@ static UIView *MM2FindIndicator(UIView *view, NSInteger depth) {
     }
     return nil;
 }
-static void MM2EnsureTapConfigGesture(id vc) {
-    if (!MM2TapConfigOn()) return;
-    if (![vc isKindOfClass:[UIViewController class]]) return;
-    UIView *indicator = MM2KVCView(vc, @[@"frameRateIndicator",
-                                         @"_frameRateIndicator",
-                                         @"videoFormatIndicator",
-                                         @"_videoFormatIndicator",
-                                         @"formatIndicator",
-                                         @"_formatIndicator"]);
-    if (!indicator)
-        indicator = MM2FindIndicator([(UIViewController *)vc view], 0);
+static void MM2AttachTapConfigGesture(id vc, UIView *indicator) {
     if (!indicator) return;
     if (objc_getAssociatedObject(indicator, &mm2KeyTapConfigGesture)) return;
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
         initWithTarget:vc action:NSSelectorFromString(@"mm2TapConfig:")];
+    tap.numberOfTouchesRequired = 1;
     tap.cancelsTouchesInView = NO;
     tap.delaysTouchesBegan = NO;
     tap.delaysTouchesEnded = NO;
@@ -1092,6 +1139,91 @@ static void MM2EnsureTapConfigGesture(id vc) {
     [indicator addGestureRecognizer:tap];
     objc_setAssociatedObject(indicator, &mm2KeyTapConfigGesture, tap,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void MM2EnsureTapConfigGesture(id vc) {
+    if (!MM2TapConfigOn()) return;
+    if (![vc isKindOfClass:[UIViewController class]]) return;
+    // 原版 ivar:_framerateIndicatorView / __videoConfigurationStatusIndicator
+    // (旧版键名与类名 FrameRate 大小写都错,手势从未挂上)。
+    UIView *indicator = MM2KVCView(vc, @[@"_framerateIndicatorView",
+                                         @"framerateIndicatorView"]);
+    if (!indicator)
+        indicator = MM2FindIndicator([(UIViewController *)vc view], 0);
+    MM2AttachTapConfigGesture(vc, indicator);
+    UIView *status = MM2KVCView(vc,
+        @[@"__videoConfigurationStatusIndicator",
+          @"_videoConfigurationStatusIndicator",
+          @"videoConfigurationStatusIndicator"]);
+    MM2AttachTapConfigGesture(vc, status);
+}
+
+// 原版帧率指示器钩子:不隐藏(视频/慢动作模式)、创建后挂点按手势、
+// 点按回调直达选配置、style0 强制 style1 并报 30fps 使指示器显示。
+static BOOL MM2HideFramerateCfg(id self, SEL _cmd, id config) {
+    if (MM2CamOn()) {
+        BOOL f = NO;
+        NSInteger mode = config
+            ? MM2KVCInt(config, @[@"mode", @"_mode"], &f) : 0;
+        if (!f || mode == 1 || mode == 2) return NO;
+    }
+    if (camOrigHideFramerateCfg)
+        return ((BOOL (*)(id, SEL, id))camOrigHideFramerateCfg)
+            (self, _cmd, config);
+    return NO;
+}
+static BOOL MM2HideFramerateMode(id self, SEL _cmd, NSInteger mode,
+                                 NSInteger device) {
+    if (MM2CamOn() && (mode == 1 || mode == 2)) return NO;
+    if (camOrigHideFramerateMode)
+        return ((BOOL (*)(id, SEL, NSInteger, NSInteger))
+                    camOrigHideFramerateMode)(self, _cmd, mode, device);
+    return NO;
+}
+static void MM2CreateFramerate(id self, SEL _cmd) {
+    if (camOrigCreateFramerate)
+        ((void (*)(id, SEL))camOrigCreateFramerate)(self, _cmd);
+    if (MM2CamOn()) MM2EnsureTapConfigGesture(self);
+}
+static void MM2CreateStatusInd(id self, SEL _cmd) {
+    if (camOrigCreateStatusInd)
+        ((void (*)(id, SEL))camOrigCreateStatusInd)(self, _cmd);
+    if (MM2CamOn()) MM2EnsureTapConfigGesture(self);
+}
+static void MM2DidTapFramerate(id self, SEL _cmd, id indicator) {
+    if (MM2CamOn()) { MM2TapConfig(self, _cmd, nil); return; }
+    if (camOrigDidTapFramerate)
+        ((void (*)(id, SEL, id))camOrigDidTapFramerate)(self, _cmd, indicator);
+}
+static void MM2DidTapResolution(id self, SEL _cmd, id indicator) {
+    if (MM2CamOn()) { MM2TapConfig(self, _cmd, nil); return; }
+    if (camOrigDidTapResolution)
+        ((void (*)(id, SEL, id))camOrigDidTapResolution)(self, _cmd, indicator);
+}
+static NSInteger mm2FramerateOverride;
+static NSInteger MM2FramesPerSecond(id self, SEL _cmd) {
+    if (MM2CamOn() && mm2FramerateOverride) return mm2FramerateOverride;
+    if (camOrigFramesPerSecond)
+        return ((NSInteger (*)(id, SEL))camOrigFramesPerSecond)(self, _cmd);
+    return 0;
+}
+static void MM2FramerateSetStyle(id self, SEL _cmd, NSInteger style) {
+    if (MM2CamOn() && style == 0) {
+        mm2FramerateOverride = 30;
+        if (camOrigFramerateSetStyle)
+            ((void (*)(id, SEL, NSInteger))camOrigFramerateSetStyle)
+                (self, _cmd, 1);
+        MM2KVCSet(self, @[@"_style"], @0);
+        mm2FramerateOverride = 0;
+        return;
+    }
+    if (camOrigFramerateSetStyle)
+        ((void (*)(id, SEL, NSInteger))camOrigFramerateSetStyle)
+            (self, _cmd, style);
+}
+static void MM2BottomBarLayout(id self, SEL _cmd) {
+    if (camOrigBottomBarLayout)
+        ((void (*)(id, SEL))camOrigBottomBarLayout)(self, _cmd);
+    if (MM2CamOn()) MM2LayoutPauseButton(self);
 }
 
 #pragma mark VC 生命周期 hook(双击/暂停按钮/点按配置的挂载点)
@@ -1237,6 +1369,36 @@ static void MM2InstallCamera(void) {
         MMSwizzle(capabilities, NSSelectorFromString(
                       @"interactiveVideoFormatControlAlwaysEnabled"),
                   (IMP)MM2InteractiveFmt, &camOrigInteractiveFmt);
+
+    Class bottomBar = objc_getClass("CAMBottomBar");
+    if (bottomBar)
+        MMSwizzle(bottomBar, @selector(layoutSubviews),
+                  (IMP)MM2BottomBarLayout, &camOrigBottomBarLayout);
+    MMSwizzle(vc, NSSelectorFromString(
+                  @"_shouldHideFramerateIndicatorForGraphConfiguration:"),
+              (IMP)MM2HideFramerateCfg, &camOrigHideFramerateCfg);
+    MMSwizzle(vc, NSSelectorFromString(
+                  @"_shouldHideFramerateIndicatorForMode:device:"),
+              (IMP)MM2HideFramerateMode, &camOrigHideFramerateMode);
+    MMSwizzle(vc, NSSelectorFromString(
+                  @"_createFramerateIndicatorViewIfNecessary"),
+              (IMP)MM2CreateFramerate, &camOrigCreateFramerate);
+    MMSwizzle(vc, NSSelectorFromString(
+                  @"_createVideoConfigurationStatusIndicatorIfNecessary"),
+              (IMP)MM2CreateStatusInd, &camOrigCreateStatusInd);
+    MMSwizzle(vc, NSSelectorFromString(
+                  @"videoConfigurationStatusIndicatorDidTapFramerate:"),
+              (IMP)MM2DidTapFramerate, &camOrigDidTapFramerate);
+    MMSwizzle(vc, NSSelectorFromString(
+                  @"videoConfigurationStatusIndicatorDidTapResolution:"),
+              (IMP)MM2DidTapResolution, &camOrigDidTapResolution);
+    Class framerateView = objc_getClass("CAMFramerateIndicatorView");
+    if (framerateView) {
+        MMSwizzle(framerateView, NSSelectorFromString(@"_framesPerSecond"),
+                  (IMP)MM2FramesPerSecond, &camOrigFramesPerSecond);
+        MMSwizzle(framerateView, NSSelectorFromString(@"setStyle:"),
+                  (IMP)MM2FramerateSetStyle, &camOrigFramerateSetStyle);
+    }
 }
 
 #pragma mark - 3. 录像翻转续录合成(resumeRecEnabled,com.apple.camera)
