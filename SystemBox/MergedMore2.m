@@ -258,7 +258,7 @@ static void MM2ProbeEnsureWindow(void) {
             mm2ProbeWindow.rootViewController = root;
             CGFloat w = CGRectGetWidth([UIScreen mainScreen].bounds);
             mm2ProbeLabel = [[UILabel alloc] initWithFrame:CGRectMake(
-                6, 52, MAX(w - 12, 200), 325)];
+                6, 52, MAX(w - 12, 200), 345)];
             mm2ProbeLabel.numberOfLines = 0;
             mm2ProbeLabel.font = [UIFont monospacedSystemFontOfSize:11
                 weight:UIFontWeightRegular];
@@ -714,12 +714,16 @@ static void MM2ProbeCamera(NSString *where) {
             gravity = ((id (*)(id, SEL))objc_msgSend)(
                 layer, NSSelectorFromString(@"videoGravity")) ?: @"-";
         NSString *text = [NSString stringWithFormat:
-            @"PROBE CI175 %@ mode=%ld last=%ld fsP=%d fsV=%d should=%d mute=%d wx=%d\n"
+            @"PROBE CI176 %@ mode=%ld last=%ld fsP=%d fsV=%d should=%d mute=%d wx=%d\n"
+            @"muteDbg=%@ wxDbg=%@ origShutter=%d\n"
             @"vc=%@ view=%@\nfinder=%@ %@\nclip=%@ %@\ncontent=%@ %@\n"
             @"preview=%@ %@ vp=%@\nvideoPreview=%@ %@ layer=%@ %@ g=%@",
             where, (long)MM2CurrentCaptureMode(), (long)mm2LastCaptureMode,
             MM2FullscreenPhotoOn(), MM2FullscreenVideoOn(),
             MM2ShouldFullscreen(), MM2ShutterMuteOn(), MM2WeChatMuteOn(),
+            MMGateDebug(@"cameraShutterMuteEnabled"),
+            MMGateDebug(@"cameraWeChatMuteEnabled"),
+            camOrigShutterSound != NULL,
             vc ? NSStringFromClass(object_getClass(vc)) : @"nil",
             view ? MM2ProbeRect(view.frame) : @"-",
             finder ? NSStringFromClass(object_getClass(finder)) : @"nil",
@@ -4295,7 +4299,7 @@ void MMInstallMore2(void) {
         [bundleID isEqualToString:@"com.apple.camera"] ||
         [bundleID isEqualToString:@"com.tencent.xin"])
     MM2ProbeLog([NSString stringWithFormat:
-        @"install CI175 bundle=%@ fsP=%d fsV=%d mute=%d wx=%d finder=%d fsFinder=%d "
+        @"install CI176 bundle=%@ fsP=%d fsV=%d mute=%d wx=%d finder=%d fsFinder=%d "
         @"preview=%d videoPreview=%d photoSettings=%d photoOutput=%d",
         bundleID, MM2FullscreenPhotoOn(), MM2FullscreenVideoOn(),
         MM2ShutterMuteOn(), MM2WeChatMuteOn(),
@@ -4314,7 +4318,7 @@ void MMInstallMore2(void) {
         MM2InstallResumeRec();
         // 进相机即显示探针(独立窗口,scene 未就绪靠重试补建)
         MM2ProbeShow(nil, [NSString stringWithFormat:
-            @"PROBE CI175 install camera fsP=%d fsV=%d mute=%d wx=%d mode=%ld",
+            @"PROBE CI176 install camera fsP=%d fsV=%d mute=%d wx=%d mode=%ld",
             MM2FullscreenPhotoOn(), MM2FullscreenVideoOn(),
             MM2ShutterMuteOn(), MM2WeChatMuteOn(),
             (long)MM2CurrentCaptureMode()]);

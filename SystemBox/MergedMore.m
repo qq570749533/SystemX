@@ -67,14 +67,19 @@ static BOOL MMComputeGate(NSString *key, BOOL defaultOn) {
             token = -1;
         if (token != -1) tokens[key] = @(token); // 注册失败不缓存,下次重试
     }
+    // CI176:偏好字典显式值优先于 notify state。旧版 state 优先,
+    // 设置页发布显式关(state=1)后,SpringBoard/设置进程任一端
+    // 读到残留旧值重发 state=2 即覆盖显式关,相机读到恒开,
+    // 关「禁用快门提示音」拍照仍无声(CI175 真机)。字典缺键
+    // (沙盒读不到文件/域)才靠 notify state,未发布走默认值。
+    id v = mmPrefsDict ? mmPrefsDict[key] : nil;
+    if ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]])
+        return [v boolValue];
     uint64_t state = 0;
     BOOL got = token != -1 &&
         notify_get_state(token, &state) == NOTIFY_STATUS_OK;
     if (got && state == 1) return NO;  // 显式关
     if (got && state == 2) return YES; // 显式开
-    id v = mmPrefsDict ? mmPrefsDict[key] : nil;
-    if ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]])
-        return [v boolValue];
     return defaultOn; // 文件缺键/读不到且未发布=默认值
 }
 
@@ -128,9 +133,13 @@ static void MMReloadGates(void) {
             CFRelease(domainKeys);
             if ([domain isKindOfClass:[NSDictionary class]] &&
                 domain.count) {
+                // CI176:域覆盖文件。设置页双写文件+域,域经
+                // cfprefsd 是最新值;残留 jbroot 旧文件显式 @YES
+                // 盖掉域里显式关会让关开关不恢复。
                 NSMutableDictionary *merged =
-                    [domain mutableCopy];
-                if (dict) [merged addEntriesFromDictionary:dict];
+                    dict ? [dict mutableCopy]
+                         : [NSMutableDictionary dictionary];
+                [merged addEntriesFromDictionary:domain];
                 dict = merged;
             }
         }
@@ -166,6 +175,33 @@ static BOOL MMGateLookup(NSString *key, BOOL defaultOn) {
 void MMGateReload(void) { MMReloadGates(); }
 BOOL MMOn(NSString *key) { return MMGateLookup(key, YES); }
 BOOL MMOnDefaultOff(NSString *key) { return MMGateLookup(key, NO); }
+NSString *MMGateDebug(NSString *key) {
+    // 探针回读:st=notify state(1关/2开/0未发布),dict=偏好字典
+    // 显式值(-1缺键),gate=最终门控。关开关后截图应见 gate=0。
+    static NSMutableDictionary<NSString *, NSNumber *> *dbgTokens;
+    if (!dbgTokens) dbgTokens = [NSMutableDictionary dictionary];
+    int token = dbgTokens[key] ? dbgTokens[key].intValue : -1;
+    if (token == -1) {
+        NSString *name = [@"com.systembox.gate." stringByAppendingString:key];
+        if (notify_register_check(name.UTF8String, &token) != NOTIFY_STATUS_OK)
+            token = -1;
+        if (token != -1) dbgTokens[key] = @(token);
+    }
+    uint64_t state = 0;
+    BOOL got = token != -1 &&
+        notify_get_state(token, &state) == NOTIFY_STATUS_OK;
+    int dictVal = -1;
+    if (mmGateLock) {
+        [mmGateLock lock];
+        id v = mmPrefsDict ? mmPrefsDict[key] : nil;
+        if ([v isKindOfClass:[NSNumber class]] ||
+            [v isKindOfClass:[NSString class]])
+            dictVal = [v boolValue] ? 1 : 0;
+        [mmGateLock unlock];
+    }
+    return [NSString stringWithFormat:@"st=%llu dict=%d gate=%d",
+        got ? state : 0, dictVal, MMOn(key)];
+}
 double MMNumber(NSString *key) {
     if (!mmGateLock) MMReloadGates();
     [mmGateLock lock];
