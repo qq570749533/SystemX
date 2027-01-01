@@ -14,6 +14,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <dlfcn.h>
+#import <fishhook/fishhook.h>
 #import <math.h>
 #import "MergedMore.h"
 
@@ -398,6 +399,11 @@ static BOOL MM2DoubleTapOn(void) { return MMOn(@"cameraDoubleTapEnabled"); }
 static BOOL MM2PauseOn(void) { return MMOn(@"cameraPauseEnabled"); }
 static BOOL MM2TorchOn(void) { return MMOn(@"cameraTorchEnabled"); }
 static BOOL MM2ElapsedOn(void) { return MMOn(@"cameraElapsedEnabled"); }
+static BOOL MM2ShutterMuteOn(void) { return MMOn(@"cameraShutterMuteEnabled"); }
+static BOOL MM2WeChatMuteOn(void) { return MMOn(@"cameraWeChatMuteEnabled"); }
+static BOOL MM2FSPhotoOutputOn(void) { return MMOn(@"cameraFullscreenPhotoOutputEnabled"); }
+static BOOL MM2Keep169PhotoOn(void) { return MMOn(@"cameraKeep169PhotoEnabled"); }
+static BOOL MM2Default169On(void) { return MMOn(@"cameraDefaultAspect169Enabled"); }
 // camerafullscreen 原版弱引用 + mode 谓词:mode0照片/1视频才全屏,
 // 其他 mode(慢动作/全景等)不全屏。VC 未存/不响应时放行(防钩子
 // 在 didLoad 前命中被误杀,原版此处返回 NO)。
@@ -476,8 +482,9 @@ static void MM2ApplyAspectFillRecursively(id obj);
 static void MM2ApplyOverCaptureSettings(id layer);
 static BOOL mm2Aspect169Applied;
 static void MM2ApplyAspect169(id vc) {
-    // camerafullscreen defaultAspect169:一次性标志,crop 已为2跳过
-    if (!MM2FullscreenOn() || mm2Aspect169Applied) return;
+    // camerafullscreen defaultAspect169:一次性标志,crop 已为2跳过;
+    // 独立开关(原版 defaultAspect169),关全屏不影响。
+    if (!MM2Default169On() || mm2Aspect169Applied) return;
     mm2Aspect169Applied = YES;
     @try {
         SEL getSel = NSSelectorFromString(@"photoModeAspectRatioCrop");
@@ -500,7 +507,7 @@ static void MM2ApplyAspect169(id vc) {
     } @catch (__unused NSException *e) {}
 }
 static void MM2ApplyAspect169Delayed(id vc, NSTimeInterval delay) {
-    if (!MM2FullscreenOn() || mm2Aspect169Applied) return;
+    if (!MM2Default169On() || mm2Aspect169Applied) return;
     __weak id weakVC = vc;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
         (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -734,7 +741,35 @@ static void MM2RelayoutCameraDelayed(id vc, NSTimeInterval delay) {
 // 子视图按上下半区加偏移、assoc 记录已施加量防累积,转盘单独
 // isa 换 CFModeDialContainer 钉住;此处等效:同一 assoc 记账,
 // 转盘(CAMModeDial/_modeDial)走转盘偏移不走底部偏移。
-static char mm2KeyAppliedOffset;
+static char mm2KeyAppliedOffset, mm2KeyOffsetBaseY;
+// 记账修复:系统 layoutSubviews 会把控件 frame 重置回原位,旧版只比
+// want-prev,重置后差值为0永不重施加,偏移滑块表现为无效。现同时记
+// baseY(未偏移原位):frame 回到 baseY 视为系统重置,重施加 want;
+// frame 被系统移到新位置则以新位置为 baseY 再施加。
+static void MM2ApplyOffsetToView(UIView *sub, double want) {
+    CGRect f = sub.frame;
+    NSNumber *applied = objc_getAssociatedObject(sub, &mm2KeyAppliedOffset);
+    NSNumber *baseNum = objc_getAssociatedObject(sub, &mm2KeyOffsetBaseY);
+    double prev = applied ? applied.doubleValue : 0;
+    double baseY;
+    if (!baseNum) {
+        baseY = f.origin.y - prev;
+    } else {
+        baseY = baseNum.doubleValue;
+        if (fabs(f.origin.y - (baseY + prev)) > 0.5 &&
+            fabs(f.origin.y - baseY) > 0.5)
+            baseY = f.origin.y; // 系统移到新原位
+    }
+    double targetY = baseY + want;
+    if (fabs(f.origin.y - targetY) >= 0.01) {
+        f.origin.y = (CGFloat)targetY;
+        sub.frame = f;
+    }
+    objc_setAssociatedObject(sub, &mm2KeyAppliedOffset, @(want),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(sub, &mm2KeyOffsetBaseY, @(baseY),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 static void MM2ApplyControlOffsets(id self) {
     if (![self isKindOfClass:[UIView class]]) return;
     @try {
@@ -757,34 +792,18 @@ static void MM2ApplyControlOffsets(id self) {
                 [cn containsString:@"Clipping"]) continue;
             BOOL isDial = (modeDial && sub == modeDial) ||
                 (dialCls && [sub isKindOfClass:dialCls]);
-            CGRect f = sub.frame;
             NSNumber *applied =
                 objc_getAssociatedObject(sub, &mm2KeyAppliedOffset);
             double prev = applied ? applied.doubleValue : 0;
-            double baseMid = CGRectGetMidY(f) - prev;
+            double baseMid = CGRectGetMidY(sub.frame) - prev;
             double want = isDial ? dial
                 : (baseMid < midY ? top : bottom);
-            if (fabs(want - prev) < 0.01) continue;
-            f.origin.y += (CGFloat)(want - prev);
-            sub.frame = f;
-            objc_setAssociatedObject(sub, &mm2KeyAppliedOffset, @(want),
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            MM2ApplyOffsetToView(sub, want);
         }
         // 转盘不在 contentView 子树时单独处理
         if ([modeDial isKindOfClass:[UIView class]] &&
-            [(UIView *)modeDial superview] != host) {
-            UIView *d = (UIView *)modeDial;
-            NSNumber *applied =
-                objc_getAssociatedObject(d, &mm2KeyAppliedOffset);
-            double prev = applied ? applied.doubleValue : 0;
-            if (fabs(dial - prev) >= 0.01) {
-                CGRect f = d.frame;
-                f.origin.y += (CGFloat)(dial - prev);
-                d.frame = f;
-                objc_setAssociatedObject(d, &mm2KeyAppliedOffset, @(dial),
-                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-        }
+            [(UIView *)modeDial superview] != host)
+            MM2ApplyOffsetToView((UIView *)modeDial, dial);
     } @catch (__unused NSException *e) {}
 }
 static void MM2ExpandViewfinder(id self) {
@@ -936,10 +955,333 @@ static void MM2EnsureDoubleTap(id vc) {
 // 快门声:AVCapturePhotoSettings -shutterSound 假设返回 BOOL,开时返回 NO。
 // 待真机验证:若实际签名是 id/其它标量,此 hook 必须改(误写签名会崩)。
 static BOOL MM2ShutterSound(id self, SEL _cmd) {
-    if (MM2FullscreenOn()) return NO;
+    if (MM2ShutterMuteOn()) return NO; // 独立开关,关全屏不影响
     if (camOrigShutterSound)
         return ((BOOL (*)(id, SEL))camOrigShutterSound)(self, _cmd);
     return NO;
+}
+
+
+#pragma mark camerafullscreen 剩余移植(默认模式/照片裁切/快门与微信静音)
+
+// 打开相机默认模式(原版 ApplyCameraDefaultsIfNeeded):目标 mode
+// defaultCaptureMode==1?视频1:照片0,无不干预选项,每次进相机必切;
+// 已是目标跳过;device=configuredCaptureDevice(NSInteger,不响应兜底0);
+// animated=NO。一次性标志,willAppear/willDisappear/didLoad/回前台重置。
+static BOOL mm2DefaultModeApplied;
+static void MM2ApplyDefaultMode(id vc) {
+    if (!vc || mm2DefaultModeApplied) return;
+    mm2DefaultModeApplied = YES; // 调用前置位防 changeToMode 重入
+    @try {
+        NSInteger target = (MMNumber(@"cameraDefaultCaptureMode") == 1) ? 1 : 0;
+        SEL curSel = NSSelectorFromString(@"currentCaptureMode");
+        if ([vc respondsToSelector:curSel]) {
+            NSInteger cur = ((NSInteger (*)(id, SEL))objc_msgSend)(vc, curSel);
+            if (cur == target) return;
+        }
+        NSInteger device = 0;
+        SEL devSel = NSSelectorFromString(@"configuredCaptureDevice");
+        if ([vc respondsToSelector:devSel])
+            device = ((NSInteger (*)(id, SEL))objc_msgSend)(vc, devSel);
+        SEL changeSel = NSSelectorFromString(@"changeToMode:device:animated:");
+        if ([vc respondsToSelector:changeSel])
+            ((void (*)(id, SEL, NSInteger, NSInteger, BOOL))objc_msgSend)
+                (vc, changeSel, target, device, NO);
+    } @catch (__unused NSException *e) {}
+}
+static void MM2ApplyDefaultModeDelayed(id vc, NSTimeInterval delay) {
+    if (mm2DefaultModeApplied) return;
+    __weak id weakVC = vc;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+        (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (weakVC) MM2ApplyDefaultMode(weakVC);
+    });
+}
+
+// 照片输出裁切(原版 MaybeCropPhotoData):全屏比例(需全屏相机开)
+// 优先于 16:9;居中裁、复制全部 EXIF 属性仅删 PixelWidth/Height、
+// 质量1.0 重编码,失败回退原 data。ImageIO 函数自声明+dlopen,
+// 不引入链接符号(主 dylib 须能在沙盒进程 dlopen)。
+// dlsym 取 ImageIO 函数:不 import 头文件(防类型冲突)、不引入链接符号
+typedef void *(*MM2ImgSrcCreateFn)(CFDataRef, CFDictionaryRef);
+typedef CGImageRef (*MM2ImgSrcImageFn)(void *, size_t, CFDictionaryRef);
+typedef CFDictionaryRef (*MM2ImgSrcPropsFn)(void *, size_t, CFDictionaryRef);
+typedef CFStringRef (*MM2ImgSrcTypeFn)(void *);
+typedef void *(*MM2ImgDstCreateFn)(CFMutableDataRef, CFStringRef, size_t, CFDictionaryRef);
+typedef void (*MM2ImgDstAddFn)(void *, CGImageRef, CFDictionaryRef);
+typedef bool (*MM2ImgDstFinalFn)(void *);
+static double MM2FullscreenPhotoRatio(void) {
+    static double cached;
+    if (cached > 0) return cached;
+    CGSize s = [UIScreen mainScreen].nativeBounds.size;
+    if (s.width < 1 || s.height < 1) s = [UIScreen mainScreen].bounds.size;
+    double r = (s.width > 0 && s.height > 0)
+        ? MAX(s.width, s.height) / MIN(s.width, s.height) : 2.1667;
+    cached = r;
+    return r;
+}
+static NSData *MM2MaybeCropPhotoData(NSData *data, NSURL *url) {
+    if (!data || !url) return data;
+    double target = 0;
+    if (MM2FSPhotoOutputOn() && MM2FullscreenOn())
+        target = MM2FullscreenPhotoRatio();
+    else if (MM2Keep169PhotoOn())
+        target = 16.0 / 9.0;
+    if (target < 1.01) return data;
+    NSString *ext = url.pathExtension.lowercaseString;
+    if (![@[@"heic", @"heif", @"jpg", @"jpeg"] containsObject:ext])
+        return data;
+    if (data.length <= 31) return data;
+    NSData *result = data;
+    void *src = NULL, *dst = NULL;
+    CGImageRef image = NULL, cropped = NULL;
+    CFDictionaryRef props = NULL;
+    @try {
+        MM2Dlopen("/System/Library/Frameworks/ImageIO.framework/ImageIO");
+        MM2ImgSrcCreateFn srcCreate = (MM2ImgSrcCreateFn)
+            dlsym(RTLD_DEFAULT, "CGImageSourceCreateWithData");
+        MM2ImgSrcImageFn srcImage = (MM2ImgSrcImageFn)
+            dlsym(RTLD_DEFAULT, "CGImageSourceCreateImageAtIndex");
+        MM2ImgSrcPropsFn srcProps = (MM2ImgSrcPropsFn)
+            dlsym(RTLD_DEFAULT, "CGImageSourceCopyPropertiesAtIndex");
+        MM2ImgSrcTypeFn srcType = (MM2ImgSrcTypeFn)
+            dlsym(RTLD_DEFAULT, "CGImageSourceGetType");
+        MM2ImgDstCreateFn dstCreate = (MM2ImgDstCreateFn)
+            dlsym(RTLD_DEFAULT, "CGImageDestinationCreateWithData");
+        MM2ImgDstAddFn dstAdd = (MM2ImgDstAddFn)
+            dlsym(RTLD_DEFAULT, "CGImageDestinationAddImage");
+        MM2ImgDstFinalFn dstFinal = (MM2ImgDstFinalFn)
+            dlsym(RTLD_DEFAULT, "CGImageDestinationFinalize");
+        if (!srcCreate || !srcImage || !dstCreate || !dstAdd || !dstFinal)
+            return data;
+        src = srcCreate((__bridge CFDataRef)data, NULL);
+        if (!src) return data;
+        image = srcImage(src, 0, NULL);
+        if (!image) return data;
+        size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image);
+        if (w < 32 || h < 32) return data;
+        double curRatio = (double)MAX(w, h) / (double)MIN(w, h);
+        if (fabs(curRatio - target) < 0.015) return data;
+        CGRect rect;
+        if ((double)w / (double)h <= target) {
+            size_t newH = (size_t)llround((double)w / target);
+            if (newH < 32 || newH >= h) return data;
+            rect = CGRectMake(0, floor(((double)h - (double)newH) / 2),
+                              (CGFloat)w, (CGFloat)newH);
+        } else {
+            size_t newW = (size_t)llround(target * (double)h);
+            if (newW < 32 || newW >= w) return data;
+            rect = CGRectMake(floor(((double)w - (double)newW) / 2), 0,
+                              (CGFloat)newW, (CGFloat)h);
+        }
+        cropped = CGImageCreateWithImageInRect(image, rect);
+        if (!cropped) return data;
+        NSMutableDictionary *newProps = [NSMutableDictionary dictionary];
+        props = srcProps ? srcProps(src, 0, NULL) : NULL;
+        if (props)
+            [newProps addEntriesFromDictionary:(__bridge NSDictionary *)props];
+        [newProps removeObjectForKey:@"PixelWidth"];
+        [newProps removeObjectForKey:@"PixelHeight"];
+        newProps[@"kCGImageDestinationLossyCompressionQuality"] = @1.0;
+        CFStringRef type = srcType ? srcType(src) : NULL;
+        if (!type) type = CFSTR("public.jpeg");
+        NSMutableData *out = [NSMutableData data];
+        dst = dstCreate(
+            (__bridge CFMutableDataRef)out, type, 1, NULL);
+        if (!dst) return data;
+        dstAdd(dst, cropped,
+                                   (__bridge CFDictionaryRef)newProps);
+        if (!dstFinal(dst)) return data;
+        if (out.length >= 32) result = out;
+    } @catch (__unused NSException *e) {
+        result = data;
+    } @finally {
+        if (cropped) CGImageRelease(cropped);
+        if (image) CGImageRelease(image);
+        if (props) CFRelease(props);
+        if (dst) CFRelease(dst);
+        if (src) CFRelease(src);
+    }
+    return result;
+}
+static IMP camOrigWriteData, camOrigWriteJPEG;
+static BOOL MM2WriteDataToURL(id self, SEL _cmd, NSURL *url, NSData *data,
+                              BOOL duringBurst, NSError **error) {
+    NSData *newData = MM2MaybeCropPhotoData(data, url);
+    if (camOrigWriteData)
+        return ((BOOL (*)(id, SEL, NSURL *, NSData *, BOOL, NSError **))
+                camOrigWriteData)(self, _cmd, url, newData, duringBurst, error);
+    return NO;
+}
+static BOOL MM2WriteJPEGToURL(id self, SEL _cmd, NSURL *url, NSData *data,
+                              id thumbnail, id properties, BOOL duringBurst,
+                              NSError **error) {
+    NSData *newData = MM2MaybeCropPhotoData(data, url);
+    if (camOrigWriteJPEG)
+        return ((BOOL (*)(id, SEL, NSURL *, NSData *, id, id, BOOL, NSError **))
+                camOrigWriteJPEG)(self, _cmd, url, newData, thumbnail,
+                                  properties, duringBurst, error);
+    return NO;
+}
+
+// 快门/微信静音(原版同一机制):fishhook 钩 AudioToolbox 四个播放
+// 函数,SystemSoundID 1108-1120(拍照快门+录像开始/结束)吞掉;
+// WithCompletion 版吞后主队列执行 completion 防调用方卡住。
+// 微信另登记 CreateSystemSoundID 时路径含 camera/shutter 的自定义
+// ID(上限8)并钩 AVAudioPlayer play/playAtTime:。进程判定在安装时
+// 定死:1=系统相机(muteShutter 独立开关) 2=微信(微信静音开关,
+// 沙盒读不到偏好文件,gate 靠单键 notify state)。
+typedef void (^MM2SoundCompletion)(uint32_t);
+static int mm2AudioProcess;
+static uint32_t mm2RegisteredSoundIDs[8];
+static int mm2RegisteredSoundCount;
+static void (*mm2OrigPlaySystemSound)(uint32_t);
+static void (*mm2OrigPlaySystemSoundWithCompletion)(uint32_t, MM2SoundCompletion);
+static void (*mm2OrigPlayAlertSound)(uint32_t);
+static void (*mm2OrigPlayAlertSoundWithCompletion)(uint32_t, MM2SoundCompletion);
+static int32_t (*mm2OrigCreateSystemSoundID)(CFURLRef, uint32_t *);
+static BOOL MM2SoundIDMuted(uint32_t sid) {
+    BOOL inRange = (sid >= 1108 && sid <= 1120);
+    if (mm2AudioProcess == 1) return inRange && MM2ShutterMuteOn();
+    if (mm2AudioProcess == 2) {
+        if (!MM2WeChatMuteOn()) return NO;
+        if (inRange) return YES;
+        for (int i = 0; i < mm2RegisteredSoundCount; i++)
+            if (mm2RegisteredSoundIDs[i] == sid) return YES;
+    }
+    return NO;
+}
+static void MM2PlaySystemSound(uint32_t sid) {
+    if (MM2SoundIDMuted(sid)) return;
+    if (mm2OrigPlaySystemSound) mm2OrigPlaySystemSound(sid);
+}
+static void MM2PlaySystemSoundWithCompletion(uint32_t sid,
+                                             MM2SoundCompletion completion) {
+    if (MM2SoundIDMuted(sid)) {
+        if (completion)
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(sid); });
+        return;
+    }
+    if (mm2OrigPlaySystemSoundWithCompletion)
+        mm2OrigPlaySystemSoundWithCompletion(sid, completion);
+}
+static void MM2PlayAlertSound(uint32_t sid) {
+    if (MM2SoundIDMuted(sid)) return;
+    if (mm2OrigPlayAlertSound) mm2OrigPlayAlertSound(sid);
+}
+static void MM2PlayAlertSoundWithCompletion(uint32_t sid,
+                                            MM2SoundCompletion completion) {
+    if (MM2SoundIDMuted(sid)) {
+        if (completion)
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(sid); });
+        return;
+    }
+    if (mm2OrigPlayAlertSoundWithCompletion)
+        mm2OrigPlayAlertSoundWithCompletion(sid, completion);
+}
+static int32_t MM2CreateSystemSoundID(CFURLRef url, uint32_t *outID) {
+    int32_t status = mm2OrigCreateSystemSoundID
+        ? mm2OrigCreateSystemSoundID(url, outID) : -1;
+    // 原版:仅微信进程、且登记时静音已开才登记
+    if (mm2AudioProcess == 2 && MM2WeChatMuteOn() && url && outID &&
+        *outID && mm2RegisteredSoundCount < 8) {
+        NSString *path = [(__bridge NSURL *)url path].lowercaseString;
+        if ([path containsString:@"camera"] ||
+            [path containsString:@"shutter"]) {
+            BOOL dup = NO;
+            for (int i = 0; i < mm2RegisteredSoundCount; i++)
+                if (mm2RegisteredSoundIDs[i] == *outID) dup = YES;
+            if (!dup) mm2RegisteredSoundIDs[mm2RegisteredSoundCount++] = *outID;
+        }
+    }
+    return status;
+}
+static BOOL mm2AudioHooksInstalled;
+static void MM2InstallAudioMute(int process) {
+    mm2AudioProcess = process;
+    if (mm2AudioHooksInstalled) return;
+    mm2AudioHooksInstalled = YES;
+    MM2Dlopen("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox");
+    struct rebinding rebindings[] = {
+        {"AudioServicesPlaySystemSound", (void *)MM2PlaySystemSound,
+         (void **)&mm2OrigPlaySystemSound},
+        {"AudioServicesPlaySystemSoundWithCompletion",
+         (void *)MM2PlaySystemSoundWithCompletion,
+         (void **)&mm2OrigPlaySystemSoundWithCompletion},
+        {"AudioServicesPlayAlertSound", (void *)MM2PlayAlertSound,
+         (void **)&mm2OrigPlayAlertSound},
+        {"AudioServicesPlayAlertSoundWithCompletion",
+         (void *)MM2PlayAlertSoundWithCompletion,
+         (void **)&mm2OrigPlayAlertSoundWithCompletion},
+        {"AudioServicesCreateSystemSoundID",
+         (void *)MM2CreateSystemSoundID,
+         (void **)&mm2OrigCreateSystemSoundID},
+    };
+    rebind_symbols(rebindings, 5);
+}
+static IMP camOrigAVPlayerPlay, camOrigAVPlayerPlayAtTime;
+static BOOL MM2AVPlayerMuted(id self) {
+    if (!MM2WeChatMuteOn()) return NO;
+    id url = MM2KVC(self, @[@"url"]);
+    NSString *path = [url isKindOfClass:[NSURL class]]
+        ? [(NSURL *)url path].lowercaseString : nil;
+    return [path containsString:@"camera"] ||
+           [path containsString:@"shutter"];
+}
+static BOOL MM2AVPlayerPlay(id self, SEL _cmd) {
+    if (MM2AVPlayerMuted(self)) return YES;
+    return camOrigAVPlayerPlay
+        ? ((BOOL (*)(id, SEL))camOrigAVPlayerPlay)(self, _cmd) : NO;
+}
+static BOOL MM2AVPlayerPlayAtTime(id self, SEL _cmd, double time) {
+    if (MM2AVPlayerMuted(self)) return YES;
+    return camOrigAVPlayerPlayAtTime
+        ? ((BOOL (*)(id, SEL, double))camOrigAVPlayerPlayAtTime)
+              (self, _cmd, time) : NO;
+}
+static void MM2InstallWeChatMute(void) {
+    // 微信进程只装音频静音,不装任何相机钩子(原包过滤器漏微信,
+    // 此处按原版代码意图补注入,进程判定隔离其他功能)。
+    MM2InstallAudioMute(2);
+    MM2Dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation");
+    Class player = objc_getClass("AVAudioPlayer");
+    if (player) {
+        MMSwizzle(player, NSSelectorFromString(@"play"),
+                  (IMP)MM2AVPlayerPlay, &camOrigAVPlayerPlay);
+        MMSwizzle(player, NSSelectorFromString(@"playAtTime:"),
+                  (IMP)MM2AVPlayerPlayAtTime, &camOrigAVPlayerPlayAtTime);
+    }
+}
+// 相机内偏好变化即时重布局(控件偏移/全屏开关改后切回相机生效,
+// 不等下次进相机);回前台重置默认模式/16:9 一次性标志并重应用。
+static void MM2CameraPrefsChanged(CFNotificationCenterRef c, void *o,
+                                  CFStringRef n, const void *obj,
+                                  CFDictionaryRef u) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        MMGateReload();
+        if (mm2WeakVC) MM2RelayoutCamera(mm2WeakVC);
+    });
+}
+static BOOL mm2CameraObserversInstalled;
+static void MM2InstallCameraObservers(void) {
+    if (mm2CameraObserversInstalled) return;
+    mm2CameraObserversInstalled = YES;
+    CFNotificationCenterAddObserver(
+        CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+        MM2CameraPrefsChanged, CFSTR("com.systembox.prefschanged"), NULL,
+        CFNotificationSuspensionBehaviorDeliverImmediately);
+    [[NSNotificationCenter defaultCenter]
+        addObserverForName:UIApplicationWillEnterForegroundNotification
+        object:nil queue:[NSOperationQueue mainQueue]
+        usingBlock:^(__unused NSNotification *note) {
+            mm2Aspect169Applied = NO;
+            mm2DefaultModeApplied = NO;
+            if (mm2WeakVC) {
+                MM2ApplyAspect169Delayed(mm2WeakVC, 0.35);
+                MM2ApplyDefaultModeDelayed(mm2WeakVC, 0.35);
+                MM2RelayoutCameraDelayed(mm2WeakVC, 0.4);
+            }
+        }];
 }
 
 #pragma mark 录制计时毫秒(mode3)
@@ -2032,10 +2374,10 @@ static void MM2CamViewDidLoad(id self, SEL _cmd) {
     // 原版 didLoad 重置一次性标志再延迟应用;不重置则第二次进相机
     // 标志残留、crop 永不重调。
     mm2Aspect169Applied = NO;
-    if (MM2FullscreenOn()) {
-        MM2ApplyAspect169Delayed(self, 0.25);
-        MM2RelayoutCameraDelayed(self, 0.3);
-    }
+    mm2DefaultModeApplied = NO;
+    MM2ApplyAspect169Delayed(self, 0.25);
+    MM2ApplyDefaultModeDelayed(self, 0.25);
+    if (MM2FullscreenOn()) MM2RelayoutCameraDelayed(self, 0.3);
 }
 static void MM2ViewDidAppear(id self, SEL _cmd, BOOL animated) {
     mm2WeakVC = self;
@@ -2043,8 +2385,9 @@ static void MM2ViewDidAppear(id self, SEL _cmd, BOOL animated) {
     MMGateReload(); // 重开相机读最新开关,16:9 随总开关生效/恢复
     if (camOrigViewDidAppear)
         ((void (*)(id, SEL, BOOL))camOrigViewDidAppear)(self, _cmd, animated);
+    MM2ApplyAspect169Delayed(self, 0.1);
+    MM2ApplyDefaultModeDelayed(self, 0.1);
     if (MM2FullscreenOn()) {
-        MM2ApplyAspect169Delayed(self, 0.1);
         MM2RelayoutCamera(self);
         MM2RelayoutCameraDelayed(self, 0.15);
     }
@@ -2056,16 +2399,20 @@ static void MM2ViewDidAppear(id self, SEL _cmd, BOOL animated) {
 static void MM2ViewWillAppear(id self, SEL _cmd, BOOL animated) {
     mm2WeakVC = self;
     mm2Aspect169Applied = NO; // 原版 willAppear 重置标志
+    mm2DefaultModeApplied = NO;
     MM2InstallCamera(); // 晚加载类补装全屏钩子
     MMGateReload();
     if (camOrigViewWillAppear)
         ((void (*)(id, SEL, BOOL))camOrigViewWillAppear)(self, _cmd, animated);
-    if (MM2FullscreenOn()) MM2ApplyAspect169Delayed(self, 0.15);
+    MM2ApplyAspect169Delayed(self, 0.15);
+    MM2ApplyDefaultModeDelayed(self, 0.15);
+    MM2RelayoutCameraDelayed(self, 0.05); // 控件偏移改后切回即生效
 }
 static void MM2CamViewWillDisappear(id self, SEL _cmd, BOOL animated) {
     if (camOrigViewWillDisappear)
         ((void (*)(id, SEL, BOOL))camOrigViewWillDisappear)(self, _cmd, animated);
     mm2Aspect169Applied = NO; // 原版 willDisappear 重置一次性标志
+    mm2DefaultModeApplied = NO;
 }
 static void MM2ChangeMode(id self, SEL _cmd, NSInteger mode,
                           NSInteger device, BOOL animated) {
@@ -2325,6 +2672,20 @@ static void MM2InstallCamera(void) {
     if (photoSettings)
         MMSwizzle(photoSettings, NSSelectorFromString(@"shutterSound"),
                   (IMP)MM2ShutterSound, &camOrigShutterSound);
+    // 快门静音独立开关:AudioServices 1108-1120 吞声(照原版)
+    MM2InstallAudioMute(1);
+    MM2InstallCameraObservers();
+    // 照片输出裁切(全屏比例/16:9,照原版 hook 保存路径)
+    MM2Dlopen("/System/Library/Frameworks/ImageIO.framework/ImageIO");
+    Class persistence = objc_getClass("CAMPersistenceController");
+    if (persistence) {
+        MMSwizzle(persistence,
+                  NSSelectorFromString(@"_writeDataToURL:withData:duringBurst:error:"),
+                  (IMP)MM2WriteDataToURL, &camOrigWriteData);
+        MMSwizzle(persistence,
+                  NSSelectorFromString(@"_writeJPEGToURL:withData:thumbnail:properties:duringBurst:error:"),
+                  (IMP)MM2WriteJPEGToURL, &camOrigWriteJPEG);
+    }
 
     Class elapsed = objc_getClass("CAMElapsedTimeView");
     if (elapsed) {
@@ -2917,6 +3278,8 @@ void MMInstallMore2(void) {
     } else if ([bundleID isEqualToString:@"com.apple.camera"]) {
         MM2InstallCamera();
         MM2InstallResumeRec();
+    } else if ([bundleID isEqualToString:@"com.tencent.xin"]) {
+        MM2InstallWeChatMute(); // 微信只装拍照静音
     }
 }
 
@@ -2926,7 +3289,8 @@ __attribute__((constructor)) static void MM2Init(void) {
         NSString *bundleID = MMBundleID()
             ?: [NSBundle mainBundle].bundleIdentifier;
         if (![bundleID isEqualToString:@"com.apple.springboard"] &&
-            ![bundleID isEqualToString:@"com.apple.camera"])
+            ![bundleID isEqualToString:@"com.apple.camera"] &&
+            ![bundleID isEqualToString:@"com.tencent.xin"])
             return;
         MMInstallMore2();
         // 私有类可能晚于 ctor 加载:延迟重试补装(已装段幂等跳过)。
