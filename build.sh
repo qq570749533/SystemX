@@ -24,7 +24,7 @@ clang -arch arm64e -isysroot "$SDK" -miphoneos-version-min=16.0 -O2 -Ivendor -c 
 # SpringBoard/Preferences/UIKit 等进程,必须能在沙盒 App/Preferences 里
 # dlopen:私有类一律 objc_getClass/NSClassFromString 动态查找(无私有类
 # 直接引用,下方 CI 断言),非 UIKit 框架全弱链。
-build_tweak SystemBox SystemBox/Tweak.x build/gen/fishhook.o -x objective-c++ SystemBox/RingVolume.m SystemBox/RingVolumeRingerSliderView.m SystemBox/SafariDownloadClear.m SystemBox/AutoLockSchedule.m -x objective-c SystemBox/KBDefault.m SystemBox/OledKeyboard.m SystemBox/InternalStorageSettings_CN.m SystemBox/MergedTen.m SystemBox/MergedTen2.m SystemBox/MergedMore.m SystemBox/MergedMore2.m SystemBox/MergedMore3.m \
+build_tweak SystemBox SystemBox/Tweak.x build/gen/fishhook.o -x objective-c++ SystemBox/RingVolume.m SystemBox/RingVolumeRingerSliderView.m SystemBox/SafariDownloadClear.m SystemBox/AutoLockSchedule.m -x objective-c SystemBox/KBDefault.m SystemBox/OledKeyboard.m SystemBox/InternalStorageSettings_CN.m SystemBox/MergedTen.m SystemBox/MergedTen2.m SystemBox/MergedMore.m SystemBox/MergedMore2.m SystemBox/MergedMore3.m SystemBox/MergedBatch1.m SystemBox/MergedBatch2.m SystemBox/MergedBatch3.m SystemBox/MergedBatch4.m \
   -framework UIKit -framework Foundation \
   -weak_framework QuartzCore -weak_framework CoreGraphics \
   -weak_framework CoreImage -weak_framework CoreMotion -weak_framework Photos \

@@ -17,7 +17,9 @@
 			"com.apple.mobilenotes",
 			"com.apple.chronod",
 			"com.apple.chrono.WidgetRenderer-Default",
-			"com.apple.chrono.WidgetRenderer-CarPlay"
+			"com.apple.chrono.WidgetRenderer-CarPlay",
+			"com.apple.MediaRemoteUI",
+			"org.coolstar.SileoStore"
 		);
 	};
 }

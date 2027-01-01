@@ -38,7 +38,7 @@ static NSArray<NSString *> *MMDefaultOnKeys(void) {
              @"recorderBubbleEnabled", @"ccMuteModuleEnabled",
              @"tvLockEnabled", @"slideshowProgressEnabled",
              @"removeWidgetBGEnabled", @"quickAppsKillEnabled",
-             @"psCameraEnabled"];
+             @"psCameraEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled"];
 }
 static NSArray<NSString *> *MMDefaultOffKeys(void) {
     return @[@"removeWidgetBGMaterialEnabled",
@@ -167,6 +167,7 @@ BOOL MMOnDefaultOff(NSString *key) { return MMGateLookup(key, NO); }
 static void MMCallOptionalInstalls(void) {
     if (MMInstallMore2) MMInstallMore2();
     if (MMInstallMore3) MMInstallMore3();
+    MMInstallBatch1(); MMInstallBatch2(); MMInstallBatch3(); MMInstallBatch4();
 }
 static void MMPrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n,
                            const void *obj, CFDictionaryRef u) {
@@ -1489,6 +1490,7 @@ static void MMInstallAll(void) {
 __attribute__((constructor)) static void MMInit(void) {
     @autoreleasepool {
         MMGateInit();
+        MMInstallBatch1Ctor(); MMInstallBatch2Ctor(); MMInstallBatch3Ctor(); MMInstallBatch4Ctor();
         MMInstallAll();
         MMCallOptionalInstalls();
         // 私有类晚加载补装

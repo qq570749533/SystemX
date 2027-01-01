@@ -379,7 +379,7 @@ static NSArray<NSString *> *SBXGateKeys(void) {
             @"folderMultiItemDrag", @"widgetMultiItemDrag",
             @"hideFolderTitleBackground",
             @"appStoreAdEnabled", @"noCShareEnabled", @"batmanEnabled", @"filesBrowsingOnlyEnabled", @"rippleEnabled", @"silkCursorEnabled", @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled", @"recordAnywhereEnabled",
-            @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"psCameraTapConfigEnabled", @"autoScrollEnabled", @"recorderBubbleEnabled"];
+            @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"psCameraTapConfigEnabled", @"autoScrollEnabled", @"recorderBubbleEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled"];
     });
     return keys;
 }
@@ -401,9 +401,9 @@ static void SBXPublishGateMask(NSDictionary *d) {
         notify_post("com.wkk.systembox.gates");
     }
     // 单键状态供独立 .m 模块(OLED/Safari)直读
-    static int gateTokens[64];
+    static int gateTokens[80];
     static BOOL gateTokensInit = NO;
-    if (!gateTokensInit) { for (int i = 0; i < 64; i++) gateTokens[i] = -1; gateTokensInit = YES; }
+    if (!gateTokensInit) { for (int i = 0; i < 80; i++) gateTokens[i] = -1; gateTokensInit = YES; }
     NSArray<NSString *> *gateKeys = @[@"kbDefaultEnabled", @"oledKeyboardEnabled",
                                       @"safariDownloadClearEnabled",
                                       @"internalStorageEnabled",
@@ -413,7 +413,7 @@ static void SBXPublishGateMask(NSDictionary *d) {
                                       @"lensLockEnabled", @"alarmSearchEnabled",
                                       @"hideUpdateEraseEnabled",
                                       @"recordAnywhereEnabled",
-                                      @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"psCameraTapConfigEnabled", @"autoScrollEnabled", @"recorderBubbleEnabled"];
+                                      @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"psCameraTapConfigEnabled", @"autoScrollEnabled", @"recorderBubbleEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled"];
     for (NSUInteger i = 0; i < gateKeys.count; i++) {
         NSString *name = [@"com.wkk.systembox.gate." stringByAppendingString:gateKeys[i]];
         if (gateTokens[i] == -1 &&

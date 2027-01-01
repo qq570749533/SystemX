@@ -35,5 +35,9 @@ NSString *MMBundleID(void);
 // prefschanged 与首次 MMGateInit 后会被调用(须幂等)。
 extern void MMInstallMore2(void) __attribute__((weak));
 extern void MMInstallMore3(void) __attribute__((weak));
+void MMInstallBatch1(void); void MMInstallBatch1Ctor(void);
+void MMInstallBatch2(void); void MMInstallBatch2Ctor(void);
+void MMInstallBatch3(void); void MMInstallBatch3Ctor(void);
+void MMInstallBatch4(void); void MMInstallBatch4Ctor(void);
 
 #endif
