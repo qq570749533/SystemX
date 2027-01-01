@@ -17,6 +17,8 @@
 #import <fishhook/fishhook.h>
 #import <math.h>
 #import <notify.h>
+#import <string.h>
+#import <unistd.h>
 #if __has_feature(ptrauth_calls)
 #import <ptrauth.h>
 #endif
@@ -102,53 +104,163 @@ static UIView *MM2KVCView(id obj, NSArray<NSString *> *keys) {
 // 三项真机无效(全屏录像/快门声/微信静音)多轮猜测未果,探针把
 // 进程内真实状态打到屏幕左上+日志文件,用户截图即可定位:
 // mode/开关门控/取景器类与容器帧/预览帧/gravity/音频ID/拍照路径。
+// 旧探针浮层挂 VC view(被取景器盖住/VC 未存就不上屏),日志直写
+// /var/mobile 被相机/微信沙盒拒,tmp 又在容器内取不到,故无浮层无
+// 日志。现浮层改独立高层级 UIWindow 进进程即显示;日志经 Darwin
+// notify state 分片中继(每片 6 字节+序号+末片标志)到 SpringBoard
+// 落盘 /var/mobile/SystemBoxProbe.log,相机/微信状态都能取回。
+static void MM2ProbeWriteFile(NSString *full) {
+    @try {
+        NSString *path = @"/var/mobile/SystemBoxProbe.log";
+        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+        if (!fh) {
+            [[NSFileManager defaultManager] createFileAtPath:path
+                contents:nil attributes:nil];
+            fh = [NSFileHandle fileHandleForWritingAtPath:path];
+        }
+        if (fh) {
+            if ([fh seekToEndOfFile] > 262144) [fh truncateFileAtOffset:0];
+            [fh writeData:[full dataUsingEncoding:NSUTF8StringEncoding]];
+            [fh closeFile];
+        }
+    } @catch (__unused NSException *e) {}
+}
+static BOOL MM2ProbeIsSpringBoard(void) {
+    static int cached = -1;
+    if (cached < 0)
+        cached = [[NSBundle mainBundle].bundleIdentifier
+            isEqualToString:@"com.apple.springboard"] ? 1 : 0;
+    return cached == 1;
+}
+static void MM2ProbeRelaySend(NSString *full) {
+    static NSLock *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [[NSLock alloc] init]; });
+    NSData *data = [full dataUsingEncoding:NSUTF8StringEncoding];
+    if (data.length > 360) data = [data subdataWithRange:NSMakeRange(0, 360)];
+    const uint8_t *bytes = data.bytes;
+    [lock lock];
+    int token = 0;
+    if (notify_register_check("com.systembox.probelog", &token) ==
+        NOTIFY_STATUS_OK) {
+        static uint8_t seq;
+        NSUInteger off = 0;
+        do {
+            NSUInteger chunk = MIN((NSUInteger)6, data.length - off);
+            BOOL last = (off + chunk >= data.length);
+            uint64_t state = ((uint64_t)(seq++) << 56) |
+                ((uint64_t)(chunk | (last ? 0x80 : 0)) << 48);
+            for (NSUInteger i = 0; i < chunk; i++)
+                state |= (uint64_t)bytes[off + i] << (40 - 8 * i);
+            notify_set_state(token, state);
+            notify_post("com.systembox.probelog");
+            off += chunk;
+            if (!last) usleep(3000); // 防 notify 合并丢片
+        } while (off < data.length);
+    }
+    [lock unlock];
+}
+static void MM2ProbeInstallRelayReceiver(void) {
+    if (!MM2ProbeIsSpringBoard()) return;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        static int token;
+        static NSMutableData *buffer;
+        buffer = [NSMutableData data];
+        dispatch_queue_t queue = dispatch_queue_create(
+            "com.systembox.probelog", DISPATCH_QUEUE_SERIAL);
+        notify_register_dispatch("com.systembox.probelog", &token, queue,
+            ^(int t) {
+                uint64_t state = 0;
+                if (notify_get_state(t, &state) != NOTIFY_STATUS_OK) return;
+                NSUInteger chunk = (NSUInteger)((state >> 48) & 0x7F);
+                BOOL last = (state >> 55) & 1;
+                if (chunk > 6) { [buffer setLength:0]; return; }
+                for (NSUInteger i = 0; i < chunk; i++) {
+                    uint8_t b = (uint8_t)(state >> (40 - 8 * i));
+                    [buffer appendBytes:&b length:1];
+                }
+                if (last) {
+                    NSString *text = [[NSString alloc] initWithData:buffer
+                        encoding:NSUTF8StringEncoding];
+                    if (text) MM2ProbeWriteFile(text);
+                    [buffer setLength:0];
+                } else if (buffer.length > 4096) {
+                    [buffer setLength:0];
+                }
+            });
+    });
+}
 static void MM2ProbeLog(NSString *line) {
+    // 同文案 1s 内去重:aspect/layout 热路径不刷屏、不拖慢相机。
+    static NSString *lastLine;
+    static NSTimeInterval lastTime;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if ([line isEqualToString:lastLine] && now - lastTime < 1.0) return;
+    lastLine = [line copy];
+    lastTime = now;
     NSString *full = [NSString stringWithFormat:@"[SBXProbe] %@\n", line];
     NSLog(@"%@", full);
-    for (NSString *path in @[@"/var/mobile/SystemBoxProbe.log",
-        [NSTemporaryDirectory() stringByAppendingPathComponent:@"SystemBoxProbe.log"]]) {
-        @try {
-            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
-            if (!fh) {
-                [[NSFileManager defaultManager] createFileAtPath:path
-                    contents:nil attributes:nil];
-                fh = [NSFileHandle fileHandleForWritingAtPath:path];
-            }
-            if (fh) {
-                if ([fh seekToEndOfFile] > 262144) [fh truncateFileAtOffset:0];
-                [fh writeData:[full dataUsingEncoding:NSUTF8StringEncoding]];
-                [fh closeFile];
-            }
-        } @catch (__unused NSException *e) {}
-    }
+    if (MM2ProbeIsSpringBoard()) MM2ProbeWriteFile(full);
+    else MM2ProbeRelaySend(full);
 }
-static UILabel *MM2ProbeLabel(UIView *host) {
-    if (!host) return nil;
-    UILabel *label = (UILabel *)[host viewWithTag:0x50524F42];
-    if (!label) {
-        label = [[UILabel alloc] initWithFrame:CGRectMake(
-            6, 52, MAX(CGRectGetWidth(host.bounds) - 12, 200), 150)];
-        label.tag = 0x50524F42;
-        label.numberOfLines = 0;
-        label.font = [UIFont monospacedSystemFontOfSize:11
-            weight:UIFontWeightRegular];
-        label.textColor = [UIColor whiteColor];
-        label.backgroundColor = [[UIColor blackColor]
-            colorWithAlphaComponent:0.65];
-        label.userInteractionEnabled = NO;
-        [host addSubview:label];
-    }
-    [host bringSubviewToFront:label];
-    return label;
-}
-static void MM2ProbeShow(UIView *host, NSString *text) {
+static UIWindow *mm2ProbeWindow;
+static UILabel *mm2ProbeLabel;
+static void MM2ProbeEnsureWindow(void) {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            MM2ProbeShow(host, text);
+            MM2ProbeEnsureWindow();
         });
         return;
     }
-    @try { MM2ProbeLabel(host).text = text; } @catch (__unused NSException *e) {}
+    @try {
+        UIWindowScene *scene = nil;
+        for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+            if (![s isKindOfClass:[UIWindowScene class]]) continue;
+            if (s.activationState == UISceneActivationStateForegroundActive) {
+                scene = (UIWindowScene *)s;
+                break;
+            }
+            if (!scene) scene = (UIWindowScene *)s;
+        }
+        if (!scene) return; // install 重试/进相机时再建
+        if (!mm2ProbeWindow) {
+            mm2ProbeWindow = [[UIWindow alloc] initWithWindowScene:scene];
+            mm2ProbeWindow.frame = [UIScreen mainScreen].bounds;
+            mm2ProbeWindow.windowLevel = UIWindowLevelAlert + 1;
+            mm2ProbeWindow.backgroundColor = [UIColor clearColor];
+            mm2ProbeWindow.userInteractionEnabled = NO;
+            UIViewController *root = [[UIViewController alloc] init];
+            root.view.backgroundColor = [UIColor clearColor];
+            root.view.userInteractionEnabled = NO;
+            mm2ProbeWindow.rootViewController = root;
+            CGFloat w = CGRectGetWidth([UIScreen mainScreen].bounds);
+            mm2ProbeLabel = [[UILabel alloc] initWithFrame:CGRectMake(
+                6, 52, MAX(w - 12, 200), 170)];
+            mm2ProbeLabel.numberOfLines = 0;
+            mm2ProbeLabel.font = [UIFont monospacedSystemFontOfSize:11
+                weight:UIFontWeightRegular];
+            mm2ProbeLabel.textColor = [UIColor whiteColor];
+            mm2ProbeLabel.backgroundColor = [[UIColor blackColor]
+                colorWithAlphaComponent:0.65];
+            mm2ProbeLabel.userInteractionEnabled = NO;
+            [root.view addSubview:mm2ProbeLabel];
+        } else if (mm2ProbeWindow.windowScene != scene) {
+            mm2ProbeWindow.windowScene = scene;
+        }
+        mm2ProbeWindow.hidden = NO;
+    } @catch (__unused NSException *e) {}
+}
+static void MM2ProbeShow(UIView *host, NSString *text) {
+    (void)host; // 不再挂 VC view,独立窗口恒在最上层
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MM2ProbeShow(nil, text);
+        });
+        return;
+    }
+    MM2ProbeEnsureWindow();
+    @try { mm2ProbeLabel.text = text; } @catch (__unused NSException *e) {}
 }
 
 #pragma mark - 1. 老电视关屏动画(tvLockEnabled,SpringBoard)
@@ -495,10 +607,9 @@ static double MM2NumberValue(NSString *key) {
 static __weak id mm2WeakVC, mm2WeakView, mm2WeakPreviewVC;
 static NSInteger mm2LastCaptureMode = -1;
 static NSInteger MM2CurrentCaptureMode(void) {
-    // changeToMode 先记目标 mode:切换动画/graph 重建期间
-    // currentCaptureMode 可能仍是旧值,布局钩子按旧 mode 判定会让
-    // 全屏录像在切到视频后不扩张。didLoad/didAppear 会用现值重同步。
-    if (mm2LastCaptureMode >= 0) return mm2LastCaptureMode;
+    // camerafullscreen 原版现查 currentCaptureMode,不用缓存:
+    // mm2LastCaptureMode 只留探针显示。缓存一旦记错(直达视频/
+    // 默认模式/graph 重建)全屏判定整段按错 mode 走、录像恒黑边。
     id vc = mm2WeakVC;
     for (NSString *name in @[@"currentCaptureMode", @"_currentMode",
                              @"configuredCaptureMode"]) {
@@ -527,13 +638,12 @@ static void MM2SyncCaptureMode(void) {
     }
 }
 static BOOL MM2ShouldFullscreen(void) {
-    if (!MM2FullscreenAnyOn()) return NO;
+    // camerafullscreen 原版谓词:现查 mode,0 照片开关/1 录像开关,
+    // 其他 mode 与取不到都 NO(探针显示 mode 值供核对)。
     NSInteger mode = MM2CurrentCaptureMode();
     if (mode == 0) return MM2FullscreenPhotoOn();
     if (mode == 1) return MM2FullscreenVideoOn();
-    // mode 取不到/非0/1:原版 aspect 无条件4,容器同步放行,
-    // 否则 mode 枚举与假设不符时全屏录像被误杀(探针确认 mode 值)
-    return MM2FullscreenAnyOn();
+    return NO;
 }
 
 static NSString *MM2ProbeRect(CGRect r) {
@@ -898,7 +1008,6 @@ static void MM2PreviewVCDidAppear(id self, SEL _cmd, BOOL animated) {
 // 只改 crop/gravity 不重布局,graph 按旧画幅的帧不会刷新(恒4:3)。
 static void MM2ExpandViewfinder(id self);
 static BOOL MM2IsViewfinderAncestor(UIView *view);
-static void MM2ForcePreviewFillRecursively(UIView *root);
 static void MM2RelayoutCamera(id vc) {
     if (!vc) return;
     @try {
@@ -933,7 +1042,6 @@ static void MM2RelayoutCamera(id vc) {
                 [stack addObjectsFromArray:cur.subviews];
             }
             finder = found;
-            if (!finder) MM2ForcePreviewFillRecursively(view);
         }
         if (finder) {
             [finder setNeedsLayout];
@@ -1134,108 +1242,6 @@ static void MM2ApplyControlOffsets(id self) {
     } @catch (__unused NSException *e) {}
 }
 
-static char mm2KeyOrigPreviewFrame, mm2KeyOrigPreviewLayerFrame;
-static BOOL mm2ForcingPreviewFill;
-static CGRect MM2FillRectForView(UIView *view) {
-    UIView *finder = MM2FindViewfinderAncestor(view, NO);
-    UIView *target = finder ?: view.window;
-    if (!target || !view.superview) return view.frame;
-    CGRect rect = [target convertRect:target.bounds toView:view.superview];
-    // 取景器本身可能已被系统按 letterbox 定高;全屏目标至少铺满窗口
-    if (view.window) {
-        CGRect win = [view.window convertRect:view.window.bounds
-                                       toView:view.superview];
-        if (CGRectGetHeight(win) > CGRectGetHeight(rect) + 0.5 &&
-            CGRectGetWidth(win) >= CGRectGetWidth(rect) - 0.5)
-            rect = win;
-    }
-    return rect;
-}
-static void MM2ForcePreviewFillView(UIView *view) {
-    if (!view || mm2ForcingPreviewFill) return;
-    NSString *name = NSStringFromClass(object_getClass(view));
-    BOOL isPreview = [name isEqualToString:@"CAMPreviewView"];
-    BOOL isVideoPreview = [name isEqualToString:@"CAMVideoPreviewView"];
-    if (!isPreview && !isVideoPreview) return;
-    @try {
-        mm2ForcingPreviewFill = YES;
-        if (MM2ShouldFullscreen()) {
-            CGRect fill = MM2FillRectForView(view);
-            if (CGRectGetWidth(fill) > 1 && CGRectGetHeight(fill) > 1 &&
-                !CGRectEqualToRect(view.frame, fill)) {
-                if (!objc_getAssociatedObject(view, &mm2KeyOrigPreviewFrame))
-                    objc_setAssociatedObject(
-                        view, &mm2KeyOrigPreviewFrame,
-                        [NSValue valueWithCGRect:view.frame],
-                        OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                view.frame = fill;
-            }
-            if (isPreview) {
-                for (NSString *selName in @[@"setViewportFrame:",
-                                             @"setOverlayFrame:"]) {
-                    SEL sel = NSSelectorFromString(selName);
-                    if ([view respondsToSelector:sel])
-                        ((void (*)(id, SEL, CGRect))objc_msgSend)
-                            (view, sel, view.bounds);
-                }
-            }
-            if (isVideoPreview) {
-                id layer = MM2KVC(view, @[@"videoPreviewLayer",
-                                          @"_videoPreviewLayer"]);
-                if ([layer isKindOfClass:[CALayer class]]) {
-                    CALayer *l = (CALayer *)layer;
-                    if (!CGRectEqualToRect(l.frame, view.bounds)) {
-                        if (!objc_getAssociatedObject(
-                                view, &mm2KeyOrigPreviewLayerFrame))
-                            objc_setAssociatedObject(
-                                view, &mm2KeyOrigPreviewLayerFrame,
-                                [NSValue valueWithCGRect:l.frame],
-                                OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                        l.frame = view.bounds;
-                    }
-                }
-                MM2ApplyPreviewGravity(view);
-            }
-        } else {
-            if (isPreview) {
-                // 关全屏:经钩子把 viewport/overlay 恢复保存值
-                for (NSString *selName in @[@"setViewportFrame:",
-                                             @"setOverlayFrame:"]) {
-                    SEL sel = NSSelectorFromString(selName);
-                    if ([view respondsToSelector:sel])
-                        ((void (*)(id, SEL, CGRect))objc_msgSend)
-                            (view, sel, view.bounds);
-                }
-            }
-            NSValue *savedLayer = objc_getAssociatedObject(
-                view, &mm2KeyOrigPreviewLayerFrame);
-            if (savedLayer && isVideoPreview) {
-                id layer = MM2KVC(view, @[@"videoPreviewLayer",
-                                          @"_videoPreviewLayer"]);
-                if ([layer isKindOfClass:[CALayer class]])
-                    [(CALayer *)layer setFrame:savedLayer.CGRectValue];
-                objc_setAssociatedObject(view, &mm2KeyOrigPreviewLayerFrame,
-                                         nil,
-                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-            NSValue *saved = objc_getAssociatedObject(
-                view, &mm2KeyOrigPreviewFrame);
-            if (saved) {
-                view.frame = saved.CGRectValue;
-                objc_setAssociatedObject(view, &mm2KeyOrigPreviewFrame, nil,
-                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-            if (isVideoPreview) MM2ApplyPreviewGravity(view);
-        }
-        mm2ForcingPreviewFill = NO;
-    } @catch (__unused NSException *e) { mm2ForcingPreviewFill = NO; }
-}
-static void MM2ForcePreviewFillRecursively(UIView *root) {
-    if (!root) return;
-    MM2ForcePreviewFillView(root);
-    for (UIView *sub in [root.subviews copy])
-        MM2ForcePreviewFillRecursively(sub);
-}
 static char mm2KeyOrigClipFrame, mm2KeyOrigContentFrame;
 static void MM2HideReticleMasks(id reticle);
 static void MM2ExpandViewfinder(id self) {
@@ -1262,49 +1268,44 @@ static void MM2ExpandViewfinder(id self) {
             objc_setAssociatedObject(self, &mm2KeyOrigContentFrame, nil,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             MM2HideReticleMasks(reticle);
-            MM2ForcePreviewFillRecursively(v);
             MM2ApplyAspectFillRecursively(v);
-            MM2ApplyControlOffsets(self); // want=0 还原偏移
             return;
         }
-        // 不再要求 clip/content 是直接子视图:视频模式层级与照片
-        // 不同,旧条件任一不满足就整段跳过、全屏录像恒黑边。
-        // 目标帧按各自 superview 坐标换算后强制铺满。
-        if ([clip isKindOfClass:[UIView class]] &&
-            [(UIView *)clip superview]) {
-            UIView *clipView = (UIView *)clip;
-            CGRect fill = [v convertRect:v.bounds
-                                   toView:clipView.superview];
-            if (v.window) {
-                CGRect win = [v.window convertRect:v.window.bounds
-                                             toView:clipView.superview];
-                if (CGRectGetHeight(win) > CGRectGetHeight(fill) + 0.5)
-                    fill = win;
-            }
+        // camerafullscreen 原版扩张:ivar + superview 精确匹配,
+        // orig layout 后 clip 扩到 self.bounds、content 扩到
+        // clip.bounds。不做窗口换算/递归改预览帧等自创铺满,
+        // 那会与系统布局打架、视频模式帧被改回 letterbox。
+        UIView *clipView = [clip isKindOfClass:[UIView class]]
+            ? (UIView *)clip : nil;
+        UIView *contentView = [content isKindOfClass:[UIView class]]
+            ? (UIView *)content : nil;
+        if (clipView && clipView.superview == v) {
             if (!objc_getAssociatedObject(self, &mm2KeyOrigClipFrame) &&
-                !CGRectEqualToRect(clipView.frame, fill))
+                !CGRectEqualToRect(clipView.frame, v.bounds))
                 objc_setAssociatedObject(
                     self, &mm2KeyOrigClipFrame,
                     [NSValue valueWithCGRect:clipView.frame],
                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            clipView.frame = fill;
+            clipView.frame = v.bounds;
         }
-        if ([content isKindOfClass:[UIView class]] &&
-            [(UIView *)content superview]) {
-            UIView *contentView = (UIView *)content;
-            UIView *base = [clip isKindOfClass:[UIView class]]
-                ? (UIView *)clip : v;
-            CGRect fill = [base convertRect:base.bounds
-                                      toView:contentView.superview];
+        if (contentView && clipView &&
+            contentView.superview == clipView) {
             if (!objc_getAssociatedObject(self, &mm2KeyOrigContentFrame) &&
-                !CGRectEqualToRect(contentView.frame, fill))
+                !CGRectEqualToRect(contentView.frame, clipView.bounds))
                 objc_setAssociatedObject(
                     self, &mm2KeyOrigContentFrame,
                     [NSValue valueWithCGRect:contentView.frame],
                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            contentView.frame = fill;
+            contentView.frame = clipView.bounds;
+        } else if (contentView && contentView.superview == v) {
+            if (!objc_getAssociatedObject(self, &mm2KeyOrigContentFrame) &&
+                !CGRectEqualToRect(contentView.frame, v.bounds))
+                objc_setAssociatedObject(
+                    self, &mm2KeyOrigContentFrame,
+                    [NSValue valueWithCGRect:contentView.frame],
+                    OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            contentView.frame = v.bounds;
         }
-        MM2ForcePreviewFillRecursively(v);
         if ([reticle isKindOfClass:[UIView class]])
             [(UIView *)reticle setHidden:YES];
         MM2ApplyAspectFillRecursively(v);
@@ -1414,7 +1415,6 @@ static void MM2ReticleSetMaterial(id self, SEL _cmd, id material,
             (self, _cmd, material, duration);
     MM2HideReticleMasks(self);
 }
-static void MM2ForcePreviewFillView(UIView *view);
 static void MM2SetVideoPreviewLayer(id self, SEL _cmd, id layer) {
     if (camOrigSetVideoPreviewLayer)
         ((void (*)(id, SEL, id))camOrigSetVideoPreviewLayer)
@@ -1432,16 +1432,9 @@ static void MM2UpdateAspectSublayers(id self, SEL _cmd) {
         ((void (*)(id, SEL))camOrigUpdateAspectSublayers)(self, _cmd);
     MM2ApplyPreviewGravity(self);
 }
-static IMP camOrigPreviewLayout;
-static void MM2PreviewLayout(id self, SEL _cmd) {
-    if (camOrigPreviewLayout)
-        ((void (*)(id, SEL))camOrigPreviewLayout)(self, _cmd);
-    MM2ForcePreviewFillView((UIView *)self);
-}
 static void MM2VideoPreviewLayout(id self, SEL _cmd) {
     if (camOrigVideoPreviewLayout)
         ((void (*)(id, SEL))camOrigVideoPreviewLayout)(self, _cmd);
-    MM2ForcePreviewFillView((UIView *)self);
     MM2ApplyPreviewGravity(self);
 }
 
@@ -1885,14 +1878,7 @@ static void MM2CapturePhoto(id self, SEL _cmd, id settings, id delegate) {
             responds,
             settings ? MM2MethodReturnsBool(object_getClass(settings), getSel) : NO];
         MM2ProbeLog(text);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            UIWindow *win = nil;
-            for (UIScene *sc in [UIApplication sharedApplication].connectedScenes)
-                if ([sc isKindOfClass:[UIWindowScene class]])
-                    for (UIWindow *w in [(UIWindowScene *)sc windows])
-                        if (w.isKeyWindow) win = w;
-            if (win) MM2ProbeShow(win, text);
-        });
+        MM2ProbeShow(nil, text);
     }
     // 微信内系统相机(UIImagePickerController/AVCapture)快门声由
     // capture 层播放,不走 AudioServices,旧版只钩音频函数故无效。
@@ -3071,7 +3057,7 @@ static NSInteger MM2AspectForMode(id self, SEL _cmd, NSInteger mode) {
         (long)MM2CurrentCaptureMode()]);
     if ((mode == 0 && MM2FullscreenPhotoOn()) ||
         (mode == 1 && MM2FullscreenVideoOn()) ||
-        (mode > 1 && MM2FullscreenAnyOn()))
+        (mode != 0 && mode != 1 && MM2FullscreenAnyOn()))
         return 4; // pscamera 原版无条件恒返回4,不分 mode
     IMP orig = MM2AspectOrig(self, @"aspect", camOrigAspectForMode);
     return orig
@@ -3086,7 +3072,7 @@ static NSInteger MM2AspectForModeDevice(id self, SEL _cmd, NSInteger mode, NSInt
         MM2FullscreenVideoOn()]);
     if ((mode == 0 && MM2FullscreenPhotoOn()) ||
         (mode == 1 && MM2FullscreenVideoOn()) ||
-        (mode > 1 && MM2FullscreenAnyOn()))
+        (mode != 0 && mode != 1 && MM2FullscreenAnyOn()))
         return 4;
     IMP orig = MM2AspectOrig(self, @"aspectDevice", camOrigAspectForModeDevice);
     return orig
@@ -3095,7 +3081,6 @@ static NSInteger MM2AspectForModeDevice(id self, SEL _cmd, NSInteger mode, NSInt
 static void MM2CamViewDidLoad(id self, SEL _cmd) {
     if (camOrigViewDidLoad) ((void (*)(id, SEL))camOrigViewDidLoad)(self, _cmd);
     mm2WeakVC = self;
-    mm2WeakView = [(UIViewController *)self view];
     MM2SyncCaptureMode();
     // 原版 didLoad 重置一次性标志再延迟应用;不重置则第二次进相机
     // 标志残留、crop 永不重调。
@@ -3111,7 +3096,6 @@ static void MM2CamViewDidLoad(id self, SEL _cmd) {
 }
 static void MM2ViewDidAppear(id self, SEL _cmd, BOOL animated) {
     mm2WeakVC = self;
-    mm2WeakView = [(UIViewController *)self view];
     MM2SyncCaptureMode();
     MMGateReload(); // 重开相机读最新开关,全屏拍照/录像分别生效/恢复
     if (camOrigViewDidAppear)
@@ -3195,6 +3179,14 @@ static void MM2InstallCamera(void) {
     // (暂停/计时类先到故有效,全屏恒4:3)。MMSwizzle 幂等,重试安全。
     MM2Dlopen("/System/Library/PrivateFrameworks/CameraUI.framework/CameraUI");
     MM2Dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation");
+    // 静音三钩不依赖 VC 类,先装:旧版在 vc 检查之后,CameraUI 类
+    // 未就绪时整段 return,快门/录像声钩子可能永不安装(恒响)。
+    // shutterSound 照 PSCamera void 空实现/BOOL 返回 NO,开关开
+    // 不调 orig;AudioServices 四函数吞 1108-1120,fishhook 覆盖
+    // 后加载镜像;门控 MMOn 缺键默认开、只认显式关。
+    MM2InstallShutterSoundHook();
+    MM2InstallAudioMute(1);
+    MM2InstallAVPlayerMute();
     Class vc = objc_getClass("CAMViewfinderViewController");
     if (!vc) return; // 等 gate 回调/重试
     // 核心类齐全才置位;缺类时先装已有的,未置位靠重试补(MMSwizzle 幂等)。
@@ -3237,8 +3229,6 @@ static void MM2InstallCamera(void) {
                   (IMP)MM2SetViewportFrame, &camOrigSetViewportFrame);
         MMSwizzle(previewView, NSSelectorFromString(@"setOverlayFrame:"),
                   (IMP)MM2SetOverlayFrame, &camOrigSetOverlayFrame);
-        MMSwizzle(previewView, @selector(layoutSubviews),
-                  (IMP)MM2PreviewLayout, &camOrigPreviewLayout);
     }
     Class reticle = objc_getClass("CAMViewfinderReticleView");
     if (reticle) {
@@ -4025,12 +4015,23 @@ void MMInstallMore2(void) {
         objc_getClass("AVCapturePhotoSettings") != nil,
         objc_getClass("AVCapturePhotoOutput") != nil]);
     if ([bundleID isEqualToString:@"com.apple.springboard"]) {
+        MM2ProbeInstallRelayReceiver(); // 探针日志中继落盘
         MM2InstallTVLock();
     } else if ([bundleID isEqualToString:@"com.apple.camera"]) {
         MM2InstallCamera();
         MM2InstallResumeRec();
+        // 进相机即显示探针(独立窗口,scene 未就绪靠重试补建)
+        MM2ProbeShow(nil, [NSString stringWithFormat:
+            @"PROBE install camera fsP=%d fsV=%d mute=%d wx=%d mode=%ld",
+            MM2FullscreenPhotoOn(), MM2FullscreenVideoOn(),
+            MM2ShutterMuteOn(), MM2WeChatMuteOn(),
+            (long)MM2CurrentCaptureMode()]);
     } else if ([bundleID isEqualToString:@"com.tencent.xin"]) {
         MM2InstallWeChatMute(); // 微信只装拍照静音
+        MM2ProbeShow(nil, [NSString stringWithFormat:
+            @"PROBE install wechat wx=%d mute=%d photoOutput=%d",
+            MM2WeChatMuteOn(), MM2ShutterMuteOn(),
+            objc_getClass("AVCapturePhotoOutput") != nil]);
     }
 }
 
