@@ -560,7 +560,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>透明小组件的材质层一并透明（原版默认关）。</string>
+			<string>透明小组件的材质层一并透明。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -580,7 +580,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>小组件强制深色配色（原版默认关）。</string>
+			<string>小组件强制深色配色。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -760,7 +760,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>相机全屏、双击切镜头、禁用快门声、录制暂停/快速手电、计时毫秒。</string>
+			<string>相机16:9全屏、双击切镜头、禁用快门声、录制暂停/快速手电、计时毫秒；开关后重开相机生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -780,7 +780,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>点按帧率指示器选择视频配置（原版默认关）。</string>
+			<string>点按帧率指示器选择视频配置。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -800,7 +800,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>手指滑动后页面自动持续滚动，到顶/底自动停，再次触摸停止（设置与桌面分页不生效）。</string>
+			<string>手指滑动后页面自动持续滚动，再次触摸停止。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

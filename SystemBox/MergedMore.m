@@ -37,11 +37,13 @@ static NSArray<NSString *> *MMDefaultOnKeys(void) {
              @"avPhotosPiPEnabled",
              @"recorderBubbleEnabled", @"ccMuteModuleEnabled",
              @"tvLockEnabled", @"slideshowProgressEnabled",
-             @"removeWidgetBGEnabled", @"quickAppsKillEnabled"];
+             @"removeWidgetBGEnabled", @"quickAppsKillEnabled",
+             @"psCameraEnabled"];
 }
 static NSArray<NSString *> *MMDefaultOffKeys(void) {
     return @[@"removeWidgetBGMaterialEnabled",
-             @"removeWidgetBGDarkEnabled"];
+             @"removeWidgetBGDarkEnabled",
+             @"psCameraTapConfigEnabled"];
 }
 
 // 最近一次 reload 的偏好文件快照(nil=文件读不到,走 notify gate)。

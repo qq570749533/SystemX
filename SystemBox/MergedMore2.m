@@ -407,10 +407,13 @@ static BOOL MM2IsRecording(id vc, BOOL *found) {
 #pragma mark 全屏 / 双击切镜头 / 快门声
 
 static NSInteger MM2AspectRatio(id self, SEL _cmd, NSInteger mode) {
-    if (MM2CamOn()) return 4; // 全屏 aspect ratio 枚举值 4
+    // 16:9/全屏并入相机增强总开关,同原版 pfFullScreenMode:
+    // 开恒返回枚举4(不看 mode),关走 orig 恢复原比例。
+    if (MM2CamOn()) return 4;
     if (camOrigAspectRatio)
         return ((NSInteger (*)(id, SEL, NSInteger))camOrigAspectRatio)
             (self, _cmd, mode);
+    NSLog(@"[MergedMore2] aspect orig missing, fallback 4");
     return 4;
 }
 
@@ -966,6 +969,7 @@ static void MM2EnsureTapConfigGesture(id vc) {
 #pragma mark VC 生命周期 hook(双击/暂停按钮/点按配置的挂载点)
 
 static void MM2ViewDidAppear(id self, SEL _cmd, BOOL animated) {
+    MMGateReload(); // 重开相机读最新开关,16:9 随总开关生效/恢复
     if (camOrigViewDidAppear)
         ((void (*)(id, SEL, BOOL))camOrigViewDidAppear)(self, _cmd, animated);
     if (!MM2CamOn()) return;
