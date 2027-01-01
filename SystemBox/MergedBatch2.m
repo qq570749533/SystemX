@@ -1215,9 +1215,23 @@ static NSMutableArray<NSDictionary *> *MM2NFDedup = nil;
 
 @interface MM2NFWindow : UIWindow @end
 @implementation MM2NFWindow
+// 不能调 super hitTest: 它会回调 pointInside, 而 pointInside 又调
+// hitTest, 无限递归爆栈(2027-01-01 真机崩溃日志实锤)。
+// 弹幕靠 CABasicAnimation 滑动, model frame 已在屏外终点, 必须按
+// presentationLayer 的可见位置命中, 点按/长按手势才落得到弹幕上。
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *hit = [super hitTest:point withEvent:event];
-    for (UIView *v = hit; v; v = v.superview) if (v.tag == MM2NFBulletTag) return hit;
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithArray:self.subviews];
+    while (stack.count) {
+        UIView *v = stack.lastObject;
+        [stack removeLastObject];
+        if (v.tag == MM2NFBulletTag && !v.hidden && v.alpha > 0.01 &&
+            v.userInteractionEnabled && v.superview) {
+            CALayer *pres = v.layer.presentationLayer ?: v.layer;
+            CGPoint p = [v.superview convertPoint:point fromView:self];
+            if (CGRectContainsPoint(pres.frame, p)) return v;
+        }
+        [stack addObjectsFromArray:v.subviews];
+    }
     return nil;
 }
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
