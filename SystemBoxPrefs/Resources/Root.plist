@@ -5,6 +5,38 @@
 	<key>items</key>
 	<array>
 		<dict>
+			<key>action</key>
+			<string>sbx_enableAllSwitches:</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>一键开启全部开关</string>
+			<key>sbxAllScope</key>
+			<string>all</string>
+			<key>systemImage</key>
+			<string>checkmark.circle.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>sbx_disableAllSwitches:</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>一键关闭全部开关</string>
+			<key>sbxAllScope</key>
+			<string>all</string>
+			<key>systemImage</key>
+			<string>xmark.circle.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+		</dict>
+		<dict>
 			<key>cell</key>
 			<string>PSLinkCell</string>
 			<key>detail</key>

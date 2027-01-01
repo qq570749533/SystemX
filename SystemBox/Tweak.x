@@ -4476,9 +4476,16 @@ static UIView *SBXSearchAccessoryForPill(UIView *pill) {
 static BOOL SBXSearchPillSuppressed(void) {
     return sb_hideDesktopSearchPill;
 }
+// _applyCurrentMode 已被下面 swizzle,恢复分支若再经 selector 调它,
+// 钩子又进本函数无限递归爆栈(关隐藏搜索卡注销实锤)。恢复时直调
+// 原 IMP,并加防重入守卫挡住 orig 内部 setMode/setBackgroundView
+// 等钩子的嵌套进入。
+static IMP sbx_origAccessoryApplyMode;
+static BOOL sbx_accessoryApplying = NO;
 static void SBXApplyAccessoryVisibility(UIView *accessory) {
     if (![accessory isKindOfClass:[UIView class]] ||
-        SBXObjectIsDeallocating(accessory)) return;
+        SBXObjectIsDeallocating(accessory) || sbx_accessoryApplying) return;
+    sbx_accessoryApplying = YES;
     if (!sb_searchAccessoryViews)
         sb_searchAccessoryViews = [NSHashTable weakObjectsHashTable];
     [sb_searchAccessoryViews addObject:accessory];
@@ -4491,16 +4498,23 @@ static void SBXApplyAccessoryVisibility(UIView *accessory) {
         for (UIView *v in @[bg ?: [NSNull null], aux ?: [NSNull null]])
             if ([v isKindOfClass:[UIView class]]) {
                 [v setHidden:NO];
+                [v setAlpha:1];
                 [v setUserInteractionEnabled:YES];
                 [[v layer] setHidden:NO];
             }
         if (pc) {
+            SBXMsgVoidBool(pc, @selector(setActsAsButton:), YES);
             id tap = SBXMsg(pc, @selector(tapGestureRecognizer));
             if ([tap isKindOfClass:[UIGestureRecognizer class]])
                 [(UIGestureRecognizer *)tap setEnabled:YES];
         }
         [accessory setNeedsLayout];
-        SBXMsgVoid(accessory, NSSelectorFromString(@"_applyCurrentMode"));
+        // 直调原 IMP,不经已 swizzle 的 selector,防钩子重入递归;
+        // 系统按当前 mode 决定椭圆/页码点最终显隐与按钮模式
+        if (sbx_origAccessoryApplyMode)
+            ((void (*)(id, SEL))sbx_origAccessoryApplyMode)(
+                accessory, NSSelectorFromString(@"_applyCurrentMode"));
+        sbx_accessoryApplying = NO;
         return;
     }
     for (UIView *v in @[bg ?: [NSNull null], aux ?: [NSNull null]])
@@ -4516,6 +4530,7 @@ static void SBXApplyAccessoryVisibility(UIView *accessory) {
         if ([tap isKindOfClass:[UIGestureRecognizer class]])
             [(UIGestureRecognizer *)tap setEnabled:NO];
     }
+    sbx_accessoryApplying = NO;
 }
 static void SBXApplySearchPillVisibility(UIView *pill) {
     if (![pill isKindOfClass:[UIView class]] ||
@@ -4614,7 +4629,7 @@ static void SBXRefreshSearchPills(void) {
 // 容器 hook 手动 swizzle 安装:私有方法 16.5 不存在时跳过不崩
 static IMP sbx_origAccessoryLayout, sbx_origAccessoryDidMove;
 static IMP sbx_origAccessorySetMode, sbx_origAccessorySetAux;
-static IMP sbx_origAccessorySetBg, sbx_origAccessoryApplyMode;
+static IMP sbx_origAccessorySetBg;
 static IMP sbx_origAccessoryModeChanged, sbx_origAccessoryHitTest;
 static IMP sbx_origPageControlActsAsButton;
 static void sbx_accessoryLayout(id self, SEL _cmd) {

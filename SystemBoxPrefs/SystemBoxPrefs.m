@@ -1028,6 +1028,73 @@ static const NSInteger kSBXLoopRepeat = 8;
     }];
 }
 
+// 一键全开/全关:首页作用于全部子页开关,子页只作用于当前页开关
+// (禁用隐藏页含 Hide 合并项)。开关清单从各页 plist 的 PSSwitchCell
+// 动态收集,不写死键名;全部键一次写入只发一次通知,避免逐个写
+// 偏好反复触发 SpringBoard 刷新。显式写 @YES/@NO,缺键种子默认开
+// 逻辑不会把显式关覆盖回开。
+- (NSArray<NSString *> *)sbx_switchKeysForScope:(NSString *)scope {
+    NSMutableArray<NSString *> *keys = [NSMutableArray array];
+    NSArray *specifierLists;
+    if ([scope isEqualToString:@"all"]) {
+        NSMutableArray *lists = [NSMutableArray array];
+        for (NSString *name in @[@"Folder", @"Photos", @"Desktop",
+                                  @"General", @"Disable", @"Hide",
+                                  @"Features"]) {
+            NSArray *list = [self loadSpecifiersFromPlistName:name
+                                                       target:self];
+            if (list.count) [lists addObject:list];
+        }
+        specifierLists = lists;
+    } else {
+        specifierLists = @[self.specifiers ?: @[]];
+    }
+    for (NSArray *list in specifierLists) {
+        for (PSSpecifier *specifier in list) {
+            if (![[specifier propertyForKey:@"cell"]
+                    isEqualToString:@"PSSwitchCell"]) continue;
+            NSString *key = [specifier propertyForKey:@"key"];
+            if ([key isKindOfClass:[NSString class]] && key.length &&
+                ![keys containsObject:key])
+                [keys addObject:key];
+        }
+    }
+    return keys;
+}
+- (void)sbx_setAllSwitches:(BOOL)value specifier:(PSSpecifier *)specifier {
+    NSString *scope = [specifier propertyForKey:@"sbxAllScope"];
+    if (![scope isKindOfClass:[NSString class]] || !scope.length)
+        scope = [[self sb_specifierPlistName] isEqualToString:@"Root"]
+            ? @"all" : @"page";
+    NSArray<NSString *> *keys = [self sbx_switchKeysForScope:scope];
+    if (!keys.count) return;
+    NSMutableDictionary *prefs = SBLoadMutablePrefs();
+    for (NSString *key in keys) prefs[key] = @(value);
+    if (!SBWritePrefsAndNotify(prefs)) {
+        UIAlertController *alert = [UIAlertController
+            alertControllerWithTitle:@"保存失败"
+            message:@"开关设置未能写入，请重试。"
+            preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好"
+            style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    sbxPrefsCache = nil; // 重读新值刷新当前页开关显示
+    UITableView *table = nil;
+    if ([self respondsToSelector:@selector(table)]) {
+        id v = [self table];
+        if ([v isKindOfClass:[UITableView class]]) table = v;
+    }
+    [table reloadData];
+}
+- (void)sbx_enableAllSwitches:(PSSpecifier *)specifier {
+    [self sbx_setAllSwitches:YES specifier:specifier];
+}
+- (void)sbx_disableAllSwitches:(PSSpecifier *)specifier {
+    [self sbx_setAllSwitches:NO specifier:specifier];
+}
+
 // 0x8d08 — confirm alert; 确定 (destructive) runs sbreload, falling back to killall -9 SpringBoard
 // (block at 0x8dfc; posix_spawn, no shell).
 - (void)respring {
