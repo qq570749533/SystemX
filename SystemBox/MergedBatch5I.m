@@ -114,7 +114,7 @@
 #import <math.h>
 #import "MergedMore.h"
 #include <pthread.h>
-static BOOL MM5IRequestNativeExpansion(id);
+static void MM5IRequestNativeExpansion(void);
 
 void MMInstallBatch5I(void);
 void MM5IRequestNativeExpansion(void);
@@ -2315,7 +2315,7 @@ static BOOL MM5IParsePercentage(NSString *text, float *out) {
     [editor addTextFieldWithConfigurationHandler:^(UITextField *field) {
         field.keyboardType = UIKeyboardTypeDecimalPad;
         field.text = [NSString
-            stringWithFormat:@"%.1f", [weakSelf valueForKey:@"backend"] ? ((MM5IBackend *)[weakSelf valueForKey:@"backend"]).level : 0 * 100];
+            stringWithFormat:@"%.1f", [[[weakSelf valueForKey:@"backend"] valueForKey:@"level"] doubleValue] * 100];
         field.accessibilityLabel =
             MM5IText(@"亮度百分比", @"Brightness percentage");
         field.clearButtonMode = UITextFieldViewModeWhileEditing;
@@ -2616,7 +2616,7 @@ static BOOL MM5IParsePercentage(NSString *text, float *out) {
     [editor addTextFieldWithConfigurationHandler:^(UITextField *field) {
         field.keyboardType = UIKeyboardTypeDecimalPad;
         field.text = [NSString
-            stringWithFormat:@"%.1f", [weakSelf valueForKey:@"backend"] ? ((MM5IBackend *)[weakSelf valueForKey:@"backend"]).level : 0 * 100];
+            stringWithFormat:@"%.1f", [[[weakSelf valueForKey:@"backend"] valueForKey:@"level"] doubleValue] * 100];
         field.clearButtonMode = UITextFieldViewModeWhileEditing;
         [field addTarget:weakSelf
                   action:@selector(inputChanged:)
