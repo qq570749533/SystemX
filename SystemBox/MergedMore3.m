@@ -176,6 +176,15 @@ static NSString *MM3FormatTime(double seconds) {
 @property (nonatomic, assign) double lastSeekTarget;
 @property (nonatomic, assign) NSTimeInterval lastScan;
 @property (nonatomic, assign) NSUInteger emptyScans;
+@property (nonatomic, assign) BOOL userHidden;
+@property (nonatomic, assign) BOOL landscapeUserHidden;
+@property (nonatomic, assign) BOOL scrubSeekInFlight;
+@property (nonatomic, assign) BOOL scrubSeekPending;
+@property (nonatomic, assign) double pendingScrubTime;
+@property (nonatomic, assign) double lastRenderedTime;
+@property (nonatomic, strong) UITapGestureRecognizer *screenTapGesture;
+@property (nonatomic, strong) UIPanGestureRecognizer *dismissPanGesture;
+@property (nonatomic, weak) id lastPlayerItem;
 + (instancetype)shared;
 - (void)requestRefresh;
 - (void)hideAndStop;
@@ -230,6 +239,14 @@ static NSString *MM3FormatTime(double seconds) {
                          UIControlEventTouchUpOutside |
                          UIControlEventTouchCancel];
 
+    UITapGestureRecognizer *sliderTap =
+        [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                action:@selector(sliderTapped:)];
+    [slider addGestureRecognizer:sliderTap];
+    self.dismissPanGesture =
+        [[UIPanGestureRecognizer alloc] initWithTarget:self
+                                                action:@selector(dismissPanChanged:)];
+    [bar addGestureRecognizer:self.dismissPanGesture];
     [bar addSubview:cur];
     [bar addSubview:slider];
     [bar addSubview:tot];
@@ -252,6 +269,63 @@ static NSString *MM3FormatTime(double seconds) {
     self.totalLabel.frame = CGRectMake(bw - 46.0, 0.0, 42.0, 32.0);
     self.slider.frame = CGRectMake(50.0, 0.0, bw - 100.0, 32.0);
     [win bringSubviewToFront:self.container];
+    if (!self.screenTapGesture) {
+        self.screenTapGesture =
+            [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                    action:@selector(screenTapped:)];
+        self.screenTapGesture.cancelsTouchesInView = NO;
+        self.screenTapGesture.delegate = (id<UIGestureRecognizerDelegate>)self;
+    }
+    if (self.screenTapGesture.view != win) {
+        [self.screenTapGesture.view removeGestureRecognizer:self.screenTapGesture];
+        [win addGestureRecognizer:self.screenTapGesture];
+    }
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gr
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gr
+       shouldReceiveTouch:(UITouch *)touch {
+    // 点在进度条上不触发显隐切换。
+    return ![touch.view isDescendantOfView:self.container];
+}
+- (void)screenTapped:(UITapGestureRecognizer *)gr {
+    if (gr.state != UIGestureRecognizerStateEnded) return;
+    UIWindow *win = self.hostWindow;
+    BOOL landscape = win && CGRectGetWidth(win.bounds) > CGRectGetHeight(win.bounds);
+    if (landscape) self.landscapeUserHidden = !self.landscapeUserHidden;
+    else self.userHidden = !self.userHidden;
+    [self updateUI];
+}
+- (void)dismissPanChanged:(UIPanGestureRecognizer *)gr {
+    CGFloat ty = [gr translationInView:self.container].y;
+    if (gr.state == UIGestureRecognizerStateChanged && ty > 0)
+        self.container.transform = CGAffineTransformMakeTranslation(0, ty);
+    if (gr.state == UIGestureRecognizerStateEnded ||
+        gr.state == UIGestureRecognizerStateCancelled) {
+        CGFloat vy = [gr velocityInView:self.container].y;
+        self.container.transform = CGAffineTransformIdentity;
+        if (ty > 40.0 || vy > 600.0) {
+            UIWindow *win = self.hostWindow;
+            if (win && CGRectGetWidth(win.bounds) > CGRectGetHeight(win.bounds))
+                self.landscapeUserHidden = YES;
+            else self.userHidden = YES;
+            [self updateUI];
+        }
+    }
+}
+- (void)sliderTapped:(UITapGestureRecognizer *)gr {
+    if (gr.state != UIGestureRecognizerStateEnded) return;
+    CGFloat x = [gr locationInView:self.slider].x;
+    CGFloat w = CGRectGetWidth(self.slider.bounds);
+    if (w <= 0) return;
+    float v = (float)fmin(1.0, fmax(0.0, x / w));
+    [self.slider setValue:v animated:YES];
+    [self sliderTouchDown:self.slider];
+    [self sliderValueChanged:self.slider];
+    [self sliderTouchUp:self.slider];
 }
 
 - (void)hideAndStop {
@@ -331,12 +405,17 @@ static NSString *MM3FormatTime(double seconds) {
             if ([name containsString:t]) return YES;
     }
     // 顶层呈现链(分享/警告/上下文菜单等)命中同样隐藏。
+    // 呈现链只查编辑/分享/弹窗类:Chrome/Toolbar/Scrubber 等词在
+    // one-up 正常层级里会出现,全查会整条永不显示(原版 tokens 全表
+    // 用于祖先 view 判定,呈现链收窄)。
     UIViewController *vc = window.rootViewController;
     while (vc) {
         NSString *name = NSStringFromClass([vc class]);
-        for (NSString *t in tokens) if ([name containsString:t]) return YES;
+        for (NSString *t in ancestorTokens)
+            if ([name containsString:t]) return YES;
         vc = vc.presentedViewController;
     }
+    (void)tokens;
     return NO;
 }
 
@@ -346,14 +425,16 @@ static NSString *MM3FormatTime(double seconds) {
         CGRectGetHeight(layer.bounds) < 45.0) return NO;
     for (UIView *v = view; v; v = v.superview)
         if (v.hidden || v.alpha < 0.01) return NO;
+    // 原版:presentationSize 有视频尺寸 + 与窗口相交即算可见。
+    if ([layer respondsToSelector:@selector(presentationSize)]) {
+        CGSize ps = ((CGSize (*)(id, SEL))objc_msgSend)(
+            layer, @selector(presentationSize));
+        if (ps.width < 1.0 || ps.height < 1.0) return NO;
+    }
     CGRect rect = [layer convertRect:layer.bounds toLayer:win.layer];
     CGRect inter = CGRectIntersection(rect, win.bounds);
-    if (CGRectIsNull(inter) || CGRectGetWidth(inter) < 80.0 ||
-        CGRectGetHeight(inter) < 45.0) return NO;
-    // 放大裁切/翻页过渡中部分出屏也算可见:中心在窗口内即可,
-    // 不再要求交集面积过半(原版 presentationSize+相交判断)。
-    CGPoint center = CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
-    return CGRectContainsPoint(win.bounds, center);
+    return !CGRectIsNull(inter) && CGRectGetWidth(inter) >= 40.0 &&
+           CGRectGetHeight(inter) >= 24.0;
 }
 
 - (void)findPlayerLayerInLayer:(CALayer *)layer
@@ -362,7 +443,11 @@ static NSString *MM3FormatTime(double seconds) {
                           best:(CALayer **)best
                       bestArea:(CGFloat *)bestArea {
     Class playerLayerCls = MM3Cls("AVPlayerLayer");
-    if (playerLayerCls && [layer isKindOfClass:playerLayerCls] &&
+    BOOL isPlayerLayer = (playerLayerCls &&
+        [layer isKindOfClass:playerLayerCls]) ||
+        ([NSStringFromClass([layer class]) containsString:@"PlayerLayer"] &&
+         [layer respondsToSelector:@selector(player)]);
+    if (isPlayerLayer &&
         [self layerVisible:layer inView:view window:win] &&
         ![self blacklisted:view window:win]) {
         CGFloat area = CGRectGetWidth(layer.bounds) *
@@ -434,8 +519,17 @@ static NSString *MM3FormatTime(double seconds) {
     id item = MM3Prop(self.player, @"currentItem");
     if (!item || ![item respondsToSelector:@selector(duration)]) return 0;
     CMTime t = ((CMTime (*)(id, SEL))objc_msgSend)(item, @selector(duration));
-    if (!CMTIME_IS_VALID(t) || CMTIME_IS_INDEFINITE(t)) return 0;
-    double s = CMTimeGetSeconds(t);
+    double s = (CMTIME_IS_VALID(t) && !CMTIME_IS_INDEFINITE(t))
+        ? CMTimeGetSeconds(t) : 0;
+    if (!(isfinite(s) && s > 0)) { // item.duration 未就绪时退 asset.duration
+        id asset = MM3Prop(item, @"asset");
+        if (asset && [asset respondsToSelector:@selector(duration)]) {
+            CMTime at = ((CMTime (*)(id, SEL))objc_msgSend)(
+                asset, @selector(duration));
+            if (CMTIME_IS_VALID(at) && !CMTIME_IS_INDEFINITE(at))
+                s = CMTimeGetSeconds(at);
+        }
+    }
     return isfinite(s) && s > 0 ? s : 0;
 }
 
@@ -464,21 +558,52 @@ static NSString *MM3FormatTime(double seconds) {
     if (duration <= 0) { self.container.hidden = YES; return; }
     [self buildBarIfNeeded];
     [self layoutBar];
-    self.container.hidden = NO;
+    UIWindow *win = self.hostWindow;
+    BOOL landscape = win &&
+        CGRectGetWidth(win.bounds) > CGRectGetHeight(win.bounds);
+    self.container.hidden = landscape ? self.landscapeUserHidden
+                                      : self.userHidden;
+    id item = MM3Prop(self.player, @"currentItem");
+    if (item && item != self.lastPlayerItem) {
+        self.lastPlayerItem = item;
+        self.userHidden = NO;
+        self.landscapeUserHidden = NO;
+        self.lastRenderedTime = -1;
+        [[NSNotificationCenter defaultCenter] removeObserver:self
+            name:@"AVPlayerItemDidPlayToEndTimeNotification" object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+            selector:@selector(playerItemEnded:)
+            name:@"AVPlayerItemDidPlayToEndTimeNotification" object:item];
+    }
     double current = [self playerCurrentTime];
     if (current > duration) current = duration;
     self.totalLabel.text = MM3FormatTime(duration);
-    if (!self.scrubbing) {
+    if (!self.scrubbing &&
+        fabs(current - self.lastRenderedTime) >= 0.04) {
+        self.lastRenderedTime = current;
         self.currentLabel.text = MM3FormatTime(current);
         self.slider.value = (float)(current / duration);
     }
 }
 
+- (void)playerItemEnded:(NSNotification *)n {
+    self.lastRenderedTime = -1;
+    [self requestRefresh];
+}
 - (void)seekToSeconds:(double)seconds session:(NSUInteger)session
            completion:(void (^)(BOOL finished))completion {
+    // 原版 scrub 队列:seek 在飞时只记最新目标,完成后再补发,
+    // 防拖动中 seek 堆积导致画面卡顿/回调乱序。
+    if (self.scrubSeekInFlight && !completion) {
+        self.pendingScrubTime = seconds;
+        self.scrubSeekPending = YES;
+        return;
+    }
+    self.scrubSeekInFlight = YES;
     id player = self.player;
     SEL sel = @selector(seekToTime:toleranceBefore:toleranceAfter:completionHandler:);
     if (!player || ![player respondsToSelector:sel]) {
+        self.scrubSeekInFlight = NO;
         if (completion) completion(NO);
         return;
     }
@@ -490,6 +615,13 @@ static NSString *MM3FormatTime(double seconds) {
             // session 防竞态:旧 seek 回调传 NO,不覆盖新拖动状态;
             // 但 completion 必须调用,否则 sliderTouchUp 的 finish
             // 永不执行,scrubbing 卡住、松手不恢复播放。
+            weakSelf.scrubSeekInFlight = NO;
+            if (weakSelf.scrubSeekPending) {
+                weakSelf.scrubSeekPending = NO;
+                [weakSelf seekToSeconds:weakSelf.pendingScrubTime
+                                session:weakSelf.seekSession
+                             completion:nil];
+            }
             if (completion)
                 completion(weakSelf.seekSession == session && finished);
         });
