@@ -372,7 +372,36 @@ static NSArray<NSString *> *SBXGateKeys(void) {
     });
     return keys;
 }
+static double SBDouble(NSDictionary *d, NSString *k, double def);
+static void SBXPublishNumericValues(NSDictionary *d) {
+    // 数值键(控件偏移/默认模式)notify 通道:相机沙盒读不到文件/域,
+    // SpringBoard 常驻持有 token 发布,注销后相机也能拿到现值。
+    static int offsetTokens[8];
+    static BOOL offsetTokensInit = NO;
+    if (!offsetTokensInit) {
+        for (int i = 0; i < 8; i++) offsetTokens[i] = -1;
+        offsetTokensInit = YES;
+    }
+    NSArray<NSString *> *numKeys = @[@"cameraTopOffset",
+        @"cameraBottomOffset", @"cameraModeDialOffset",
+        @"cameraDefaultCaptureMode"];
+    for (NSUInteger i = 0; i < numKeys.count && i < 8; i++) {
+        NSString *name = [@"com.systembox.offset."
+            stringByAppendingString:numKeys[i]];
+        if (offsetTokens[i] == -1 &&
+            notify_register_check(name.UTF8String, &offsetTokens[i]) != NOTIFY_STATUS_OK)
+            offsetTokens[i] = -1;
+        if (offsetTokens[i] != -1) {
+            double v = SBDouble(d, numKeys[i], 0);
+            if (v < -150) v = -150;
+            if (v > 150) v = 150;
+            notify_set_state(offsetTokens[i], (uint64_t)(llround(v) + 151));
+            notify_post(name.UTF8String);
+        }
+    }
+}
 static void SBXPublishGateMask(NSDictionary *d) {
+    SBXPublishNumericValues(d);
     uint64_t mask = (uint64_t)1 << 63;
     NSArray<NSString *> *keys = SBXGateKeys();
     for (NSUInteger i = 0; i < keys.count && i < 63; i++)

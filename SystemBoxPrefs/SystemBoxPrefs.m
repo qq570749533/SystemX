@@ -167,8 +167,14 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
     // 全部默认开开关(48 个,与 plist default=true 一一对应)缺键种子
     // @YES:统一文件/域/mask/single gate 口径,防 mask 位=0 与默认开
     // 矛盾;显式关(@NO)不覆盖,一键全关不受影响。
+    // 种子前先读现有文件:本次写入若因文件读不到/残留路径拿到空字典,
+    // 缺键种子 @YES 会把用户显式关的开关整批写回开(关开关后切相机
+    // 再回设置显示开着)。缺键优先保留文件现值,文件也没有才种子开。
+    NSDictionary *existingPrefs =
+        [NSDictionary dictionaryWithContentsOfFile:jbroot(kSBPrefsPath)];
     for (NSString *seedKey in @[@"alarmSearchEnabled", @"allowLocationOnceEnabled", @"allowNetworkEnabled", @"appBadgeEnabled", @"appStoreAdEnabled", @"autoScrollEnabled", @"avPhotosPiPEnabled", @"batmanEnabled", @"brightnessEnhanceEnabled", @"ccMuteModuleEnabled", @"evanescoEnabled", @"exactTimeAlarmsEnabled", @"exactTimeNotificationsEnabled", @"explosiveIconsEnabled", @"filesBrowsingOnlyEnabled", @"freePIPDisablePIPStashEnabled", @"freePIPEnabled", @"hideUpdateEraseEnabled", @"ios27StatusBarEnabled", @"kbDefaultEnabled", @"lensLockEnabled", @"moreLinesNotificationsEnabled", @"noCShareEnabled", @"notesReadOnlyEnabled", @"notificationGroupCountEnabled", @"notiflyxEnabled", @"oledDarkModeEnabled", @"oledKeyboardEnabled", @"oneNotificationListEnabled", @"photoHideEnabled", @"pipHookEnabled", @"powerSettingsEnabled", @"psCameraEnabled", @"cameraFullscreenEnabled", @"cameraDoubleTapEnabled", @"cameraPauseEnabled", @"cameraTorchEnabled", @"cameraElapsedEnabled", @"cameraTapConfigEnabled", @"cameraShutterMuteEnabled", @"cameraWeChatMuteEnabled", @"cameraFullscreenPhotoOutputEnabled", @"cameraKeep169PhotoEnabled", @"cameraDefaultAspect169Enabled", @"quickAppsKillEnabled", @"recordAnywhereEnabled", @"recorderBubbleEnabled", @"removeWidgetBGEnabled", @"resumeRecEnabled", @"rippleEnabled", @"safariDownloadClearEnabled", @"sileoAvatarSpinEnabled", @"silkCursorEnabled", @"slideshowProgressEnabled", @"storageAppCountEnabled", @"swipeAwayNowPlayingEnabled", @"swipeSelectionEnabled", @"touchIndicatorEnabled", @"tvLockEnabled"])
-        if (!filtered[seedKey]) filtered[seedKey] = @YES;
+        if (!filtered[seedKey])
+            filtered[seedKey] = existingPrefs[seedKey] ?: @YES;
     prefs = filtered;
     NSString *path = jbroot(kSBPrefsPath);
     [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
@@ -263,6 +269,34 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
             if (!v && on) continue;
             if (gateTokens[i] != -1) {
                 notify_set_state(gateTokens[i], on ? 2 : 1);
+                notify_post(name.UTF8String);
+            }
+        }
+    }
+    // 数值键通道:相机沙盒读不到偏好文件/域,控件偏移与默认模式
+    // 编码进 notify state(state=value+151)供相机进程直读。
+    {
+        static int offsetTokens[8];
+        static BOOL offsetTokensInit = NO;
+        if (!offsetTokensInit) {
+            for (int i = 0; i < 8; i++) offsetTokens[i] = -1;
+            offsetTokensInit = YES;
+        }
+        NSArray<NSString *> *numKeys = @[@"cameraTopOffset",
+            @"cameraBottomOffset", @"cameraModeDialOffset",
+            @"cameraDefaultCaptureMode"];
+        for (NSUInteger i = 0; i < numKeys.count && i < 8; i++) {
+            NSString *name = [@"com.systembox.offset."
+                stringByAppendingString:numKeys[i]];
+            if (offsetTokens[i] == -1 &&
+                notify_register_check(name.UTF8String, &offsetTokens[i]) != NOTIFY_STATUS_OK)
+                offsetTokens[i] = -1;
+            if (offsetTokens[i] != -1) {
+                double v = [prefs[numKeys[i]] doubleValue];
+                if (v < -150) v = -150;
+                if (v > 150) v = 150;
+                notify_set_state(offsetTokens[i],
+                                 (uint64_t)(llround(v) + 151));
                 notify_post(name.UTF8String);
             }
         }
@@ -831,6 +865,9 @@ static const NSInteger kSBXLoopRepeat = 8;
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     sbxPrefsCache = nil; // 每页进页重读偏好,外部改动不显示陈旧值
+    // 切 App 回来时 cell 可能保留旧开关态:重读后刷新可见行,
+    // 显示与偏好文件一致,不回弹成开。
+    [self.table reloadData];
     if ([[self sb_specifierPlistName] isEqualToString:@"Root"]) {
         [self sbx_applyBackTitle];
     } else {
