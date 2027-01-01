@@ -1056,29 +1056,40 @@ static void MM5EDXElementSetSuppressed(id self, SEL _cmd, BOOL suppressed) {
     *slot = suppressed;
     [self didChangeValueForKey:@"suppressed"];
 }
+// ctor 阶段 UIApplication/UIScreen 未就绪,建 UIView 会断言崩
+// (CI #195 一键全开卡注销实锤)。就绪判定:app 存在且有窗口。
+static BOOL MM5EAppReady(void) {
+    UIApplication *app = [UIApplication sharedApplication];
+    return app && app.windows.count > 0;
+}
+// 左右视图改关联对象存储:ctor 时系统 element 基类可能未加载,
+// 若以 NSObject 为父类建 element,系统侧按基类 ivar 偏移写入会
+// 踩坏自有 ivar 槽(实锤 _mm5eLeading 被写成 0x20 后 retain 崩)。
+static const void *kMM5EDXLeadingKey = &kMM5EDXLeadingKey;
+static const void *kMM5EDXTrailingKey = &kMM5EDXTrailingKey;
 static UIView *MM5EDXElementLeadingView(id self, SEL _cmd) {
-    Ivar ivar = class_getInstanceVariable([self class], "_mm5eLeading");
-    UIImageView *view = ivar ? object_getIvar(self, ivar) : nil;
-    if (!view) {
-        view = [[UIImageView alloc]
-            initWithFrame:CGRectMake(0, 0, 20, 20)];
-        view.contentMode = UIViewContentModeScaleAspectFit;
-        view.tintColor = [UIColor whiteColor];
-        if (ivar) object_setIvar(self, ivar, view);
-    }
+    id stored = objc_getAssociatedObject(self, kMM5EDXLeadingKey);
+    if ([stored isKindOfClass:[UIImageView class]]) return stored;
+    if (!MM5EAppReady()) return nil;
+    UIImageView *view = [[UIImageView alloc]
+        initWithFrame:CGRectMake(0, 0, 20, 20)];
+    view.contentMode = UIViewContentModeScaleAspectFit;
+    view.tintColor = [UIColor whiteColor];
+    objc_setAssociatedObject(self, kMM5EDXLeadingKey, view,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return view;
 }
 static UIView *MM5EDXElementTrailingView(id self, SEL _cmd) {
-    Ivar ivar = class_getInstanceVariable([self class], "_mm5eTrailing");
-    UILabel *label = ivar ? object_getIvar(self, ivar) : nil;
-    if (!label) {
-        label = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 90, 20)];
-        label.font = [UIFont systemFontOfSize:13
-                                       weight:UIFontWeightSemibold];
-        label.textColor = [UIColor whiteColor];
-        label.lineBreakMode = NSLineBreakByTruncatingTail;
-        if (ivar) object_setIvar(self, ivar, label);
-    }
+    id stored = objc_getAssociatedObject(self, kMM5EDXTrailingKey);
+    if ([stored isKindOfClass:[UILabel class]]) return stored;
+    if (!MM5EAppReady()) return nil;
+    UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 90, 20)];
+    label.font = [UIFont systemFontOfSize:13
+                                   weight:UIFontWeightSemibold];
+    label.textColor = [UIColor whiteColor];
+    label.lineBreakMode = NSLineBreakByTruncatingTail;
+    objc_setAssociatedObject(self, kMM5EDXTrailingKey, label,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return label;
 }
 static NSInteger MM5EDXElementLayoutMode(id self, SEL _cmd) {
@@ -1110,7 +1121,9 @@ static Class MM5EDXMakeElementClass(void) {
         superclass = objc_getClass(name.UTF8String);
         if (superclass) break;
     }
-    if (!superclass) superclass = [NSObject class];
+    // 基类未加载时不建类(以 NSObject 冒充会被系统按基类布局
+    // 写坏 ivar);返回 nil 由 tick 每秒重试,类加载后自然补建。
+    if (!superclass) return nil;
     Class cls = objc_allocateClassPair(superclass, "MM5EDynamicXElement", 0);
     if (!cls) return nil;
     class_addIvar(cls, "_mm5eKind", sizeof(NSInteger),
@@ -1710,6 +1723,7 @@ static void MM5EDXEnsureRegistered(MM5EDynamicXKind kind) {
 // 仲裁 tick(主线程,1 秒):开关开的模块确保注册、刷新文案;
 // 最高优先级 active 模块 unsuppressed,其余/关的 suppressed。
 static void MM5EDXTick(void) {
+    if (!MM5EAppReady()) return; // ctor/启动早期不碰 UIKit,timer 重试
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{ MM5EDXTick(); });
         return;

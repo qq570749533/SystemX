@@ -3356,6 +3356,16 @@ void MMInstallBatch5I(void) {
     MM5IInstallStateHooks();
     MM5IInstallNativeIslandHooks();
     if (MM5IOn()) {
+        // ctor 阶段 UIApplication/UIScreen 未就绪,start 建窗会
+        // 断言崩(同 DynamicX CI #195);未就绪延迟重试补装。
+        UIApplication *app = [UIApplication sharedApplication];
+        if (!app || app.windows.count == 0) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(2.0 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(),
+                           ^{ MMInstallBatch5I(); });
+            return;
+        }
         [[MM5IOverlay shared] start];
         [[MM5IBeamClient shared] reloadSettings];
     } else {
