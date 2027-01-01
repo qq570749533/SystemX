@@ -1671,6 +1671,7 @@ static BOOL MM2ShutterSound(id self, SEL _cmd) {
 static void MM2ShutterSoundVoid(id self, SEL _cmd) {
     // pscamera 原版 replacement 只有一条 ret(void 空实现,不调 orig)。
     // 真机签名若为 void,旧版 BOOL 守卫会拒绝安装,快门声恒响。
+    if (mm2AudioProcess != 2)
     MM2ProbeLog([NSString stringWithFormat:
         @"shutterSound(void) proc=%d mute=%d wx=%d",
         mm2AudioProcess, MM2ShutterMuteOn(), MM2WeChatMuteOn()]);
@@ -1683,9 +1684,12 @@ static void MM2InstallShutterSoundHook(void) {
     // 微信崩溃 ips:异常在 CAMPreparePhotoSettingsCommand ->
     // AVCaptureSession isBeingConfigured,点相机即闪退。原版
     // camerafullscreen 微信侧只有 AudioServices/AVAudioPlayer,
-    // 无 shutterSound 钩;此钩是后加嫌疑,微信进程不装(系统
-    // 相机照 PSCamera 原版保留)。
-    if (mm2AudioProcess == 2) return;
+    // 无 shutterSound 钩。CI166 撤此钩微信仍闪退、CI167 剥
+    // capturePhoto/AVAudioPlayer/探针窗/同步日志后不闪退,故
+    // 只读 getter 不是实锤 culprit。微信快门仍响,加回只读
+    // getter(void 空实现/BOOL 返回 NO,不改 settings、不打
+    // 日志,不触发 prepare 的 isBeingConfigured 异常链);
+    // 系统相机照 PSCamera 原版保留。
     Class cls = objc_getClass("AVCapturePhotoSettings");
     SEL sel = NSSelectorFromString(@"shutterSound");
     Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
@@ -1871,7 +1875,7 @@ static BOOL MM2WriteJPEGToURL(id self, SEL _cmd, NSURL *url, NSData *data,
 // 定死:1=系统相机(muteShutter 独立开关) 2=微信(微信静音开关,
 // 沙盒读不到偏好文件,gate 靠单键 notify state)。
 typedef void (^MM2SoundCompletion)(void);
-static uint32_t mm2RegisteredSoundIDs[8];
+static uint32_t mm2RegisteredSoundIDs[16];
 static int mm2RegisteredSoundCount;
 static void (*mm2OrigPlaySystemSound)(uint32_t);
 static void (*mm2OrigPlaySystemSoundWithCompletion)(uint32_t, MM2SoundCompletion);
@@ -1890,6 +1894,13 @@ static BOOL MM2SoundIDMuted(uint32_t sid) {
         return (inRange || registered) && MM2ShutterMuteOn();
     if (mm2AudioProcess == 2)
         return (inRange || registered) && MM2WeChatMuteOn();
+    // 3=SpringBoard:录像开始/结束与微信快门提示音可能由系统
+    // 代播,不在相机/微信进程内(两进程内钩子都吞不到,真机实锤
+    // 拍照靠 shutterSound 静音、录像/微信仍响)。任一静音开关
+    // 开即吞 1108-1120/登记 ID。
+    if (mm2AudioProcess == 3)
+        return (inRange || registered) &&
+               (MM2ShutterMuteOn() || MM2WeChatMuteOn());
     return NO;
 }
 // fishhook 在 arm64e __auth_got 里存回的 orig 指针带该 GOT 槽位
@@ -1905,7 +1916,17 @@ static void *MM2CallableOrig(void *ptr) {
     return ptr;
 #endif
 }
+static void MM2ProbeSoundID(uint32_t sid, const char *fn) {
+    static uint32_t seen[32];
+    static int seenCount;
+    for (int i = 0; i < seenCount; i++) if (seen[i] == sid) return;
+    if (seenCount < 32) seen[seenCount++] = sid;
+    MM2ProbeLog([NSString stringWithFormat:
+        @"sound sid=%u fn=%s proc=%d muted=%d", sid, fn,
+        mm2AudioProcess, MM2SoundIDMuted(sid)]);
+}
 static void MM2PlaySystemSound(uint32_t sid) {
+    MM2ProbeSoundID(sid, "play");
     if (MM2SoundIDMuted(sid)) return;
     void (*orig)(uint32_t) =
         (void (*)(uint32_t))MM2CallableOrig((void *)mm2OrigPlaySystemSound);
@@ -1913,6 +1934,7 @@ static void MM2PlaySystemSound(uint32_t sid) {
 }
 static void MM2PlaySystemSoundWithCompletion(uint32_t sid,
                                              MM2SoundCompletion completion) {
+    MM2ProbeSoundID(sid, "playWC");
     if (MM2SoundIDMuted(sid)) {
         if (completion)
             dispatch_async(dispatch_get_main_queue(), ^{ completion(); });
@@ -1924,6 +1946,7 @@ static void MM2PlaySystemSoundWithCompletion(uint32_t sid,
     if (orig) orig(sid, completion);
 }
 static void MM2PlayAlertSound(uint32_t sid) {
+    MM2ProbeSoundID(sid, "alert");
     if (MM2SoundIDMuted(sid)) return;
     void (*orig)(uint32_t) =
         (void (*)(uint32_t))MM2CallableOrig((void *)mm2OrigPlayAlertSound);
@@ -1947,14 +1970,19 @@ static int32_t MM2CreateSystemSoundID(CFURLRef url, uint32_t *outID) {
             (void *)mm2OrigCreateSystemSoundID);
     int32_t status = orig ? orig(url, outID) : -1;
     BOOL muteOn = (mm2AudioProcess == 1 && MM2ShutterMuteOn()) ||
-                  (mm2AudioProcess == 2 && MM2WeChatMuteOn());
+                  (mm2AudioProcess == 2 && MM2WeChatMuteOn()) ||
+                  (mm2AudioProcess == 3 &&
+                   (MM2ShutterMuteOn() || MM2WeChatMuteOn()));
     if (muteOn && url && outID && *outID &&
-        mm2RegisteredSoundCount < 8) {
+        mm2RegisteredSoundCount < 16) {
         NSString *path = [(__bridge NSURL *)url path].lowercaseString;
         if ([path containsString:@"camera"] ||
             [path containsString:@"shutter"] ||
             [path containsString:@"record"] ||
-            [path containsString:@"video_record"]) {
+            [path containsString:@"video"] ||
+            [path containsString:@"movie"] ||
+            [path containsString:@"begin"] ||
+            [path containsString:@"end_"]) {
             BOOL dup = NO;
             for (int i = 0; i < mm2RegisteredSoundCount; i++)
                 if (mm2RegisteredSoundIDs[i] == *outID) dup = YES;
@@ -1984,6 +2012,7 @@ static void MM2InstallAudioMute(int process) {
          (void *)MM2CreateSystemSoundID,
          (void **)&mm2OrigCreateSystemSoundID},
     };
+    // fishhook rebind_symbols 自带 dyld 回调,后加载镜像也覆盖。
     rebind_symbols(rebindings, 5);
 }
 static IMP camOrigAVPlayerPlay, camOrigAVPlayerPlayAtTime;
@@ -2050,10 +2079,14 @@ static void MM2InstallWeChatMute(void) {
     // 微信进程只装拍照静音,不装相机增强钩子(原包过滤器漏微信,
     // 此处按原版代码意图补注入,进程判定隔离其他功能)。
     // CI166 微信仍闪退(ips 与旧版同一 preparePhotoSettings 异常):
-    // 剥到最小集,只留原版 AudioServices 四函数静音。不装
-    // shutterSound/capturePhoto/AVAudioPlayer 钩,不弹探针窗,
-    // 音频钩内不打探针日志(中继 sleep 阻塞捕获队列嫌疑)。
+    // 剥到最小集后真机不闪退但微信快门仍响:AudioServices 没吞到。
+    // 加回 AVAudioPlayer play/playAtTime:(只按 url 路径判定,不打
+    // 日志、不碰 capture session/settings,不触发 prepare 异常链);
+    // shutterSound/capturePhoto/探针窗仍不装。AudioServices 改
+    // dyld 新镜像补绑,覆盖点相机时才加载的 CameraUI/AVFoundation。
     MM2InstallAudioMute(2);
+    MM2InstallAVPlayerMute();
+    MM2InstallShutterSoundHook();
 }
 // 相机内偏好变化即时重布局(控件偏移/全屏开关改后切回相机生效,
 // 不等下次进相机);回前台重置默认模式/16:9 一次性标志并重应用。
@@ -4148,6 +4181,7 @@ void MMInstallMore2(void) {
     if ([bundleID isEqualToString:@"com.apple.springboard"]) {
         MM2ProbeInstallRelayReceiver(); // 探针日志中继落盘
         MM2InstallTVLock();
+        MM2InstallAudioMute(3); // 系统代播录像/微信提示音在此吞
     } else if ([bundleID isEqualToString:@"com.apple.camera"]) {
         MM2InstallCamera();
         MM2InstallResumeRec();
