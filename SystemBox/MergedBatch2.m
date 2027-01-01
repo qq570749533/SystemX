@@ -317,6 +317,7 @@ static NSHashTable *MM2ONLGroups = nil; // weak
 static const char *MM2ONLGenKey = "ONLiOS17UserExpandedStackGeneration";
 static const char *MM2ONLAllowKey = "ONLiOS17UserExpansionAllowed";
 static const char *MM2ONL16Key = "ONLiOS16UserExpandedStack";
+static const char *MM2ONLAllow16Key = "ONLiOS16UserExpansionAllowed";
 
 static void MM2ONLBumpGeneration(void) {
     MM2ONLGeneration = MAX(MM2ONLGeneration + 1, (NSUInteger)1);
@@ -328,7 +329,7 @@ static BOOL MM2ONLIsStack(id group) { // orderedRequests.count > 1
 }
 static void MM2ONLScheduleSync(void);
 static void MM2ONLRegisterGroup(id group) {
-    if (!group) return; // 不以当前条数门控:view 创建时可能只有1条,后插入成堆叠
+    if (!group || MM2OSMajor() == 16) return; // iOS16 原版无注册表
     if (!MM2ONLGroups) MM2ONLGroups = [NSHashTable weakObjectsHashTable];
     if ([MM2ONLGroups containsObject:group]) return;
     [MM2ONLGroups addObject:group];
@@ -343,7 +344,8 @@ static BOOL MM2ONLUserExpanded(id group) {
         return [v isKindOfClass:[NSNumber class]] &&
                [v unsignedIntegerValue] == MM2ONLGeneration && MM2ONLGeneration > 0;
     }
-    return objc_getAssociatedObject(group, MM2ONL16Key) != nil;
+    id v16 = objc_getAssociatedObject(group, MM2ONL16Key);
+    return [v16 respondsToSelector:@selector(boolValue)] && [v16 boolValue];
 }
 static void MM2ONLMarkExpanded(id group) {
     MM2ONLRegisterGroup(group);
@@ -363,15 +365,21 @@ static void MM2ONLClearExpanded(id group) {
     [MM2ONLGroups removeObject:group];
 }
 static BOOL MM2ONLExpansionAllowed(id group) {
-    id v = objc_getAssociatedObject(group, MM2ONLAllowKey);
+    id v = objc_getAssociatedObject(group,
+        MM2OSMajor() == 16 ? MM2ONLAllow16Key : MM2ONLAllowKey);
     return [v respondsToSelector:@selector(boolValue)] && [v boolValue];
 }
+static void MM2ONLClearAllowed(id group) {
+    objc_setAssociatedObject(group, MM2ONLAllow16Key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(group, MM2ONLAllowKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 static void MM2ONLAllowExpansionBriefly(id group) { // 原版: 置位后约 0.8s 清除
-    objc_setAssociatedObject(group, MM2ONLAllowKey, [NSNumber numberWithBool:YES], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    const char *key = MM2OSMajor() == 16 ? MM2ONLAllow16Key : MM2ONLAllowKey;
+    objc_setAssociatedObject(group, key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak id weakGroup = group;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        objc_setAssociatedObject(weakGroup, MM2ONLAllowKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(weakGroup, key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     });
 }
 static const char *MM2ONLTapKey = "ONLiOS16StackTapRecognizer";
@@ -381,9 +389,13 @@ static void MM2ONLInstallStackTap(id group, id view) {
     // UITapGestureRecognizer(target=group, onl_handleStackGroupTap:),
     // cancels/delays 全 NO,关联对象防重复。旧版只加了 handler 方法
     // 没挂手势,折叠堆叠点按无反应根因。
-    if (!group || ![view isKindOfClass:[UIView class]]) return; // handler 内再判堆叠
+    if (!group || ![view isKindOfClass:[UIView class]]) return;
     id existing = objc_getAssociatedObject(view, MM2ONLTapKey);
-    if (!MM2ONLOn() || MM2OSMajor() != 16) {
+    if (MM2OSMajor() == 16) {
+        // 原版 installTap: enabled+isStack 才挂,已有 return,不摘除
+        if (!MM2ONLOn() || !MM2ONLIsStack(group)) return;
+        if ([existing isKindOfClass:[UIGestureRecognizer class]]) return;
+    } else if (!MM2ONLOn()) {
         // 关开关必须摘掉已挂手势:残留手势取消触摸会让通知点不动
         if ([existing isKindOfClass:[UIGestureRecognizer class]])
             [(UIView *)view removeGestureRecognizer:existing];
@@ -466,7 +478,7 @@ static void MM2ONLRevealAll(void) {
     }
 }
 static void MM2ONLSyncGroupNow(id group) {
-    if (!group) return;
+    if (!group || MM2OSMajor() == 16) return; // iOS16 原版无 sync
     // 开关关时也要同步一次:InstallStackTap 内摘掉残留手势
     { id v=MM2Ivar(group,"_groupListView"); if(v) MM2ONLInstallStackTap(group,v); }
     if (!MM2ONLOn()) return;
@@ -490,7 +502,7 @@ static void MM2ONLSyncGroupNow(id group) {
 }
 static BOOL MM2ONLSyncScheduled = NO;
 static void MM2ONLScheduleSync(void) {
-    if (MM2ONLSyncScheduled) return;
+    if (MM2OSMajor() == 16 || MM2ONLSyncScheduled) return;
     MM2ONLSyncScheduled = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
         MM2ONLSyncScheduled = NO;
@@ -512,20 +524,114 @@ static id MM2ONLSectionFor(id master, id origResult) {
     return origResult;
 }
 static void MM2ONLHideSwipeActions(id group) {
+    // 原版 hideSwipeAsync: dispatch_async,含 cellWithActionsRevealed
+    __weak id weakGroup = group;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        id g = weakGroup; if (!g) return;
+        SEL cellSel = NSSelectorFromString(@"_currentCellForNotificationRequest:");
+        SEL hide = NSSelectorFromString(@"hideActionButtonsAnimated:fastAnimation:completion:");
+        NSMutableArray *cells = [NSMutableArray array];
+        id revealed = MM2Msg(g, NSSelectorFromString(@"cellWithActionsRevealed"));
+        if (revealed) [cells addObject:revealed];
+        id reqs = MM2Msg(g, NSSelectorFromString(@"orderedRequests"));
+        if ([reqs respondsToSelector:@selector(count)] &&
+            [g respondsToSelector:cellSel]) {
+            for (id req in reqs) {
+                id cell = MM2Msg1(g, cellSel, req);
+                if (cell && ![cells containsObject:cell]) [cells addObject:cell];
+            }
+        }
+        for (id cell in cells) {
+            if ([cell respondsToSelector:hide]) {
+                @try { ((void (*)(id, SEL, BOOL, BOOL, id))objc_msgSend)(cell, hide, NO, YES, nil); }
+                @catch (__unused NSException *e) {}
+            }
+            MM2VoidBool(cell, NSSelectorFromString(@"setSideSwipedWithoutTouch:"), NO);
+        }
+        MM2Void1(g, NSSelectorFromString(@"setCellWithActionsRevealed:"), nil);
+    });
+}
+// ---- iOS16 原版 helper(逆向 OneNotificationListFFS 0.0.12) ----
+static BOOL MM2ONLIsCollapsedVisual(id group) {
+    if (!MM2ONLIsStack(group)) return NO;
+    id view = MM2Ivar(group, "_groupListView");
+    if (![view isKindOfClass:[UIScrollView class]]) return NO;
+    UIScrollView *sv = view;
+    CGFloat contentH = sv.contentSize.height, boundsH = sv.bounds.size.height;
+    CGFloat cellH = 0;
     id reqs = MM2Msg(group, NSSelectorFromString(@"orderedRequests"));
     SEL cellSel = NSSelectorFromString(@"_currentCellForNotificationRequest:");
-    if (![reqs respondsToSelector:@selector(count)] ||
-        ![group respondsToSelector:cellSel]) return;
-    for (id req in reqs) {
-        id cell = MM2Msg1(group, cellSel, req);
-        SEL hide = NSSelectorFromString(@"hideActionButtonsAnimated:fastAnimation:completion:");
-        if (cell && [cell respondsToSelector:hide]) {
-            @try { ((void (*)(id, SEL, BOOL, BOOL, id))objc_msgSend)(cell, hide, NO, YES, nil); }
-            @catch (__unused NSException *e) {}
-        }
-        MM2VoidBool(cell, NSSelectorFromString(@"setSideSwipedWithoutTouch:"), NO);
+    if ([reqs respondsToSelector:@selector(count)] && [reqs count] &&
+        [group respondsToSelector:cellSel]) {
+        id cell = MM2Msg1(group, cellSel, [reqs objectAtIndex:0]);
+        if ([cell isKindOfClass:[UIView class]])
+            cellH = MIN([(UIView *)cell bounds].size.height,
+                        [(UIView *)cell frame].size.height);
     }
-    MM2Void1(group, NSSelectorFromString(@"setCellWithActionsRevealed:"), nil);
+    if (cellH <= 0)
+        return boundsH < 180 && contentH <= boundsH + 1;
+    return MAX(contentH, boundsH) <= cellH + 24;
+}
+static BOOL MM2ONLExpandAsync(id group, id vc) {
+    if (!MM2ONLOn() || !group || !MM2ONLIsCollapsedVisual(group)) return NO;
+    id req = vc ? MM2Msg(vc, NSSelectorFromString(@"notificationRequest")) : nil;
+    if (!req) req = MM2Msg(group, NSSelectorFromString(@"leadingNotificationRequest"));
+    if (!req) {
+        id reqs = MM2Msg(group, NSSelectorFromString(@"orderedRequests"));
+        if ([reqs respondsToSelector:@selector(count)] && [reqs count])
+            req = [reqs objectAtIndex:0];
+    }
+    if (!req) return NO;
+    __weak id weakGroup = group;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        id g = weakGroup; if (!g) return;
+        SEL sel = NSSelectorFromString(@"_handleTapToExpandGroupForNotificationRequest:");
+        if ([g respondsToSelector:sel])
+            ((void (*)(id, SEL, id))objc_msgSend)(g, sel, req);
+    });
+    return YES;
+}
+static BOOL MM2ONLTryExpand(id group, id component) {
+    (void)component;
+    if (!MM2ONLOn() || !group || !MM2ONLIsCollapsedVisual(group)) return NO;
+    id view = MM2Ivar(group, "_groupListView");
+    for (UIView *v = [view isKindOfClass:[UIView class]] ? view : nil;
+         v; v = v.superview) {
+        if ([v isKindOfClass:[UIScrollView class]]) {
+            UIScrollView *sv = (UIScrollView *)v;
+            NSInteger st = sv.panGestureRecognizer.state;
+            if (sv.dragging || sv.decelerating || (st >= 1 && st <= 3))
+                return NO; // 滚动中不展开
+        }
+    }
+    MM2ONLAllowExpansionBriefly(group);
+    if (!MM2ONLExpandAsync(group, nil)) {
+        MM2ONLClearAllowed(group);
+        return NO;
+    }
+    return YES;
+}
+static BOOL MM2ONLPerformDefault(id group, id cell) {
+    if (!group || !cell) return NO;
+    SEL sel = NSSelectorFromString(@"defaultActionForNotificationListCell:");
+    if (![group respondsToSelector:sel]) return NO;
+    id action = MM2Msg1(group, sel, cell);
+    SEL perform = NSSelectorFromString(@"performWithSender:target:");
+    if (!action || ![action respondsToSelector:perform]) return NO;
+    MM2ONLHideSwipeActions(group);
+    @try { ((void (*)(id, SEL, id, id))objc_msgSend)(action, perform, cell, nil); }
+    @catch (__unused NSException *e) { return NO; }
+    return YES;
+}
+static BOOL MM2ONLPerformDefaultForVC(id group, id vc) {
+    if (!group || !vc) return NO;
+    id req = MM2Msg(vc, NSSelectorFromString(@"notificationRequest"));
+    SEL cellSel = NSSelectorFromString(@"_currentCellForNotificationRequest:");
+    id cell = (req && [group respondsToSelector:cellSel])
+        ? MM2Msg1(group, cellSel, req) : nil;
+    if (!cell && [vc isKindOfClass:[UIViewController class]])
+        cell = [(UIViewController *)vc view];
+    return MM2ONLPerformDefault(group, cell);
 }
 
 // ---- MasterList 通用 hook(iOS15/16/17 共用实现) ----
@@ -549,11 +655,11 @@ static NSInteger MM2ONLStyle(id self, SEL _cmd) {
     return MM2ONLOrigStyle ? ((NSInteger (*)(id, SEL))MM2ONLOrigStyle)(self, _cmd) : 0;
 }
 static void MM2ONLSetHiddenUI(id self, SEL _cmd, BOOL hidden) {
-    if (MM2ONLOn() && MM2ONLCoverSheetVisible()) hidden = NO;
+    if (MM2ONLOn() && (MM2OSMajor() == 16 || MM2ONLCoverSheetVisible())) hidden = NO;
     if (MM2ONLOrigSetHiddenUI) ((void (*)(id, SEL, BOOL))MM2ONLOrigSetHiddenUI)(self, _cmd, hidden);
 }
 static BOOL MM2ONLHiddenUI(id self, SEL _cmd) {
-    if (MM2ONLOn() && MM2ONLCoverSheetVisible()) return NO;
+    if (MM2ONLOn() && (MM2OSMajor() == 16 || MM2ONLCoverSheetVisible())) return NO;
     return MM2ONLOrigHiddenUI ? ((BOOL (*)(id, SEL))MM2ONLOrigHiddenUI)(self, _cmd) : NO;
 }
 static id MM2ONLSectionReq(id self, SEL _cmd, id req) {
@@ -608,12 +714,22 @@ static id MM2ONLGroupView(id self, SEL _cmd) {
     return r;
 }
 static void MM2ONLSetGrouped(id self, SEL _cmd, BOOL grouped, BOOL animated) {
+    if (MM2OSMajor() == 16) {
+        // 原版三段式:折叠清标记;非用户展开吞掉;放行展开 orig 前标记
+        if (MM2ONLOn() && MM2ONLIsStack(self)) {
+            if (grouped) MM2ONLClearExpanded(self);
+            else if (!MM2ONLExpansionAllowed(self)) return;
+            else objc_setAssociatedObject(self, MM2ONL16Key, @YES,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (MM2ONLOrigSetGrouped)
+            ((void (*)(id, SEL, BOOL, BOOL))MM2ONLOrigSetGrouped)(self, _cmd, grouped, animated);
+        return;
+    }
     if (MM2ONLOn() && MM2ONLIsStack(self)) {
         MM2ONLRegisterGroup(self);
         if (grouped) MM2ONLClearExpanded(self);
         else if (!MM2ONLUserExpanded(self) && !MM2ONLExpansionAllowed(self)) {
-            // 原版:系统想展开但非用户操作直接 return,不调 orig,
-            // 保持折叠(旧版调 orig(YES) 会扰动 raw 状态)。
             return;
         }
     }
@@ -632,19 +748,29 @@ static void MM2ONLInsert(id self, SEL _cmd, id req) {
     }
 }
 static BOOL MM2ONLIsGrouped(id self, SEL _cmd) {
+    if (MM2OSMajor() == 16) {
+        // 原版纯查询零副作用
+        if (MM2ONLOn() && MM2ONLIsStack(self) && !MM2ONLUserExpanded(self))
+            return YES;
+        return MM2ONLOrigIsGrouped ? ((BOOL (*)(id, SEL))MM2ONLOrigIsGrouped)(self, _cmd) : NO;
+    }
     if (MM2ONLOn()) {
         MM2ONLRegisterGroup(self);
         { id v=MM2Ivar(self,"_groupListView"); if(v) MM2ONLInstallStackTap(self,v); }
-        // 原版:未被用户展开的堆叠强制报折叠;已展开报 raw 值。
         if (MM2ONLIsStack(self) && !MM2ONLUserExpanded(self)) return YES;
     }
     return MM2ONLOrigIsGrouped ? ((BOOL (*)(id, SEL))MM2ONLOrigIsGrouped)(self, _cmd) : NO;
 }
 static void MM2ONLToggle(id self, SEL _cmd) {
+    if (MM2OSMajor() == 16) {
+        // 原版:折叠视觉且非用户允许则吞掉,否则 orig
+        if (MM2ONLOn() && MM2ONLIsCollapsedVisual(self) &&
+            !MM2ONLExpansionAllowed(self)) return;
+        if (MM2ONLOrigToggle) ((void (*)(id, SEL))MM2ONLOrigToggle)(self, _cmd);
+        return;
+    }
     BOOL wasExpanded = MM2ONLOn() && MM2ONLUserExpanded(self);
     if (MM2ONLOn() && MM2ONLIsStack(self)) {
-        // 直接按目标方向 setGrouped,不走 orig toggle:raw 状态与
-        // isGrouped 强制值不一致时 orig toggle 会翻反方向(点开无反应)。
         if (wasExpanded) MM2ONLClearExpanded(self);
         else { MM2ONLAllowExpansionBriefly(self); MM2ONLMarkExpanded(self); }
         if ([self respondsToSelector:NSSelectorFromString(@"setGrouped:animated:")]) {
@@ -660,6 +786,19 @@ static void MM2ONLToggle(id self, SEL _cmd) {
     if (MM2ONLOrigToggle) ((void (*)(id, SEL))MM2ONLOrigToggle)(self, _cmd);
 }
 static void MM2ONLTapExpand(id self, SEL _cmd, id req) {
+    if (MM2OSMajor() == 16) {
+        // 原版:!Allowed 且堆叠吞 orig;Allowed 标记+orig;均 hideSwipe
+        if (MM2ONLOn() && MM2ONLIsStack(self) && !MM2ONLExpansionAllowed(self)) {
+            MM2ONLHideSwipeActions(self);
+            return;
+        }
+        if (MM2ONLOn() && MM2ONLExpansionAllowed(self))
+            objc_setAssociatedObject(self, MM2ONL16Key, @YES,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (MM2ONLOrigTapExpand) ((void (*)(id, SEL, id))MM2ONLOrigTapExpand)(self, _cmd, req);
+        MM2ONLHideSwipeActions(self);
+        return;
+    }
     BOOL stack = MM2ONLOn() && MM2ONLIsStack(self);
     BOOL wasExpanded = stack && MM2ONLUserExpanded(self);
     if (stack && !wasExpanded) { MM2ONLAllowExpansionBriefly(self); MM2ONLMarkExpanded(self); }
@@ -676,17 +815,47 @@ static void MM2ONLTapExpand(id self, SEL _cmd, id req) {
     }
 }
 static BOOL MM2ONLShouldDefault(id self, SEL _cmd, id vc) {
+    if (MM2OSMajor() == 16) {
+        // 原版:Allowed+折叠视觉+expandAsync 成功才置标记返回 NO
+        if (MM2ONLOn() && MM2ONLExpansionAllowed(self) &&
+            MM2ONLIsCollapsedVisual(self) && MM2ONLExpandAsync(self, vc)) {
+            objc_setAssociatedObject(self, MM2ONLExpandedTapKey, @YES,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            __weak id weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                objc_setAssociatedObject(weakSelf, MM2ONLExpandedTapKey, nil,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            });
+            return NO;
+        }
+        return MM2ONLOrigShouldDefault
+            ? ((BOOL (*)(id, SEL, id))MM2ONLOrigShouldDefault)(self, _cmd, vc) : NO;
+    }
     if (MM2ONLOn() && MM2ONLLooksStacked(self) && !MM2ONLUserExpanded(self))
-        return NO; // 折叠堆叠点按先展开,不直接打开
+        return NO;
     return MM2ONLOrigShouldDefault
         ? ((BOOL (*)(id, SEL, id))MM2ONLOrigShouldDefault)(self, _cmd, vc) : NO;
 }
 static void MM2ONLHandleTapVC(id self, SEL _cmd, id vc) {
-    if (MM2ONLOn() &&
-        objc_getAssociatedObject(self, MM2ONLExpandedTapKey)) {
+    if (MM2OSMajor() == 16) {
+        // 原版:标记消费 -> expandAsync 吞 -> performDefault 吞 -> orig
+        if (MM2ONLOn() && objc_getAssociatedObject(self, MM2ONLExpandedTapKey)) {
+            objc_setAssociatedObject(self, MM2ONLExpandedTapKey, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
+        if (MM2ONLOn() && MM2ONLExpansionAllowed(self) &&
+            MM2ONLIsCollapsedVisual(self) && MM2ONLExpandAsync(self, vc))
+            return;
+        if (MM2ONLOn() && MM2ONLPerformDefaultForVC(self, vc)) return;
+        if (MM2ONLOrigHandleTapVC) ((void (*)(id, SEL, id))MM2ONLOrigHandleTapVC)(self, _cmd, vc);
+        return;
+    }
+    if (MM2ONLOn() && objc_getAssociatedObject(self, MM2ONLExpandedTapKey)) {
         objc_setAssociatedObject(self, MM2ONLExpandedTapKey, nil,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return; // 刚由堆叠点按展开,同一次点按不打开
+        return;
     }
     if (MM2ONLOn() && MM2ONLLooksStacked(self) && !MM2ONLUserExpanded(self)) {
         MM2ONLAllowExpansionBriefly(self);
@@ -702,27 +871,23 @@ static void MM2ONLHandleTapVC(id self, SEL _cmd, id vc) {
 }
 // iOS16 新增方法 onl_handleStackGroupTap: / iOS17 onl_handleHeaderControlTap:
 static void MM2ONLStackGroupTap(id self, SEL _cmd, id sender) {
-    // 原版:只展开折叠堆叠(已展开时点按走单条通知打开,不折叠);
-    // 置 ExpandedCollapsedStackTap 吞掉同一次点按的默认打开,0.3s 清除。
-    if (!MM2ONLOn() || !MM2ONLLooksStacked(self) || MM2ONLUserExpanded(self))
-        return;
-    MM2ONLAllowExpansionBriefly(self);
-    MM2ONLMarkExpanded(self);
-    objc_setAssociatedObject(self, MM2ONLExpandedTapKey, @YES,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    __weak id weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-        (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        objc_setAssociatedObject(weakSelf, MM2ONLExpandedTapKey, nil,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    });
-    if ([self respondsToSelector:NSSelectorFromString(@"setGrouped:animated:")]) {
-        @try { ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(
-            self, NSSelectorFromString(@"setGrouped:animated:"), NO, YES); }
-        @catch (__unused NSException *e) {}
+    // 原版:state==Ended -> tryExpand -> hitTest 找 cell performDefault
+    if (!MM2ONLOn()) return;
+    UIGestureRecognizer *g = [sender isKindOfClass:[UIGestureRecognizer class]]
+        ? sender : nil;
+    if (g && g.state != UIGestureRecognizerStateEnded) return;
+    if (MM2ONLTryExpand(self, nil)) return;
+    if (g && g.view) {
+        CGPoint p = [g locationInView:g.view];
+        UIView *hit = [g.view hitTest:p withEvent:nil];
+        Class cellCls = NSClassFromString(@"NCNotificationListCell");
+        for (UIView *v = hit; v; v = v.superview) {
+            if (cellCls && [v isKindOfClass:cellCls]) {
+                MM2ONLPerformDefault(self, v);
+                return;
+            }
+        }
     }
-    MM2ONLHideSwipeActions(self);
-    MM2ONLSyncGroup(self);
 }
 
 // ---- iOS17 呈现/列表 hook ----
@@ -851,61 +1016,43 @@ static void MM2ONLControlsTouches(id s, SEL c, NSSet *t, UIEvent *e) {
 }
 // iOS16 structured/shortlook tap
 static IMP MM2ONLOrigStructuredTap, MM2ONLOrigShortLookTap;
-static id MM2ONLGroupForRequest(id req) {
-    if (!req) return nil;
-    for (id group in [MM2ONLGroups allObjects]) {
-        id reqs = MM2Msg(group, NSSelectorFromString(@"orderedRequests"));
-        if ([reqs respondsToSelector:@selector(containsObject:)] &&
-            [reqs containsObject:req]) return group;
-    }
-    return nil;
-}
-static id MM2ONLGroupForComponent(id component) {
-    if (!component) return nil;
-    if (MM2ONLIsStack(component)) return component;
-    for (NSString *key in @[@"groupList", @"_groupList", @"_listComponent",
-                            @"listComponent", @"_component", @"component"]) {
-        id v = MM2KVC(component, @[key]);
-        if (v && MM2ONLIsStack(v)) return v;
-    }
-    id req = MM2KVC(component, @[@"notificationRequest",
-                                 @"_notificationRequest", @"request",
-                                 @"_request"]);
-    return MM2ONLGroupForRequest(req);
-}
-static BOOL MM2ONLExpandIfCollapsed(id group) {
-    if (!MM2ONLOn() || !group || !MM2ONLLooksStacked(group) ||
-        MM2ONLUserExpanded(group)) return NO;
-    MM2ONLAllowExpansionBriefly(group);
-    MM2ONLMarkExpanded(group);
-    if ([group respondsToSelector:NSSelectorFromString(@"setGrouped:animated:")]) {
-        @try { ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(
-            group, NSSelectorFromString(@"setGrouped:animated:"), NO, YES); }
-        @catch (__unused NSException *e) {}
-    }
-    MM2ONLHideSwipeActions(group);
-    MM2ONLSyncGroup(group);
-    id gv = MM2Ivar(group, "_groupListView");
-    if ([gv isKindOfClass:[UIView class]]) {
-        [(UIView *)gv setNeedsLayout];
-        [[(UIView *)gv superview] setNeedsLayout];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [(UIView *)gv layoutIfNeeded];
-            [[(UIView *)gv superview] layoutIfNeeded];
-        });
-    }
-    return YES;
+static id MM2ONLGroupFromDelegate(id obj) {
+    id d = MM2Msg(obj, NSSelectorFromString(@"delegate"));
+    Class cls = NSClassFromString(@"NCNotificationGroupList");
+    return (d && cls && [d isKindOfClass:cls]) ? d : nil;
 }
 static void MM2ONLStructuredTap(id self, SEL _cmd, id component) {
-    // 折叠堆叠点按先展开,不走 orig(shouldDefault=NO 时 orig 无反应)
-    if (MM2ONLExpandIfCollapsed(MM2ONLGroupForComponent(component))) return;
+    // 原版解析:component 本身/ListView dataSource/delegate/notificationGroups
+    id group = nil;
+    Class groupCls = NSClassFromString(@"NCNotificationGroupList");
+    if (component && groupCls && [component isKindOfClass:groupCls]) group = component;
+    if (!group) {
+        id ds = MM2Ivar(component, "_dataSource");
+        if (ds && groupCls && [ds isKindOfClass:groupCls]) group = ds;
+    }
+    if (!group) group = MM2ONLGroupFromDelegate(component);
+    if (!group) {
+        id req = MM2Msg(component, NSSelectorFromString(@"notificationRequest"));
+        id groups = MM2Msg(self, NSSelectorFromString(@"notificationGroups"));
+        SEL match = NSSelectorFromString(@"isGroupForNotificationRequest:");
+        if (req && [groups respondsToSelector:@selector(count)]) {
+            for (id g in groups) {
+                if ([g respondsToSelector:match] &&
+                    ((BOOL (*)(id, SEL, id))objc_msgSend)(g, match, req)) {
+                    group = g; break;
+                }
+            }
+        }
+    }
+    if (group && MM2ONLTryExpand(group, component)) return;
+    if (group && MM2ONLPerformDefaultForVC(group, component)) return;
     if (MM2ONLOrigStructuredTap)
         ((void (*)(id, SEL, id))MM2ONLOrigStructuredTap)(self, _cmd, component);
 }
 static void MM2ONLShortLookTap(id self, SEL _cmd, id view) {
-    id req = MM2KVC(self, @[@"notificationRequest", @"_notificationRequest",
-                            @"request", @"_request"]);
-    if (MM2ONLExpandIfCollapsed(MM2ONLGroupForRequest(req))) return;
+    id group = MM2ONLGroupFromDelegate(self);
+    if (group && MM2ONLTryExpand(group, nil)) return;
+    if (group && MM2ONLPerformDefaultForVC(group, self)) return;
     if (MM2ONLOrigShortLookTap) ((void (*)(id, SEL, id))MM2ONLOrigShortLookTap)(self, _cmd, view);
 }
 
@@ -947,8 +1094,9 @@ static void MM2InstallOneNotif(void) {
         }
         MM2ONLSwizzle("NCNotificationGroupList", "isGrouped",
                       (IMP)MM2ONLIsGrouped, &MM2ONLOrigIsGrouped);
-        MM2ONLSwizzle("NCNotificationGroupList", "insertNotificationRequest:",
-                      (IMP)MM2ONLInsert, &MM2ONLOrigInsert);
+        if (major != 16)
+            MM2ONLSwizzle("NCNotificationGroupList", "insertNotificationRequest:",
+                          (IMP)MM2ONLInsert, &MM2ONLOrigInsert);
         MM2ONLSwizzle("NCNotificationGroupList", "toggleGroupedState",
                       (IMP)MM2ONLToggle, &MM2ONLOrigToggle);
         MM2ONLSwizzle("NCNotificationGroupList", "_handleTapToExpandGroupForNotificationRequest:",
@@ -957,10 +1105,12 @@ static void MM2InstallOneNotif(void) {
                       (IMP)MM2ONLShouldDefault, &MM2ONLOrigShouldDefault);
         MM2ONLSwizzle("NCNotificationGroupList", "handleTapOnNotificationViewController:",
                       (IMP)MM2ONLHandleTapVC, &MM2ONLOrigHandleTapVC);
-        MM2ONLSwizzle("CSCombinedListViewController", "viewWillAppear:",
-                      (IMP)MM2ONLCombinedWillAppear, &MM2ONLOrigCombinedWillAppear);
-        MM2ONLSwizzle("CSCombinedListViewController", "viewDidAppear:",
-                      (IMP)MM2ONLCombinedDidAppear, &MM2ONLOrigCombinedDidAppear);
+        if (major != 16) {
+            MM2ONLSwizzle("CSCombinedListViewController", "viewWillAppear:",
+                          (IMP)MM2ONLCombinedWillAppear, &MM2ONLOrigCombinedWillAppear);
+            MM2ONLSwizzle("CSCombinedListViewController", "viewDidAppear:",
+                          (IMP)MM2ONLCombinedDidAppear, &MM2ONLOrigCombinedDidAppear);
+        }
     }
     if (major == 16) {
         MM2ONLSwizzle("NCNotificationMasterList", "setNotificationHistoryRevealed:",

@@ -28,6 +28,11 @@
 
 #pragma mark - 通用小工具
 
+static id MM2Ivar(id obj, const char *name) {
+    if (!obj || !name) return nil;
+    Ivar iv = class_getInstanceVariable(object_getClass(obj), name);
+    return iv ? object_getIvar(obj, iv) : nil;
+}
 static void MM2Dlopen(const char *path) {
     if (path) dlopen(path, RTLD_LAZY);
 }
@@ -451,37 +456,32 @@ static BOOL MM2IsRecording(id vc, BOOL *found) {
 static void MM2ApplyAspectFillRecursively(id obj);
 static BOOL mm2Aspect169Applied;
 static void MM2ApplyAspect169(id vc) {
-    if (!MM2CamOn()) { mm2Aspect169Applied = NO; return; }
-    // 不再进程内只应用一次:viewDidAppear 时 graph 未就绪会空转,
-    // 之后切模式仍是 4:3(真机实锤)。每次 appear/切模式都校正。
+    // camerafullscreen 原版:一次性标志,crop 已为2跳过,不恒调
+    if (!MM2CamOn() || mm2Aspect169Applied) return;
+    mm2Aspect169Applied = YES;
     @try {
         SEL getSel = NSSelectorFromString(@"photoModeAspectRatioCrop");
-        SEL setSel = NSSelectorFromString(
-            @"_handleUserChangedToAspectRatioCrop:");
+        SEL setSel = NSSelectorFromString(@"_handleUserChangedToAspectRatioCrop:");
         if (![vc respondsToSelector:setSel]) return;
-        NSInteger cur = 0;
+        NSInteger cur = -1;
         if ([vc respondsToSelector:getSel])
             cur = ((NSInteger (*)(id, SEL))objc_msgSend)(vc, getSel);
-        (void)cur; // getter 可能已是2但 UI/graph 仍4:3(不同步),恒调用强制刷新
-        ((void (*)(id, SEL, NSInteger))objc_msgSend)(vc, setSel, 2);
-        mm2Aspect169Applied = YES;
+        if (cur != 2)
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(vc, setSel, 2);
         MM2ApplyAspectFillRecursively(vc);
-        // graph 晚就绪时首调可能被吞,延迟再校正一次
-        __weak id weakVC = vc;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-            (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            id v = weakVC;
-            if (!v || !MM2CamOn()) return;
-            @try {
-                if ([v respondsToSelector:setSel])
-                    ((void (*)(id, SEL, NSInteger))objc_msgSend)(v, setSel, 2);
-                MM2ApplyAspectFillRecursively(v);
-            } @catch (__unused NSException *e) {}
-        });
     } @catch (__unused NSException *e) {}
 }
+static void MM2ApplyAspect169Delayed(id vc, NSTimeInterval delay) {
+    if (!MM2CamOn() || mm2Aspect169Applied) return;
+    __weak id weakVC = vc;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+        (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (weakVC) MM2ApplyAspect169(weakVC);
+    });
+}
 static void MM2ApplyAspectFillLayer(CALayer *layer, NSInteger depth) {
-    if (!layer || depth > 10) return;
+    (void)depth;
+    if (!layer) return;
     @try {
         SEL sel = NSSelectorFromString(@"setVideoGravity:");
         if ([layer respondsToSelector:sel]) {
@@ -489,28 +489,26 @@ static void MM2ApplyAspectFillLayer(CALayer *layer, NSInteger depth) {
                 ? @"AVLayerVideoGravityResizeAspectFill"
                 : @"AVLayerVideoGravityResizeAspect";
             ((void (*)(id, SEL, id))objc_msgSend)(layer, sel, gravity);
-            if (MM2CamOn() && layer.superlayer &&
-                CGRectGetWidth(layer.superlayer.bounds) > 1 &&
-                CGRectGetHeight(layer.superlayer.bounds) > 1)
-                layer.frame = layer.superlayer.bounds;
         }
-        for (CALayer *sub in [layer.sublayers copy])
-            MM2ApplyAspectFillLayer(sub, depth + 1);
     } @catch (__unused NSException *e) {}
 }
 static void MM2ApplyAspectFillRecursively(id obj) {
+    // 原版:只认类名精确 CAMVideoPreviewView,只改 videoPreviewLayer gravity
     if (!obj) return;
     @try {
-        if ([obj isKindOfClass:[UIView class]]) {
-            UIView *v = (UIView *)obj;
-            MM2ApplyAspectFillLayer(v.layer, 0);
-            for (UIView *sub in [v.subviews copy])
-                MM2ApplyAspectFillRecursively(sub);
-        } else if ([obj isKindOfClass:[CALayer class]]) {
-            MM2ApplyAspectFillLayer((CALayer *)obj, 0);
-        } else if ([obj isKindOfClass:[UIViewController class]]) {
+        if ([obj isKindOfClass:[UIViewController class]]) {
             MM2ApplyAspectFillRecursively([(UIViewController *)obj view]);
+            return;
         }
+        if (![obj isKindOfClass:[UIView class]]) return;
+        UIView *v = (UIView *)obj;
+        if ([NSStringFromClass([v class]) isEqualToString:@"CAMVideoPreviewView"]) {
+            id layer = MM2KVC(v, @[@"videoPreviewLayer", @"_videoPreviewLayer"]);
+            if ([layer isKindOfClass:[CALayer class]])
+                MM2ApplyAspectFillLayer(layer, 0);
+        }
+        for (UIView *sub in [v.subviews copy])
+            MM2ApplyAspectFillRecursively(sub);
     } @catch (__unused NSException *e) {}
 }
 static void MM2ApplyPreviewGravity(id videoPreviewView) {
@@ -518,8 +516,8 @@ static void MM2ApplyPreviewGravity(id videoPreviewView) {
     @try {
         id layer = MM2KVC(videoPreviewView,
                           @[@"videoPreviewLayer", @"_videoPreviewLayer"]);
-        if (layer) MM2ApplyAspectFillLayer(layer, 0);
-        MM2ApplyAspectFillRecursively(videoPreviewView);
+        if ([layer isKindOfClass:[CALayer class]])
+            MM2ApplyAspectFillLayer(layer, 0);
     } @catch (__unused NSException *e) {}
 }
 // 原版 camerafullscreen: setPrimaryCaptureRectAspectRatio:centerPoint:
@@ -552,7 +550,8 @@ static void MM2SetOverCaptureBool(id self, SEL _cmd, BOOL v) {
     IMP orig = MM2PrimaryOrig(self, key);
     if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, v);
 }
-static IMP camOrigPreviewVCUpdateAspect, camOrigViewfinderLayout;
+static IMP camOrigPreviewVCUpdateAspect, camOrigViewfinderLayout,
+    camOrigFullscreenLayout, camOrigViewWillDisappear;
 static void MM2PreviewVCUpdateAspect(id self, SEL _cmd) {
     if (camOrigPreviewVCUpdateAspect)
         ((void (*)(id, SEL))camOrigPreviewVCUpdateAspect)(self, _cmd);
@@ -563,13 +562,40 @@ static void MM2ViewfinderLayout(id self, SEL _cmd) {
         ((void (*)(id, SEL))camOrigViewfinderLayout)(self, _cmd);
     if (MM2CamOn()) MM2ApplyAspectFillRecursively(self);
 }
+static void MM2FullscreenLayout(id self, SEL _cmd) {
+    // camerafullscreen 原版 CAMFullscreenViewfinder layoutSubviews:
+    // 扩 __contentClippingContainer/__contentView 到 bounds,藏 __reticleView
+    if (camOrigFullscreenLayout)
+        ((void (*)(id, SEL))camOrigFullscreenLayout)(self, _cmd);
+    if (!MM2CamOn() || ![self isKindOfClass:[UIView class]]) return;
+    @try {
+        UIView *v = (UIView *)self;
+        id clip = MM2Ivar(self, "__contentClippingContainer");
+        if ([clip isKindOfClass:[UIView class]])
+            [(UIView *)clip setFrame:v.bounds];
+        id content = MM2Ivar(self, "__contentView");
+        if ([content isKindOfClass:[UIView class]]) {
+            CGRect b = [clip isKindOfClass:[UIView class]]
+                ? [(UIView *)clip bounds] : v.bounds;
+            [(UIView *)content setFrame:b];
+        }
+        id reticle = MM2Ivar(self, "__reticleView");
+        if ([reticle isKindOfClass:[UIView class]])
+            [(UIView *)reticle setHidden:YES];
+        MM2ApplyAspectFillRecursively(v);
+    } @catch (__unused NSException *e) {}
+}
 static void MM2HideReticleMasks(id reticle) {
-    if (!MM2CamOn() || !reticle) return;
+    if (!reticle) return;
+    BOOL hide = MM2CamOn();
     for (NSString *key in @[@"__topMaskingView", @"__bottomMaskingView"]) {
-        id mask = MM2KVC(reticle, @[key]);
+        id mask = MM2Ivar(reticle, key.UTF8String);
+        if (!mask) mask = MM2KVC(reticle, @[key]);
         if ([mask isKindOfClass:[UIView class]])
-            ((UIView *)mask).hidden = YES;
+            ((UIView *)mask).hidden = hide;
     }
+    if ([reticle isKindOfClass:[UIView class]])
+        ((UIView *)reticle).hidden = hide; // 原版藏 reticle 本身,关时恢复
 }
 static void MM2SetViewportFrame(id self, SEL _cmd, CGRect frame) {
     if (MM2CamOn() && [self isKindOfClass:[UIView class]])
@@ -729,8 +755,18 @@ static void MM2ElapsedUpdateText(id self, SEL _cmd) {
         NSString *text = [fmt stringFromDate:
             [NSDate dateWithTimeIntervalSince1970:elapsed]];
         id label = MM2KVC(self, @[@"timeLabel", @"_timeLabel", @"__timeLabel"]);
+        NSUInteger oldLen = [label respondsToSelector:@selector(text)]
+            ? [[label text] length] : 0;
         if (label && [label respondsToSelector:@selector(setText:)])
             ((void (*)(id, SEL, id))objc_msgSend)(label, @selector(setText:), text);
+        // 首次录像胶囊塌陷:短文本定宽后换12字符从不失效布局
+        if (label && oldLen != text.length &&
+            [self isKindOfClass:[UIView class]]) {
+            [(UIView *)self invalidateIntrinsicContentSize];
+            [(UIView *)self setNeedsLayout];
+            [[(UIView *)self superview] invalidateIntrinsicContentSize];
+            [[(UIView *)self superview] setNeedsLayout];
+        }
     } @catch (__unused NSException *e) {}
 }
 
@@ -747,7 +783,15 @@ static void MM2ElapsedStartTimer(id self, SEL _cmd) {
     }
     @try {
         [MM2ElapsedTimer(self) invalidate];
+        objc_setAssociatedObject(self, &mm2KeyElapsedPauseDate, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         MM2ElapsedSetStartDate(self, [NSDate date]);
+        MM2ElapsedUpdateText(self, NSSelectorFromString(@"_updateText"));
+        if ([self isKindOfClass:[UIView class]]) {
+            [(UIView *)self invalidateIntrinsicContentSize];
+            [(UIView *)self setNeedsLayout];
+            [[(UIView *)self superview] setNeedsLayout];
+        }
         SEL tickSel = NSSelectorFromString(@"_updateForTimer:");
         if (![self respondsToSelector:tickSel])
             tickSel = NSSelectorFromString(@"mm2ElapsedTick:");
@@ -1665,7 +1709,7 @@ static IMP camOrigAspectForMode, camOrigAspectForModeDevice, camOrigViewDidLoad;
 // pscamera 原版 _aspectRatioForMode: 全屏画幅;16:9 枚举2。
 // 只改 crop setter 时 graph 仍按旧画幅建(真机恒4:3),此处源头返回2。
 static NSInteger MM2AspectForMode(id self, SEL _cmd, NSInteger mode) {
-    if (MM2CamOn()) return 2;
+    if (MM2CamOn()) return 4; // pscamera 原版恒返回4(全屏),2是crop域枚举
     return camOrigAspectForMode
         ? ((NSInteger (*)(id, SEL, NSInteger))camOrigAspectForMode)(self, _cmd, mode) : 0;
 }
@@ -1677,20 +1721,14 @@ static NSInteger MM2AspectForModeDevice(id self, SEL _cmd, NSInteger mode, NSInt
 static void MM2CamViewDidLoad(id self, SEL _cmd) {
     if (camOrigViewDidLoad) ((void (*)(id, SEL))camOrigViewDidLoad)(self, _cmd);
     if (!MM2CamOn()) return;
-    // camerafullscreen 原版在 viewDidLoad 就应用默认16:9,appear 时 graph 已建好太晚
-    MM2ApplyAspect169(self);
-    __weak id weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        if (weakSelf && MM2CamOn()) MM2ApplyAspect169(weakSelf);
-    });
+    MM2ApplyAspect169Delayed(self, 0.25); // 原版 didLoad 后0.25s
 }
 static void MM2ViewDidAppear(id self, SEL _cmd, BOOL animated) {
     MMGateReload(); // 重开相机读最新开关,16:9 随总开关生效/恢复
     if (camOrigViewDidAppear)
         ((void (*)(id, SEL, BOOL))camOrigViewDidAppear)(self, _cmd, animated);
     if (!MM2CamOn()) { mm2Aspect169Applied = NO; return; }
-    MM2ApplyAspect169(self);
+    MM2ApplyAspect169Delayed(self, 0.1); // 原版 didAppear 后0.1s(仅未应用)
     MM2EnsureDoubleTap(self);
     MM2EnsurePauseButton(self, _cmd);
     MM2EnsureTapConfigGesture(self);
@@ -1703,7 +1741,12 @@ static void MM2ViewWillAppear(id self, SEL _cmd, BOOL animated) {
     MMGateReload();
     if (camOrigViewWillAppear)
         ((void (*)(id, SEL, BOOL))camOrigViewWillAppear)(self, _cmd, animated);
-    if (MM2CamOn()) MM2ApplyAspect169(self);
+    if (MM2CamOn()) MM2ApplyAspect169Delayed(self, 0.15);
+}
+static void MM2CamViewWillDisappear(id self, SEL _cmd, BOOL animated) {
+    if (camOrigViewWillDisappear)
+        ((void (*)(id, SEL, BOOL))camOrigViewWillDisappear)(self, _cmd, animated);
+    mm2Aspect169Applied = NO; // 原版 willDisappear 重置一次性标志
 }
 static void MM2ChangeMode(id self, SEL _cmd, NSInteger mode,
                           NSInteger device, BOOL animated) {
@@ -1711,7 +1754,7 @@ static void MM2ChangeMode(id self, SEL _cmd, NSInteger mode,
         ((void (*)(id, SEL, NSInteger, NSInteger, BOOL))camOrigChangeMode)
             (self, _cmd, mode, device, animated);
     if (MM2CamOn()) {
-        MM2ApplyAspect169(self);
+        // 原版 changeMode 不重调 crop
         MM2EnsurePauseButton(self, _cmd);
         MM2EnsureTapConfigGesture(self);
     }
@@ -1801,10 +1844,12 @@ static void MM2InstallCamera(void) {
     if (viewfinderView)
         MMSwizzle(viewfinderView, @selector(layoutSubviews),
                   (IMP)MM2ViewfinderLayout, &camOrigViewfinderLayout);
+    Class fullscreenView = objc_getClass("CAMFullscreenViewfinder");
+    if (fullscreenView)
+        MMSwizzle(fullscreenView, @selector(layoutSubviews),
+                  (IMP)MM2FullscreenLayout, &camOrigFullscreenLayout);
     if (!mm2PrimaryOrigs) mm2PrimaryOrigs = [NSMutableDictionary dictionary];
-    for (NSString *clsName in @[@"CAMPreviewView", @"CAMVideoPreviewView",
-                                @"AVCaptureVideoPreviewLayer",
-                                @"AVSpatialOverCaptureVideoPreviewLayer"]) {
+    for (NSString *clsName in @[@"AVSpatialOverCaptureVideoPreviewLayer"]) {
         Class c = objc_getClass(clsName.UTF8String);
         if (!c) continue;
         struct { NSString *sel; IMP imp; NSString *key; } hooks[] = {
@@ -1862,12 +1907,13 @@ static void MM2InstallCamera(void) {
               (IMP)MM2ViewDidAppear, &camOrigViewDidAppear);
     MMSwizzle(vc, @selector(viewWillAppear:),
               (IMP)MM2ViewWillAppear, &camOrigViewWillAppear);
+    MMSwizzle(vc, @selector(viewWillDisappear:),
+              (IMP)MM2CamViewWillDisappear, &camOrigViewWillDisappear);
     MMSwizzle(vc, @selector(viewDidLoad),
               (IMP)MM2CamViewDidLoad, &camOrigViewDidLoad);
     MMSwizzle(vc, NSSelectorFromString(@"_aspectRatioForMode:"),
               (IMP)MM2AspectForMode, &camOrigAspectForMode);
-    MMSwizzle(vc, NSSelectorFromString(@"_aspectRatioForMode:devicePosition:"),
-              (IMP)MM2AspectForModeDevice, &camOrigAspectForModeDevice);
+    // devicePosition 版两原包均无,不钩(臆测污染)
     MMSwizzle(vc, NSSelectorFromString(@"changeToMode:device:animated:"),
               (IMP)MM2ChangeMode, &camOrigChangeMode);
     MMSwizzle(vc, NSSelectorFromString(@"_startCapturingVideoWithRequest:"),
