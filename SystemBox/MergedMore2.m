@@ -729,9 +729,70 @@ static void MM2RelayoutCameraDelayed(id vc, NSTimeInterval delay) {
 // 该类可能不存在,取景器是 CAMViewfinderView,同一套
 // __contentClippingContainer/__contentView ivar。两类都装同一逻辑,
 // 否则 iOS16 全屏扩容器永不执行、预览恒4:3。
+// camerafullscreen 控件位置:顶部/底部控件与模式转盘纵向偏移
+// (-150..150,默认0)。原版在 layoutSubviews 内对 contentView
+// 子视图按上下半区加偏移、assoc 记录已施加量防累积,转盘单独
+// isa 换 CFModeDialContainer 钉住;此处等效:同一 assoc 记账,
+// 转盘(CAMModeDial/_modeDial)走转盘偏移不走底部偏移。
+static char mm2KeyAppliedOffset;
+static void MM2ApplyControlOffsets(id self) {
+    if (![self isKindOfClass:[UIView class]]) return;
+    @try {
+        UIView *v = (UIView *)self;
+        BOOL fs = MM2ShouldFullscreen();
+        double top = fs ? MMNumber(@"cameraTopOffset") : 0;
+        double bottom = fs ? MMNumber(@"cameraBottomOffset") : 0;
+        double dial = fs ? MMNumber(@"cameraModeDialOffset") : 0;
+        id content = MM2Ivar(self, "__contentView");
+        UIView *host = [content isKindOfClass:[UIView class]]
+            ? (UIView *)content : v;
+        id modeDial = mm2WeakVC ? MM2Ivar(mm2WeakVC, "_modeDial") : nil;
+        Class dialCls = objc_getClass("CAMModeDial");
+        CGFloat midY = CGRectGetHeight(v.bounds) / 2;
+        for (UIView *sub in host.subviews) {
+            if (sub == content || sub.hidden) continue;
+            NSString *cn = NSStringFromClass(object_getClass(sub));
+            if ([cn containsString:@"Preview"] ||
+                [cn containsString:@"Reticle"] ||
+                [cn containsString:@"Clipping"]) continue;
+            BOOL isDial = (modeDial && sub == modeDial) ||
+                (dialCls && [sub isKindOfClass:dialCls]);
+            CGRect f = sub.frame;
+            NSNumber *applied =
+                objc_getAssociatedObject(sub, &mm2KeyAppliedOffset);
+            double prev = applied ? applied.doubleValue : 0;
+            double baseMid = CGRectGetMidY(f) - prev;
+            double want = isDial ? dial
+                : (baseMid < midY ? top : bottom);
+            if (fabs(want - prev) < 0.01) continue;
+            f.origin.y += (CGFloat)(want - prev);
+            sub.frame = f;
+            objc_setAssociatedObject(sub, &mm2KeyAppliedOffset, @(want),
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        // 转盘不在 contentView 子树时单独处理
+        if ([modeDial isKindOfClass:[UIView class]] &&
+            [(UIView *)modeDial superview] != host) {
+            UIView *d = (UIView *)modeDial;
+            NSNumber *applied =
+                objc_getAssociatedObject(d, &mm2KeyAppliedOffset);
+            double prev = applied ? applied.doubleValue : 0;
+            if (fabs(dial - prev) >= 0.01) {
+                CGRect f = d.frame;
+                f.origin.y += (CGFloat)(dial - prev);
+                d.frame = f;
+                objc_setAssociatedObject(d, &mm2KeyAppliedOffset, @(dial),
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+    } @catch (__unused NSException *e) {}
+}
 static void MM2ExpandViewfinder(id self) {
     mm2WeakView = self;
-    if (!MM2ShouldFullscreen() || ![self isKindOfClass:[UIView class]]) return;
+    if (!MM2ShouldFullscreen() || ![self isKindOfClass:[UIView class]]) {
+        MM2ApplyControlOffsets(self); // 关全屏时 want=0 还原偏移
+        return;
+    }
     @try {
         UIView *v = (UIView *)self;
         id clip = MM2Ivar(self, "__contentClippingContainer");
@@ -747,6 +808,7 @@ static void MM2ExpandViewfinder(id self) {
         if ([reticle isKindOfClass:[UIView class]])
             [(UIView *)reticle setHidden:YES];
         MM2ApplyAspectFillRecursively(v);
+        MM2ApplyControlOffsets(self);
     } @catch (__unused NSException *e) {}
 }
 static void MM2ViewfinderLayout(id self, SEL _cmd) {

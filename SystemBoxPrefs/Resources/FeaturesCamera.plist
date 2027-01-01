@@ -160,6 +160,66 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
+			<string>全屏相机控件纵向位置偏移，0为原位，正数下移、负数上移；改后重开相机生效。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>0</real>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>cameraTopOffset</string>
+			<key>label</key>
+			<string>顶部控件偏移</string>
+			<key>min</key>
+			<real>-150</real>
+			<key>max</key>
+			<real>150</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>0</real>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>cameraBottomOffset</string>
+			<key>label</key>
+			<string>底部控件偏移</string>
+			<key>min</key>
+			<real>-150</real>
+			<key>max</key>
+			<real>150</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>0</real>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>cameraModeDialOffset</string>
+			<key>label</key>
+			<string>模式转盘偏移</string>
+			<key>min</key>
+			<real>-150</real>
+			<key>max</key>
+			<real>150</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
 			<string>锁定当前物理镜头、禁用自动微距，过近失焦时提示；变焦条上推可临时解锁。</string>
 		</dict>
 		<dict>

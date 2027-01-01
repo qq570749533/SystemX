@@ -166,6 +166,15 @@ static BOOL MMGateLookup(NSString *key, BOOL defaultOn) {
 void MMGateReload(void) { MMReloadGates(); }
 BOOL MMOn(NSString *key) { return MMGateLookup(key, YES); }
 BOOL MMOnDefaultOff(NSString *key) { return MMGateLookup(key, NO); }
+double MMNumber(NSString *key) {
+    if (!mmGateLock) MMReloadGates();
+    [mmGateLock lock];
+    id v = mmPrefsDict ? mmPrefsDict[key] : nil;
+    double r = ([v isKindOfClass:[NSNumber class]] ||
+                [v isKindOfClass:[NSString class]]) ? [v doubleValue] : 0;
+    [mmGateLock unlock];
+    return r;
+}
 
 static void MMCallOptionalInstalls(void) {
     if (MMInstallMore2) MMInstallMore2();
