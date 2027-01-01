@@ -13,6 +13,7 @@
 #import <math.h>
 #import <string.h>
 #import <dlfcn.h>
+#import <notify.h>
 #import "MergedMore.h"
 
 #pragma mark - 通用小工具
@@ -136,17 +137,38 @@ static BOOL mm3IsRenderer = NO; // chronod / WidgetRenderer-*
 
 static void MM3WidgetRestoreAll(void);
 static void MM3WidgetScheduleRestore(BOOL force);
+// renderer/chronod 沙盒读到的偏好字典可能是残留 jbroot 旧文件显式
+// @YES,字典优先会盖掉设置页发布的显式关(state=1),全关仍透明。
+// 小组件三键:notify 显式关一票否决;显式开仍以字典为准(防旧 state)。
+static BOOL MM3NotifyExplicitOff(NSString *key) {
+    static NSMutableDictionary<NSString *, NSNumber *> *tokens;
+    if (!tokens) tokens = [NSMutableDictionary dictionary];
+    int token = tokens[key] ? tokens[key].intValue : -1;
+    if (token == -1) {
+        NSString *name = [@"com.systembox.gate." stringByAppendingString:key];
+        if (notify_register_check(name.UTF8String, &token) != NOTIFY_STATUS_OK)
+            token = -1;
+        if (token != -1) tokens[key] = @(token);
+    }
+    uint64_t state = 0;
+    return token != -1 &&
+           notify_get_state(token, &state) == NOTIFY_STATUS_OK && state == 1;
+}
 static void MM3RefreshCaches(void) {
     BOOL wasOn = mm3CacheWidgetOn;
-    mm3CacheWidgetOn = MMOn(@"removeWidgetBGEnabled");
-    mm3CacheWidgetMaterialOn = MMOnDefaultOff(@"removeWidgetBGMaterialEnabled");
-    mm3CacheWidgetDarkOn = MMOnDefaultOff(@"removeWidgetBGDarkEnabled");
+    mm3CacheWidgetOn = MMOn(@"removeWidgetBGEnabled") &&
+                       !MM3NotifyExplicitOff(@"removeWidgetBGEnabled");
+    mm3CacheWidgetMaterialOn =
+        MMOnDefaultOff(@"removeWidgetBGMaterialEnabled") &&
+        !MM3NotifyExplicitOff(@"removeWidgetBGMaterialEnabled");
+    mm3CacheWidgetDarkOn = MMOnDefaultOff(@"removeWidgetBGDarkEnabled") &&
+                           !MM3NotifyExplicitOff(@"removeWidgetBGDarkEnabled");
     // 关时主动还原,不能只认开->关跳变:注销不重启 chronod/
     // WidgetRenderer,新 SpringBoard 进程 host 注册表为空、ctor 时
     // 窗口/host 尚未创建,跳变那一次还原扫不到任何东西;已渲染的
     // 透明快照也不会自己失效。关状态下每次刷新都排一次节流还原,
     // host 出现(viewWillAppear)时再强制扫一遍。
-    if (!mm3CacheWidgetOn) MM3WidgetScheduleRestore(wasOn);
+    if (!mm3CacheWidgetOn) MM3WidgetScheduleRestore(YES);
 }
 
 #pragma mark - 1. 相册视频进度条(slideshowProgressEnabled)
@@ -933,6 +955,16 @@ static void MM3WidgetRestoreAlphaTree(UIView *view) {
     [view setNeedsDisplay];
     for (UIView *sub in view.subviews) MM3WidgetRestoreAlphaTree(sub);
 }
+// 注销后新 SpringBoard 进程关联标记全丢,此前 alpha 置 0 的材质/
+// effect 视图若被系统复用仍是 0 且无标记可认:host 子树内 alpha==0
+// 的 MTMaterialView/UIVisualEffectView 一并恢复(原生不应为 0)。
+static void MM3WidgetRestoreMaterialAlpha(UIView *view) {
+    if (view.alpha == 0.0 &&
+        ([view isKindOfClass:[UIVisualEffectView class]] ||
+         MM3IsKind(view, "MTMaterialView")))
+        view.alpha = 1.0;
+    for (UIView *sub in view.subviews) MM3WidgetRestoreMaterialAlpha(sub);
+}
 static BOOL MM3WidgetIsHostVC(id vc) {
     NSString *name = NSStringFromClass([vc class]);
     return [name containsString:@"CHUISAvocadoHostViewController"] ||
@@ -954,6 +986,23 @@ static void MM3WidgetCollectHosts(id vc, NSMutableSet *out, int depth) {
     MM3WidgetCollectHosts(MM3Prop(vc, @"presentedViewController"), out,
                           depth + 1);
 }
+// host VC 未必在 rootVC 子 VC 链上(桌面小组件挂 icon list 视图层级):
+// 遍历窗口视图树,沿 responder 链找 host VC。
+static void MM3WidgetCollectHostsFromView(UIView *view, NSMutableSet *out,
+                                          int depth) {
+    if (!view || depth > 24) return;
+    for (UIResponder *r = view; r; r = r.nextResponder) {
+        if ([r isKindOfClass:[UIViewController class]] &&
+            MM3WidgetIsHostVC(r)) {
+            [out addObject:r];
+            MM3WidgetRegisterHost(r);
+            break;
+        }
+        if ([r isKindOfClass:[UIWindow class]]) break;
+    }
+    for (UIView *sub in view.subviews)
+        MM3WidgetCollectHostsFromView(sub, out, depth + 1);
+}
 // 关:还原 alpha/背景色/窗口深色,重刷 host 材质与持久快照,逼重绘。
 // host 不靠注册表:注销后新进程注册表为空,遍历窗口 VC 树现找;
 // 材质/快照更新在关状态下 hook 直通 orig,不会被自己吞掉。
@@ -967,6 +1016,7 @@ static void MM3WidgetRestoreAll(void) {
                 win, @selector(setOverrideUserInterfaceStyle:), 0);
         MM3WidgetRestoreAlphaTree(win);
         MM3WidgetCollectHosts(win.rootViewController, hosts, 0);
+        MM3WidgetCollectHostsFromView(win, hosts, 0);
     }
     // 快照强制重刷节流按 host 计:IfNecessary 可能因快照已存在而跳过,
     // 必须直调 _updatePersistedSnapshotContent 才换掉透明快照。
@@ -983,7 +1033,10 @@ static void MM3WidgetRestoreAll(void) {
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         for (NSString *name in @[@"_updateBackgroundMaterialAndColor",
                                  @"_updatePersistedSnapshotContentIfNecessary",
-                                 @"_updatePersistedSnapshotContent"]) {
+                                 @"_updatePersistedSnapshotContent",
+                                 @"updatePersistedSnapshotContent",
+                                 @"_invalidatePersistedSnapshot",
+                                 @"invalidateSnapshot"]) {
             if (!snapshotDue &&
                 [name isEqualToString:@"_updatePersistedSnapshotContent"])
                 continue;
@@ -994,8 +1047,10 @@ static void MM3WidgetRestoreAll(void) {
         UIView *view = MM3Prop(vc, @"view");
         if ([view isKindOfClass:[UIView class]]) {
             MM3WidgetRestoreAlphaTree(view);
+            MM3WidgetRestoreMaterialAlpha(view);
             [view setNeedsLayout];
             [view setNeedsDisplay];
+            [view layoutIfNeeded];
         }
     }
 }
@@ -1007,6 +1062,7 @@ static void MM3WidgetScheduleRestore(BOOL force) {
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (!force && pending && (now - lastScheduled) < 1.0) return;
     if (!force && (now - lastScheduled) < 3.0) return;
+    if (force && pending && (now - lastScheduled) < 2.0) return;
     lastScheduled = now;
     pending = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -1591,9 +1647,9 @@ static void MM3NotesViewDidAppear(id self, SEL _cmd, BOOL animated) {
     MM3NotesManager *mgr = [MM3NotesManager shared];
     if (editor && [mgr featureOn] && mgr.locked) {
         NSString *noteID = MM3NotesNoteID(self);
-        if (mgr.releasedNoteID && noteID &&
+        if (!noteID || !mgr.releasedNoteID ||
             ![mgr.releasedNoteID isEqualToString:noteID])
-            mgr.releasedCurrentNote = NO; // 换了一篇,放行不跟随
+            mgr.releasedCurrentNote = NO; // ID 取不到也清,防放行串篇
         if (mgr.releasedNoteID && noteID &&
             [mgr.releasedNoteID isEqualToString:noteID])
             mgr.releasedCurrentNote = YES;
@@ -1850,8 +1906,16 @@ static BOOL MM3SwipeBlocked(id keyboard) {
 // 新增到 UIKeyboardImpl 的方法(SS_KeyboardGestureDidPan:)。
 static void MM3KeyboardGestureDidPan(id self, SEL _cmd,
                                      UIPanGestureRecognizer *pan) {
-    if (!MMOn(@"swipeSelectionEnabled")) return; // 开关关入口早退
     UIGestureRecognizerState state = pan.state;
+    if (!MMOn(@"swipeSelectionEnabled")) {
+        if (state == UIGestureRecognizerStateEnded ||
+            state == UIGestureRecognizerStateCancelled ||
+            state == UIGestureRecognizerStateFailed) {
+            mm3SwipePanActive = NO;
+            mm3SwipeDeleteSelecting = NO;
+        }
+        return; // 开关关入口早退(结束态仍清理,防状态泄漏)
+    }
     if (state == UIGestureRecognizerStateEnded ||
         state == UIGestureRecognizerStateCancelled ||
         state == UIGestureRecognizerStateFailed) {
@@ -2086,10 +2150,10 @@ void MMInstallMore3(void) {
         NSString *processName = [NSProcessInfo processInfo].processName ?: @"";
         mm3IsSpringBoard = [bundleID isEqualToString:@"com.apple.springboard"];
         mm3IsRenderer =
-            [bundleID isEqualToString:@"com.apple.chronod"] ||
-            [bundleID hasPrefix:@"com.apple.chrono.WidgetRenderer-"] ||
-            [bundleID hasPrefix:@"com.apple.chronod.WidgetRenderer-"] ||
-            [processName hasPrefix:@"WidgetRenderer-"];
+            [bundleID containsString:@"chronod"] ||
+            [bundleID containsString:@"WidgetRenderer"] ||
+            [processName isEqualToString:@"chronod"] ||
+            [processName containsString:@"WidgetRenderer"];
         BOOL isApp = [[NSBundle mainBundle].bundlePath hasSuffix:@".app"];
 
         if ([bundleID isEqualToString:@"com.apple.mobileslideshow"])
@@ -2149,7 +2213,14 @@ __attribute__((constructor)) static void MM3Init(void) {
         // 延迟重试安装,MMInstallMore3 幂等。
         NSString *bundleID = MMBundleID() ?:
             [NSBundle mainBundle].bundleIdentifier ?: @"";
-        BOOL relevant = mm3IsSpringBoard || mm3IsRenderer ||
+        // mm3Is* 在 MMInstallMore3 才赋值,ctor 时恒 NO:按 bundle/进程名现判,
+        // 否则 chronod/renderer 无延迟重试,私有类晚加载补装不到。
+        NSString *procName = [NSProcessInfo processInfo].processName ?: @"";
+        BOOL relevant = [bundleID isEqualToString:@"com.apple.springboard"] ||
+            [bundleID containsString:@"chronod"] ||
+            [bundleID containsString:@"WidgetRenderer"] ||
+            [procName isEqualToString:@"chronod"] ||
+            [procName containsString:@"WidgetRenderer"] ||
             [bundleID isEqualToString:@"com.apple.mobileslideshow"] ||
             [bundleID isEqualToString:@"com.apple.mobilenotes"] ||
             [[NSBundle mainBundle].bundlePath hasSuffix:@".app"];

@@ -552,8 +552,16 @@ static void MMAlertDidAppear(id self, SEL _cmd, BOOL animated) {
     if (mmOrigAlertDidAppear)
         ((void (*)(id, SEL, BOOL))mmOrigAlertDidAppear)(self, _cmd, animated);
     UIAlertAction *first = nil;
-    if (!MMOn(@"allowNetworkEnabled") || !MMIsNetworkAlert(self, &first))
+    if (!MMOn(@"allowNetworkEnabled") || !MMIsNetworkAlert(self, &first)) {
+        // willAppear 已藏、didAppear 时开关关/不命中:恢复可见,防隐形模态挡屏
+        SEL unhide = NSSelectorFromString(@"_setHidden:");
+        if ([self respondsToSelector:unhide])
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(self, unhide, NO);
+        UIView *view = [(UIViewController *)self viewIfLoaded];
+        view.hidden = NO;
+        view.alpha = 1;
         return;
+    }
     SEL sel = NSSelectorFromString(@"_dismissAnimated:triggeringAction:");
     if (![self respondsToSelector:sel]) {
         SEL unhide = NSSelectorFromString(@"_setHidden:");
@@ -569,7 +577,14 @@ static void MMAlertDidAppear(id self, SEL _cmd, BOOL animated) {
         // 传 @NO 实际是指针非空=YES,此处选无动画,待真机验证。
         ((void (*)(id, SEL, BOOL, UIAlertAction *))objc_msgSend)
             (self, sel, NO, first);
-    } @catch (__unused NSException *e) {}
+    } @catch (__unused NSException *e) {
+        SEL unhide = NSSelectorFromString(@"_setHidden:");
+        if ([self respondsToSelector:unhide])
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(self, unhide, NO);
+        UIView *view = [(UIViewController *)self viewIfLoaded];
+        view.hidden = NO;
+        view.alpha = 1;
+    }
 }
 static BOOL mmNetworkAlertInstalled;
 static void MMInstallNetworkAlert(void) {

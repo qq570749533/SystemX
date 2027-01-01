@@ -1011,6 +1011,11 @@ static id MM2ONLGroupFromDelegate(id obj) {
     return (d && cls && [d isKindOfClass:cls]) ? d : nil;
 }
 static void MM2ONLStructuredTap(id self, SEL _cmd, id component) {
+    if (!MM2ONLOn()) { // 关时走 orig,不拦截点按
+        if (MM2ONLOrigStructuredTap)
+            ((void (*)(id, SEL, id))MM2ONLOrigStructuredTap)(self, _cmd, component);
+        return;
+    }
     // 原版解析:component 本身/ListView dataSource/delegate/notificationGroups
     id group = nil;
     Class groupCls = NSClassFromString(@"NCNotificationGroupList");
@@ -1039,6 +1044,10 @@ static void MM2ONLStructuredTap(id self, SEL _cmd, id component) {
         ((void (*)(id, SEL, id))MM2ONLOrigStructuredTap)(self, _cmd, component);
 }
 static void MM2ONLShortLookTap(id self, SEL _cmd, id view) {
+    if (!MM2ONLOn()) { // 关时走 orig,不拦截点按
+        if (MM2ONLOrigShortLookTap) ((void (*)(id, SEL, id))MM2ONLOrigShortLookTap)(self, _cmd, view);
+        return;
+    }
     id group = MM2ONLGroupFromDelegate(self);
     if (group && MM2ONLTryExpand(group, nil)) return;
     if (group && MM2ONLPerformDefaultForVC(group, self)) return;

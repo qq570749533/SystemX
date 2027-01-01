@@ -525,7 +525,7 @@ static void SBMirrorPrefsToDomain(NSDictionary *d) {
         kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
     if (domainKeys) {
         for (NSString *key in (__bridge NSArray *)domainKeys)
-            if (!filtered[key]) [keysToRemove addObject:key];
+            if (!filtered[key] && ![key isEqualToString:@"autoLockPrevMaxInactivity"]) [keysToRemove addObject:key]; // autoLockPrev 只存域,prune 删掉关自动锁定不恢复原值
         CFRelease(domainKeys);
     }
     CFPreferencesSetMultiple((__bridge CFDictionaryRef)filtered,
@@ -1011,6 +1011,7 @@ NSArray *SBOpenProtectionShortcutItems(NSArray *items, id iconView) {
 // SBHandleOpenProtectionShortcutItem 0x3dd4c(1288B)：近似。
 // 命中本插件条目时翻转 plist 中该 key 并写回，返回 YES 表示已处理。
 BOOL SBHandleOpenProtectionShortcutItem(id item, id iconView) {
+    if (!sb_disableOpenProtection) return NO; // 功能关时旧条目不翻转状态
     if (!SBXIsOpenProtectionItem(item)) return NO;
     NSString *key = SBOpenProtectionKeyForIconView(iconView);
     if (![key length]) return YES;
@@ -4566,10 +4567,10 @@ static void SBXInstallSearchAccessoryHooks(void) {
     SBXSwizzleOwn(cls, @selector(hitTest:withEvent:),
                   (IMP)sbx_accessoryHitTest, &sbx_origAccessoryHitTest);
     Class pcCls = NSClassFromString(@"SBIconListPageControl");
-    if (pcCls)
-        SBXSwizzleOwn(pcCls, NSSelectorFromString(@"setActsAsButton:"),
-                      (IMP)sbx_pageControlSetActsAsButton,
-                      &sbx_origPageControlActsAsButton);
+    if (!pcCls) return; // 类晚加载:不标记已装,下次补装重试
+    SBXSwizzleOwn(pcCls, NSSelectorFromString(@"setActsAsButton:"),
+                  (IMP)sbx_pageControlSetActsAsButton,
+                  &sbx_origPageControlActsAsButton);
     sbx_searchAccessoryHooksInstalled = YES;
     NSLog(@"[SystemBox] search accessory hooks installed");
 }

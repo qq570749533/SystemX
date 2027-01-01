@@ -222,7 +222,7 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
             kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
         if (domainKeys) {
             for (NSString *key in (__bridge NSArray *)domainKeys)
-                if (!prefs[key]) [keysToRemove addObject:key];
+             if (!prefs[key] && ![key isEqualToString:@"autoLockPrevMaxInactivity"]) [keysToRemove addObject:key]; // autoLockPrev 只存域,prune 删掉关自动锁定不恢复原值
             CFRelease(domainKeys);
         }
         CFPreferencesSetMultiple((__bridge CFDictionaryRef)prefs,
