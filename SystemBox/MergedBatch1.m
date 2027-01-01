@@ -604,8 +604,8 @@ static void B1InstallTouch(void) {
 // 原版无偏好,常开:信号/Wi-Fi/双卡视图上叠加自绘 iOS27 字形图,
 // 隐藏原生条/弧;电池强制 showsPercentage 并按 body/pin 色改百分比
 // 文字色。iOS16 走 _UIStatusBar* 类,iOS17+ 走 STUIStatusBar* 类,
-// 电池 _UIBatteryView 两者都装。字形为近似重绘(原版是描摹贝塞尔
-// 路径),颜色/格数/隐藏与还原逻辑照原版。
+// 电池 _UIBatteryView 两者都装。字形几何照原版描摹贝塞尔参数逆向
+// 还原,颜色/格数/隐藏与还原逻辑照原版。
 
 static const void *kB1OverlayKey = &kB1OverlayKey;
 static const void *kB1ActiveColorKey = &kB1ActiveColorKey;
@@ -675,22 +675,41 @@ static UIColor *B1SignalColor(UIView *view) {
                ? [UIColor blackColor]
                : [UIColor whiteColor];
 }
-static void B1DrawBars(CGContextRef ctx, CGRect rect, NSInteger active,
-                       NSInteger total) {
-    CGFloat gap = rect.size.width * 0.06;
-    CGFloat bw = (rect.size.width - gap * (total - 1)) / total;
-    for (NSInteger i = 0; i < total; i++) {
-        CGFloat h = rect.size.height * (0.32 + 0.68 * (i + 1) / total);
-        CGRect bar = CGRectMake(rect.origin.x + i * (bw + gap),
-                                rect.origin.y + rect.size.height - h, bw, h);
-        CGFloat alpha = i < active ? 1.0 : 0.26; // 原版未激活 alpha
-        CGContextSetRGBFillColor(ctx, 1, 1, 1, alpha);
-        CGPathRef path = CGPathCreateWithRoundedRect(
-            bar, MIN(bw / 2, 2.0), MIN(bw / 2, 2.0), NULL);
-        CGContextAddPath(ctx, path);
-        CGContextFillPath(ctx);
-        CGPathRelease(path);
-    }
+// 字形几何照原版 iOS27StatusBar 1.4.0 逆向参数(设计画布坐标):
+// 蜂窝 72x54,单卡 SingleSIM 高柱/双卡上排 Cellular 短柱+下排
+// Cellular2 等高小柱,柱宽 12.8、圆角 6.4、未激活 alpha 0.26;
+// Wi-Fi 67x50,两道贝塞尔弧(线宽 12.8/9.0)+贝塞尔圆点,
+// 未激活 alpha 0.4。旧版近似重绘(等比柱高/三道圆弧)与原版
+// 差别大:双卡下排应等高、Wi-Fi 应两道弧。
+static void B1DrawBar(CGContextRef ctx, CGFloat x, CGFloat y, CGFloat h,
+                      CGFloat alpha) {
+    CGContextSetRGBFillColor(ctx, 1, 1, 1, alpha);
+    CGPathRef path = CGPathCreateWithRoundedRect(
+        CGRectMake(x, y, 12.8, h), 6.4, 6.4, NULL);
+    CGContextAddPath(ctx, path);
+    CGContextFillPath(ctx);
+    CGPathRelease(path);
+}
+static void B1DrawCellularRow(CGContextRef ctx, NSInteger active,
+                              const CGFloat *ys, const CGFloat *hs) {
+    static const CGFloat xs[4] = {-2.95, 18.0, 40.45, 62.15};
+    for (NSInteger i = 0; i < 4; i++)
+        B1DrawBar(ctx, xs[i], ys[i], hs[i], i < active ? 1.0 : 0.26);
+}
+static void B1DrawWifiArc(CGContextRef ctx, CGFloat x0, CGFloat y0,
+                          CGFloat c1x, CGFloat c1y, CGFloat c2x,
+                          CGFloat c2y, CGFloat topY, CGFloat lineWidth,
+                          CGFloat alpha) {
+    CGContextSetRGBStrokeColor(ctx, 1, 1, 1, alpha);
+    CGContextSetLineWidth(ctx, lineWidth);
+    CGContextSetLineCap(ctx, kCGLineCapRound);
+    CGContextSetLineJoin(ctx, kCGLineJoinRound);
+    CGContextBeginPath(ctx);
+    CGContextMoveToPoint(ctx, x0, y0);
+    CGContextAddCurveToPoint(ctx, c1x, c1y, c2x, c2y, 33.5, topY);
+    CGContextAddCurveToPoint(ctx, 67.0 - c2x, c2y, 67.0 - c1x, c1y,
+                             67.0 - x0, y0);
+    CGContextStrokePath(ctx);
 }
 static UIImage *B1GlyphImage(NSInteger kind, NSInteger active,
                              NSInteger active2, CGSize size) {
@@ -699,34 +718,53 @@ static UIImage *B1GlyphImage(NSInteger kind, NSInteger active,
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     if (!ctx) { UIGraphicsEndImageContext(); return nil; }
     CGContextSetShouldAntialias(ctx, YES);
-    if (kind == 1) { // Wi-Fi:三道弧 + 圆点,active 0..3
-        CGPoint center = CGPointMake(size.width / 2, size.height * 0.92);
-        CGFloat maxR = MIN(size.width * 0.48, size.height * 0.88);
-        CGContextSetLineCap(ctx, kCGLineCapRound);
-        for (NSInteger i = 0; i < 3; i++) {
-            CGFloat r = maxR * (0.38 + 0.31 * i);
-            CGFloat alpha = i < active ? 1.0 : 0.26;
-            CGContextSetRGBStrokeColor(ctx, 1, 1, 1, alpha);
-            CGContextSetLineWidth(ctx, MAX(size.height * 0.13, 1.0));
-            CGContextBeginPath(ctx);
-            CGContextAddArc(ctx, center.x, center.y, r,
-                            M_PI * 1.22, M_PI * 1.78, NO);
-            CGContextStrokePath(ctx);
-        }
-        CGContextSetRGBFillColor(ctx, 1, 1, 1, active > 0 ? 1.0 : 0.26);
-        CGFloat dot = MAX(size.height * 0.09, 1.0);
-        CGContextFillEllipseInRect(ctx, CGRectMake(center.x - dot,
-                                                   center.y - dot,
-                                                   dot * 2, dot * 2));
-    } else if (kind == 3) { // 双卡:上下两排小格
-        CGFloat rowH = size.height * 0.44;
-        B1DrawBars(ctx, CGRectMake(0, 0, size.width, rowH), active, 4);
-        B1DrawBars(ctx, CGRectMake(0, size.height - rowH, size.width, rowH),
-                   active2, 4);
+    CGContextSetAllowsAntialiasing(ctx, YES);
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    if (kind == 1) { // Wi-Fi:两道弧 + 圆点,active 0..3
+        // 原版图 (w+1.5)x(h+2) 居中贴回 w x h,等效变换如下
+        CGContextScaleCTM(ctx, size.width / (size.width + 1.5),
+                          size.height / (size.height + 2.0));
+        CGContextTranslateCTM(ctx, 0.75, 1.0);
+        CGContextScaleCTM(ctx, size.width / 67.0, size.height / 50.0);
+        B1DrawWifiArc(ctx, 5.4, 15.9, 12.7, 8.9, 22.9, 5.35, 5.35,
+                      12.8, active == 3 ? 1.0 : 0.4);
+        B1DrawWifiArc(ctx, 16.73, 27.85, 21.3, 24.8, 26.6, 22.4, 22.4,
+                      9.0, active > 1 ? 1.0 : 0.4);
+        CGContextSetRGBFillColor(ctx, 1, 1, 1, active == 0 ? 0.4 : 1.0);
+        CGContextBeginPath(ctx);
+        CGContextMoveToPoint(ctx, 33.5, 35.65);
+        CGContextAddCurveToPoint(ctx, 28.53875, 35.65, 24.05, 38.3575,
+                                 24.05, 41.35);
+        CGContextAddCurveToPoint(ctx, 24.05, 42.4, 29.41, 49.15,
+                                 33.5, 49.65);
+        CGContextAddCurveToPoint(ctx, 37.59, 49.15, 42.95, 42.4,
+                                 42.95, 41.35);
+        CGContextAddCurveToPoint(ctx, 42.95, 38.3575, 38.46125, 35.65,
+                                 33.5, 35.65);
+        CGContextClosePath(ctx);
+        CGContextFillPath(ctx);
     } else {
-        B1DrawBars(ctx, CGRectMake(0, size.height * 0.08, size.width,
-                                   size.height * 0.92),
-                   active, 4);
+        // 蜂窝/双卡:原版把字形尺寸钳到 4:3 并居中,图 (w+2.5)x(h+2)
+        CGFloat w = size.width, h = size.height;
+        if (w / h > 4.0 / 3.0) w = h * 4.0 / 3.0;
+        else h = w * 3.0 / 4.0;
+        CGContextTranslateCTM(ctx, (size.width - w) / 2,
+                              (size.height - h) / 2);
+        CGContextScaleCTM(ctx, w / (w + 2.5), h / (h + 2.0));
+        CGContextTranslateCTM(ctx, 1.25, 1.0);
+        CGContextScaleCTM(ctx, w / 72.0, h / 54.0);
+        if (kind == 3) { // 双卡:上排短柱 + 下排等高小柱
+            static const CGFloat topY[4] = {16.3, 11.7, 5.9, 0.7};
+            static const CGFloat topH[4] = {17.3, 21.9, 27.7, 32.9};
+            static const CGFloat botY[4] = {38.8, 38.8, 38.8, 38.8};
+            static const CGFloat botH[4] = {14.7, 14.7, 14.7, 14.7};
+            B1DrawCellularRow(ctx, active, topY, topH);
+            B1DrawCellularRow(ctx, active2, botY, botH);
+        } else { // 单卡高柱
+            static const CGFloat ys[4] = {29.0, 22.0, 13.0, 5.0};
+            static const CGFloat hs[4] = {22.0, 29.0, 38.0, 46.0};
+            B1DrawCellularRow(ctx, active, ys, hs);
+        }
     }
     UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
