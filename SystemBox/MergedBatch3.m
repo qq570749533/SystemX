@@ -359,7 +359,6 @@ static void B3ExactUpdateLabel(id self) {
     if (!date || style != 1) return;
     UILabel *label = B3IvarId(self, "_dateLabel");
     if (!label) return;
-    const float affectTime = 10.0f; // 分钟
     const BOOL addMinutes = YES, addToCurrent = YES;
     int interval = (int)[date timeIntervalSinceNow];
     int absSec = interval < 0 ? -interval : interval;
@@ -384,12 +383,11 @@ static void B3ExactUpdateLabel(id self) {
                 future ? @"%i分钟后" : @"%i分钟前", mins];
         }
     }
-    // 精确时间:距今分钟数 < affectTime 不追加。
-    if ((double)(absSec / 60) < (double)affectTime) return;
+    // 精确时间:全部通知都追加,精确到秒。
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
-    fmt.dateFormat = B3ExactCompute24Hour() ? @"HH:mm" : @"h:mm a";
+    fmt.dateFormat = B3ExactCompute24Hour() ? @"HH:mm:ss" : @"h:mm:ss a";
     NSString *exact = [fmt stringFromDate:date];
-    if (addToCurrent && ![label.text isEqualToString:exact]) {
+    if (addToCurrent && label.text.length && ![label.text isEqualToString:exact]) {
         label.text = [[label.text stringByAppendingString:@" • "]
             stringByAppendingString:exact];
     } else {

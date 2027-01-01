@@ -172,7 +172,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>重新锁定后保持锁屏通知可见，下拉可清除全部。</string>
+			<string>重新锁定后保持锁屏通知可见。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -212,7 +212,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>通知显示相对时间，超过 10 分钟追加准确时间。</string>
+			<string>通知显示相对时间，并追加精确到秒的准确时间。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

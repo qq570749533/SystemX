@@ -1,5 +1,5 @@
 // 系统军刀并入批次2: Evanesco(不活动后清除主屏幕) +
-// OneNotificationListFFS(锁屏通知可见/下拉清除全部) +
+// OneNotificationListFFS(锁屏通知可见) +
 // NotiflyX(横屏弹幕通知)。逆向自原 deb,仅 SpringBoard 注入。
 // 开关(默认开,缺键=开): evanescoEnabled / oneNotificationListEnabled /
 // notiflyxEnabled。关时各 hook 走原逻辑并还原已改状态。
@@ -295,8 +295,8 @@ static void MM2InstallEvanesco(void) {
 }
 
 // ============================================================
-// 2) OneNotificationListFFS 锁屏通知可见 + 下拉清除全部
-// 原版 enabled 默认开; iOS15/16/17 三套 hook,清除手势 >=15。
+// 2) OneNotificationListFFS 锁屏通知可见
+// 原版 enabled 默认开; iOS15/16/17 三套 hook。下拉清除已按用户要求移除。
 // 核心: 通知不迁入 history、displayStyle=0、history 永不 revealed,
 // 分组默认折叠、用户展开的堆叠在当前 generation 内保持展开。
 // ============================================================
@@ -315,10 +315,16 @@ static BOOL MM2ONLIsStack(id group) { // orderedRequests.count > 1
     id reqs = MM2Msg(group, NSSelectorFromString(@"orderedRequests"));
     return [reqs respondsToSelector:@selector(count)] && [reqs count] > 1;
 }
+static void MM2ONLScheduleSync(void);
 static void MM2ONLRegisterGroup(id group) {
     if (!group || !MM2ONLIsStack(group)) return;
     if (!MM2ONLGroups) MM2ONLGroups = [NSHashTable weakObjectsHashTable];
+    if ([MM2ONLGroups containsObject:group]) return;
     [MM2ONLGroups addObject:group];
+    // 注销后首次进锁屏: 堆叠实际状态可能与 isGrouped 强制值不一致
+    // (实际展开/isGrouped 报折叠), 布局按折叠算而 cell 停在展开位置
+    // 造成错位堆叠, 之后同步过才正常。新组注册即安排对齐。
+    MM2ONLScheduleSync();
 }
 static BOOL MM2ONLUserExpanded(id group) {
     if (MM2OSMajor() >= 17) {
@@ -406,19 +412,38 @@ static void MM2ONLRevealAll(void) {
         }
     }
 }
-static void MM2ONLSyncGroup(id group) { // 异步把分组状态与用户展开标记对齐
-    __weak id weakGroup = group;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        id g = weakGroup;
-        if (!g || !MM2ONLOn() || !MM2ONLIsStack(g)) return;
-        BOOL expanded = MM2ONLUserExpanded(g);
-        if (MM2ONLRawIsGrouped(g) == !expanded) return;
-        if ([g respondsToSelector:NSSelectorFromString(@"setGrouped:animated:")]) {
-            @try { ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(
-                g, NSSelectorFromString(@"setGrouped:animated:"), !expanded, NO); }
-            @catch (__unused NSException *e) {}
+static void MM2ONLSyncGroupNow(id group) {
+    if (!group || !MM2ONLOn() || !MM2ONLIsStack(group)) return;
+    BOOL expanded = MM2ONLUserExpanded(group);
+    BOOL changed = NO;
+    if (MM2ONLRawIsGrouped(group) != !expanded &&
+        [group respondsToSelector:NSSelectorFromString(@"setGrouped:animated:")]) {
+        @try { ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(
+            group, NSSelectorFromString(@"setGrouped:animated:"), !expanded, NO);
+            changed = YES; }
+        @catch (__unused NSException *e) {}
+    }
+    if (changed) {
+        id view = MM2Msg(group, NSSelectorFromString(@"groupListView"));
+        if ([view isKindOfClass:[UIView class]]) {
+            [(UIView *)view setNeedsLayout];
+            [[(UIView *)view superview] setNeedsLayout];
         }
+    }
+}
+static BOOL MM2ONLSyncScheduled = NO;
+static void MM2ONLScheduleSync(void) {
+    if (MM2ONLSyncScheduled) return;
+    MM2ONLSyncScheduled = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        MM2ONLSyncScheduled = NO;
+        if (!MM2ONLOn()) return;
+        for (id group in [MM2ONLGroups allObjects]) MM2ONLSyncGroupNow(group);
     });
+}
+static void MM2ONLSyncGroup(id group) {
+    __weak id weakGroup = group;
+    dispatch_async(dispatch_get_main_queue(), ^{ MM2ONLSyncGroupNow(weakGroup); });
 }
 static id MM2ONLSectionFor(id master, id origResult) {
     // 原版: 结果若为 historySectionList 则改返回 incomingSectionList
@@ -532,7 +557,7 @@ static void MM2ONLSetGrouped(id self, SEL _cmd, BOOL grouped, BOOL animated) {
         else if (!MM2ONLUserExpanded(self) && !MM2ONLExpansionAllowed(self)) {
             // 系统想展开但非用户操作: 保持折叠(原版经 sync 回折)
             if (MM2ONLOrigSetGrouped)
-                ((void (*)(id, SEL, BOOL, BOOL))MM2ONLOrigSetGrouped)(self, _cmd, YES, animated);
+                ((void (*)(id, SEL, BOOL, BOOL))MM2ONLOrigSetGrouped)(self, _cmd, YES, NO);
             MM2ONLSyncGroup(self);
             return;
         }
@@ -621,6 +646,13 @@ static void MM2ONLCombinedWillAppear(id self, SEL _cmd, BOOL animated) {
     if (MM2ONLOn()) MM2ONLBumpGeneration();
     if (MM2ONLOrigCombinedWillAppear)
         ((void (*)(id, SEL, BOOL))MM2ONLOrigCombinedWillAppear)(self, _cmd, animated);
+    if (MM2ONLOn()) MM2ONLScheduleSync();
+}
+static IMP MM2ONLOrigCombinedDidAppear;
+static void MM2ONLCombinedDidAppear(id self, SEL _cmd, BOOL animated) {
+    if (MM2ONLOrigCombinedDidAppear)
+        ((void (*)(id, SEL, BOOL))MM2ONLOrigCombinedDidAppear)(self, _cmd, animated);
+    if (MM2ONLOn()) MM2ONLScheduleSync();
 }
 static void MM2ONLCustomTransition(id self, SEL _cmd, BOOL visible, id settings, id completion) {
     if (MM2ONLOn() && visible) MM2ONLBumpGeneration();
@@ -722,364 +754,6 @@ static void MM2ONLShortLookTap(id self, SEL _cmd, id view) {
     if (MM2ONLOrigShortLookTap) ((void (*)(id, SEL, id))MM2ONLOrigShortLookTap)(self, _cmd, view);
 }
 
-// ---- 下拉清除全部(原 ONLClearAllProgressSpinnerView/PullTarget) ----
-@interface MM2ONLSpinner : UIView
-@property (nonatomic, strong) NSMutableArray<CALayer *> *segments;
-@property (nonatomic) double progress;
-- (void)setProgress:(double)p;
-- (void)updateSegmentColors;
-- (void)setClearingAnimated:(BOOL)animated;
-@end
-@implementation MM2ONLSpinner
-- (instancetype)initWithFrame:(CGRect)frame {
-    if ((self = [super initWithFrame:frame])) {
-        _segments = [NSMutableArray arrayWithCapacity:12];
-        for (NSInteger i = 0; i < 12; i++) {
-            CALayer *layer = [CALayer layer];
-            layer.cornerRadius = 1.5;
-            [self.layer addSublayer:layer];
-            [_segments addObject:layer];
-        }
-        [self updateSegmentColors];
-    }
-    return self;
-}
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    CGFloat cx = CGRectGetMidX(self.bounds), cy = CGRectGetMidY(self.bounds);
-    CGFloat size = MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds));
-    CGFloat radius = MAX(size / 2.0 - 4.5, 0.0);
-    [self.segments enumerateObjectsUsingBlock:^(CALayer *layer, NSUInteger i, BOOL *stop) {
-        double angle = (double)i / 12.0 * 2.0 * M_PI;
-        layer.bounds = CGRectMake(0, 0, 3, 7);
-        layer.position = CGPointMake(cx + radius * sin(angle), cy - radius * cos(angle));
-        layer.transform = CATransform3DMakeRotation(angle, 0, 0, 1);
-    }];
-}
-- (void)setProgress:(double)p {
-    _progress = MIN(MAX(p, 0.0), 1.0);
-    [self updateSegmentColors];
-}
-- (void)updateSegmentColors {
-    NSInteger lit = self.progress >= 1.0 ? 12 : (NSInteger)(self.progress * 12.0);
-    CGColorRef red = [UIColor systemRedColor].CGColor;
-    CGColorRef dim = [UIColor colorWithWhite:1.0 alpha:0.3].CGColor;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    [self.segments enumerateObjectsUsingBlock:^(CALayer *layer, NSUInteger i, BOOL *stop) {
-        layer.backgroundColor = (NSInteger)i < lit ? red : dim;
-    }];
-    [CATransaction commit];
-}
-- (void)setClearingAnimated:(BOOL)animated {
-    [self.layer removeAnimationForKey:@"ONLClearAllRotation"];
-    if (!animated) return;
-    CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-    anim.fromValue = @0;
-    anim.toValue = @(2.0 * M_PI);
-    anim.duration = 0.65;
-    anim.repeatCount = HUGE_VALF;
-    anim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-    [self.layer addAnimation:anim forKey:@"ONLClearAllRotation"];
-}
-@end
-
-@interface MM2ONLPullTarget : NSObject <UIGestureRecognizerDelegate>
-@property (nonatomic, weak) id hostController;
-@property (nonatomic, weak) UIScrollView *masterListView;
-@property (nonatomic, strong) UIView *indicatorView;
-@property (nonatomic, strong) MM2ONLSpinner *spinner;
-@property (nonatomic, strong) NSHashTable *trackedPanGestures;
-@property (nonatomic, weak) UIPanGestureRecognizer *activePanGesture;
-@property (nonatomic) BOOL available, clearing, pullStartCaptured, pullStartedAtTop, pullResetScheduled;
-- (instancetype)initWithHostController:(id)host;
-- (BOOL)canClearNotifications;
-- (void)attachToListHierarchy:(UIView *)view;
-- (void)updateAvailability;
-- (void)cancelInteraction;
-- (void)handleListPan:(UIPanGestureRecognizer *)pan;
-@end
-@implementation MM2ONLPullTarget
-- (instancetype)initWithHostController:(id)host {
-    if ((self = [super init])) {
-        _hostController = host;
-        _trackedPanGestures = [NSHashTable weakObjectsHashTable];
-        _indicatorView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 40, 40)];
-        _indicatorView.userInteractionEnabled = NO;
-        _indicatorView.hidden = YES;
-        _indicatorView.alpha = 0;
-        _indicatorView.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.52];
-        _indicatorView.layer.cornerRadius = 20;
-        _indicatorView.layer.borderWidth = 0.5;
-        _indicatorView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
-        _indicatorView.layer.shadowColor = [UIColor blackColor].CGColor;
-        _indicatorView.layer.shadowOpacity = 0.35;
-        _indicatorView.layer.shadowRadius = 8;
-        _indicatorView.layer.shadowOffset = CGSizeMake(0, 3);
-        _spinner = [[MM2ONLSpinner alloc] initWithFrame:CGRectInset(_indicatorView.bounds, 7, 7)];
-        _spinner.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [_indicatorView addSubview:_spinner];
-    }
-    return self;
-}
-- (id)listViewController {
-    id vc = MM2Msg(self.hostController, NSSelectorFromString(@"notificationListViewController"));
-    return vc ?: self.hostController;
-}
-- (id)masterList {
-    id vc = [self listViewController];
-    id ml = MM2Msg(vc, NSSelectorFromString(@"masterList"));
-    return ml ?: MM2Msg(self.hostController, NSSelectorFromString(@"masterList"));
-}
-- (BOOL)canClearNotifications {
-    if (!MM2ONLOn()) return NO;
-    id vc = [self listViewController];
-    NSInteger count = MM2Int(vc, NSSelectorFromString(@"notificationCount"));
-    id visible = MM2Msg(vc, NSSelectorFromString(@"_visibleNotificationRequests"));
-    if (count <= 0 && [visible respondsToSelector:@selector(count)]) count = [visible count];
-    if (count <= 0) return NO;
-    SEL clearSel = NSSelectorFromString(@"notificationStructuredListViewController:requestsClearingNotificationRequests:");
-    SEL clearAllSel = NSSelectorFromString(@"notificationListBaseComponentRequestsClearingAll:");
-    return [vc respondsToSelector:clearSel] || [vc respondsToSelector:clearAllSel] ||
-           [self.hostController respondsToSelector:clearSel] ||
-           [self.hostController respondsToSelector:clearAllSel];
-}
-- (BOOL)isMasterListAtTopBoundary {
-    UIScrollView *sv = self.masterListView;
-    if (!sv) return NO;
-    CGFloat top = -sv.adjustedContentInset.top;
-    return sv.contentOffset.y <= top + 1.0;
-}
-- (BOOL)isMasterListRestingAtTop {
-    return self.masterListView && !self.masterListView.isDecelerating &&
-           [self isMasterListAtTopBoundary];
-}
-- (void)resetPullStartEligibility {
-    self.pullStartCaptured = NO;
-    self.pullStartedAtTop = NO;
-    self.pullResetScheduled = NO;
-}
-- (BOOL)hasTrackedPanGestureInProgress {
-    for (UIPanGestureRecognizer *pan in self.trackedPanGestures) {
-        UIGestureRecognizerState st = pan.state;
-        if ((st == UIGestureRecognizerStateBegan || st == UIGestureRecognizerStateChanged) &&
-            pan.numberOfTouches > 0) return YES;
-    }
-    return NO;
-}
-- (void)checkForCompletedPullSequence {
-    if (![self hasTrackedPanGestureInProgress]) [self resetPullStartEligibility];
-}
-- (void)resetPullStartEligibilityAfterSequenceCompletes {
-    if (self.activePanGesture) { self.pullResetScheduled = NO; return; }
-    if ([self hasTrackedPanGestureInProgress]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ [self checkForCompletedPullSequence]; });
-    } else [self resetPullStartEligibility];
-}
-- (CGPoint)positionIndicatorForPullDistance:(CGFloat)distance {
-    UIView *hostView = MM2Msg(self.hostController, @selector(view));
-    UIScrollView *sv = self.masterListView;
-    if (![hostView isKindOfClass:[UIView class]] || !sv) return CGPointZero;
-    CGFloat y = sv.contentOffset.y + sv.adjustedContentInset.top - 30.0 +
-                MIN(distance * 0.16, 14.0);
-    CGPoint p = CGPointMake(CGRectGetMidX(sv.bounds), y);
-    p = [sv convertPoint:p toView:hostView];
-    CGFloat minY = hostView.safeAreaInsets.top + 30.0;
-    if (p.y < minY) p.y = minY;
-    return p;
-}
-- (void)showIndicatorForPullDistance:(CGFloat)distance {
-    UIView *hostView = MM2Msg(self.hostController, @selector(view));
-    if (![hostView isKindOfClass:[UIView class]]) return;
-    if (self.indicatorView.superview != hostView) [hostView addSubview:self.indicatorView];
-    self.indicatorView.center = [self positionIndicatorForPullDistance:distance];
-    self.indicatorView.hidden = NO;
-    CGFloat progress = MIN(MAX(distance / 90.0, 0.0), 1.0); // approx 阈值
-    [self.spinner setProgress:progress];
-    self.indicatorView.alpha = MIN(progress * 1.6, 1.0);
-    CGFloat scale = 0.7 + 0.3 * progress;
-    self.indicatorView.transform = CGAffineTransformMakeScale(scale, scale);
-}
-- (void)hideIndicatorAnimated:(BOOL)animated {
-    void (^done)(void) = ^{
-        self.indicatorView.hidden = YES;
-        self.indicatorView.alpha = 0;
-        [self.spinner setClearingAnimated:NO];
-        [self.spinner setProgress:0];
-    };
-    if (animated) {
-        [UIView animateWithDuration:0.2 animations:^{ self.indicatorView.alpha = 0; }
-                         completion:^(__unused BOOL f) { done(); }];
-    } else done();
-}
-- (void)clearNotifications {
-    if (self.clearing || ![self canClearNotifications]) return;
-    self.clearing = YES;
-    [self.spinner setProgress:1.0];
-    [self.spinner setClearingAnimated:YES];
-    UINotificationFeedbackGenerator *gen = [UINotificationFeedbackGenerator new];
-    [gen notificationOccurred:UINotificationFeedbackTypeSuccess];
-    id vc = [self listViewController];
-    id visible = MM2Msg(vc, NSSelectorFromString(@"_visibleNotificationRequests"));
-    SEL clearSel = NSSelectorFromString(@"notificationStructuredListViewController:requestsClearingNotificationRequests:");
-    SEL clearAllSel = NSSelectorFromString(@"notificationListBaseComponentRequestsClearingAll:");
-    BOOL sent = NO;
-    for (id target in @[vc ?: [NSNull null], self.hostController ?: [NSNull null]]) {
-        if (target == [NSNull null]) continue;
-        if ([target respondsToSelector:clearSel] && visible) {
-            @try { ((void (*)(id, SEL, id, id))objc_msgSend)(target, clearSel, vc, visible); sent = YES; }
-            @catch (__unused NSException *e) {}
-            if (sent) break;
-        }
-        if ([target respondsToSelector:clearAllSel]) {
-            MM2Void1(target, clearAllSel, vc);
-            sent = YES;
-            break;
-        }
-    }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.65 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        self.clearing = NO;
-        [self hideIndicatorAnimated:YES];
-        [self updateAvailability];
-    });
-}
-- (void)handleListPan:(UIPanGestureRecognizer *)pan {
-    if (!MM2ONLOn() || self.clearing) { [self cancelInteraction]; return; }
-    UIScrollView *sv = self.masterListView;
-    if (!sv) return;
-    switch (pan.state) {
-        case UIGestureRecognizerStateBegan:
-            self.activePanGesture = pan;
-            self.pullStartCaptured = YES;
-            self.pullStartedAtTop = [self isMasterListAtTopBoundary];
-            break;
-        case UIGestureRecognizerStateChanged: {
-            if (!self.pullStartCaptured) {
-                self.pullStartCaptured = YES;
-                self.pullStartedAtTop = [self isMasterListAtTopBoundary];
-                self.activePanGesture = pan;
-            }
-            CGFloat distance = -(sv.contentOffset.y + sv.adjustedContentInset.top);
-            if (self.pullStartedAtTop && distance > 0 && [self canClearNotifications])
-                [self showIndicatorForPullDistance:distance];
-            else [self hideIndicatorAnimated:NO];
-            break;
-        }
-        case UIGestureRecognizerStateEnded:
-        case UIGestureRecognizerStateCancelled:
-        case UIGestureRecognizerStateFailed: {
-            CGFloat distance = -(sv.contentOffset.y + sv.adjustedContentInset.top);
-            BOOL shouldClear = self.pullStartedAtTop && distance >= 90.0 &&
-                               pan.state == UIGestureRecognizerStateEnded;
-            self.activePanGesture = nil;
-            if (shouldClear) [self clearNotifications];
-            else [self hideIndicatorAnimated:YES];
-            [self resetPullStartEligibilityAfterSequenceCompletes];
-            break;
-        }
-        default: break;
-    }
-}
-- (void)attachPanGesturesBelowView:(UIView *)view {
-    for (UIView *sub in view.subviews) [self attachPanGesturesBelowView:sub];
-    if (![view isKindOfClass:[UIScrollView class]]) return;
-    UIPanGestureRecognizer *pan = [(UIScrollView *)view panGestureRecognizer];
-    if (pan && ![self.trackedPanGestures containsObject:pan]) {
-        [self.trackedPanGestures addObject:pan];
-        [pan addTarget:self action:@selector(handleListPan:)];
-    }
-}
-- (void)attachToListHierarchy:(UIView *)view {
-    if (![view isKindOfClass:[UIView class]]) return;
-    // masterListView: 优先 host 的 masterListView,否则层级中第一个 scrollView
-    id mlv = MM2Msg([self masterList], NSSelectorFromString(@"masterListView"));
-    if ([mlv isKindOfClass:[UIScrollView class]]) self.masterListView = mlv;
-    if (!self.masterListView && [view isKindOfClass:[UIScrollView class]])
-        self.masterListView = (UIScrollView *)view;
-    [self attachPanGesturesBelowView:view];
-    [self updateAvailability];
-}
-- (void)updateAvailability {
-    self.available = [self canClearNotifications];
-    if (!self.available && !self.clearing) [self hideIndicatorAnimated:NO];
-}
-- (void)cancelInteraction {
-    self.activePanGesture = nil;
-    [self resetPullStartEligibility];
-    if (!self.clearing) [self hideIndicatorAnimated:NO];
-}
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g
-    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
-    return YES;
-}
-@end
-
-static const char *MM2ONLClearTargetKey = "ONLClearAllTarget";
-static MM2ONLPullTarget *MM2ONLTargetFor(id host, BOOL create) {
-    MM2ONLPullTarget *t = objc_getAssociatedObject(host, MM2ONLClearTargetKey);
-    if (!t && create && host) {
-        t = [[MM2ONLPullTarget alloc] initWithHostController:host];
-        objc_setAssociatedObject(host, MM2ONLClearTargetKey, t, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    return t;
-}
-static IMP MM2ONLOrigCombinedDidLoad, MM2ONLOrigCombinedDidAppear,
-    MM2ONLOrigCombinedWillDisappear, MM2ONLOrigSetListHasContent,
-    MM2ONLOrigListDidMoveSuperview;
-static __weak id MM2ONLLastCombined = nil;
-static void MM2ONLCombinedDidLoad(id self, SEL _cmd) {
-    if (MM2ONLOrigCombinedDidLoad) ((void (*)(id, SEL))MM2ONLOrigCombinedDidLoad)(self, _cmd);
-    MM2ONLLastCombined = self;
-    if (MM2ONLOn()) {
-        MM2ONLPullTarget *t = MM2ONLTargetFor(self, YES);
-        UIView *view = MM2Msg(self, @selector(view));
-        dispatch_async(dispatch_get_main_queue(), ^{ [t attachToListHierarchy:view]; });
-    }
-}
-static void MM2ONLCombinedDidAppear(id self, SEL _cmd, BOOL animated) {
-    if (MM2ONLOrigCombinedDidAppear)
-        ((void (*)(id, SEL, BOOL))MM2ONLOrigCombinedDidAppear)(self, _cmd, animated);
-    MM2ONLLastCombined = self;
-    if (MM2ONLOn()) {
-        MM2ONLPullTarget *t = MM2ONLTargetFor(self, YES);
-        [t attachToListHierarchy:MM2Msg(self, @selector(view))];
-        [t updateAvailability];
-    } else {
-        [MM2ONLTargetFor(self, NO) cancelInteraction];
-    }
-}
-static void MM2ONLCombinedWillDisappear(id self, SEL _cmd, BOOL animated) {
-    [MM2ONLTargetFor(self, NO) cancelInteraction];
-    if (MM2ONLOrigCombinedWillDisappear)
-        ((void (*)(id, SEL, BOOL))MM2ONLOrigCombinedWillDisappear)(self, _cmd, animated);
-}
-static void MM2ONLSetListHasContent(id self, SEL _cmd, BOOL hasContent) {
-    if (MM2ONLOrigSetListHasContent)
-        ((void (*)(id, SEL, BOOL))MM2ONLOrigSetListHasContent)(self, _cmd, hasContent);
-    MM2ONLLastCombined = self;
-    if (MM2ONLOn()) {
-        MM2ONLPullTarget *t = MM2ONLTargetFor(self, YES);
-        __weak MM2ONLPullTarget *weakT = t;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [weakT attachToListHierarchy:MM2Msg(self, @selector(view))];
-            [weakT updateAvailability];
-        });
-    }
-}
-static void MM2ONLListDidMoveSuperview(id self, SEL _cmd) {
-    if (MM2ONLOrigListDidMoveSuperview)
-        ((void (*)(id, SEL))MM2ONLOrigListDidMoveSuperview)(self, _cmd);
-    if (!MM2ONLOn() || ![(UIView *)self superview]) return;
-    id host = MM2ONLLastCombined;
-    if (!host) return;
-    MM2ONLPullTarget *t = MM2ONLTargetFor(host, YES);
-    __weak MM2ONLPullTarget *weakT = t;
-    __weak UIView *weakSelf = self;
-    dispatch_async(dispatch_get_main_queue(), ^{ [weakT attachToListHierarchy:weakSelf]; });
-}
-
 static void MM2ONLSwizzle(const char *cls, const char *sel, IMP imp, IMP *orig) {
     Class c = objc_getClass(cls);
     if (c) MMSwizzle(c, sel_registerName(sel), imp, orig);
@@ -1126,6 +800,10 @@ static void MM2InstallOneNotif(void) {
                       (IMP)MM2ONLShouldDefault, &MM2ONLOrigShouldDefault);
         MM2ONLSwizzle("NCNotificationGroupList", "handleTapOnNotificationViewController:",
                       (IMP)MM2ONLHandleTapVC, &MM2ONLOrigHandleTapVC);
+        MM2ONLSwizzle("CSCombinedListViewController", "viewWillAppear:",
+                      (IMP)MM2ONLCombinedWillAppear, &MM2ONLOrigCombinedWillAppear);
+        MM2ONLSwizzle("CSCombinedListViewController", "viewDidAppear:",
+                      (IMP)MM2ONLCombinedDidAppear, &MM2ONLOrigCombinedDidAppear);
     }
     if (major == 16) {
         MM2ONLSwizzle("NCNotificationMasterList", "setNotificationHistoryRevealed:",
@@ -1161,8 +839,6 @@ static void MM2InstallOneNotif(void) {
                       (IMP)MM2ONLHomeAppear, &MM2ONLOrigHomeAppear);
         MM2ONLSwizzle("CSCoverSheetViewController", "noteWillPresentForUserGesture",
                       (IMP)MM2ONLNotePresent, &MM2ONLOrigNotePresent);
-        MM2ONLSwizzle("CSCombinedListViewController", "viewWillAppear:",
-                      (IMP)MM2ONLCombinedWillAppear, &MM2ONLOrigCombinedWillAppear);
         MM2ONLSwizzle("CSCombinedListViewController", "performCustomTransitionToVisible:withAnimationSettings:completion:",
                       (IMP)MM2ONLCustomTransition, &MM2ONLOrigCustomTransition);
         MM2ONLSwizzle("NCNotificationListView", "didMoveToWindow",
@@ -1187,19 +863,6 @@ static void MM2InstallOneNotif(void) {
         MM2ONLSwizzle("NCNotificationListCoalescingControlsCell", "touchesEnded:withEvent:",
                       (IMP)MM2ONLControlsTouches, &MM2ONLOrigControlsTouches);
     }
-    if (major >= 15) { // 下拉清除全部
-        MM2ONLSwizzle("CSCombinedListViewController", "viewDidLoad",
-                      (IMP)MM2ONLCombinedDidLoad, &MM2ONLOrigCombinedDidLoad);
-        MM2ONLSwizzle("CSCombinedListViewController", "viewDidAppear:",
-                      (IMP)MM2ONLCombinedDidAppear, &MM2ONLOrigCombinedDidAppear);
-        MM2ONLSwizzle("CSCombinedListViewController", "viewWillDisappear:",
-                      (IMP)MM2ONLCombinedWillDisappear, &MM2ONLOrigCombinedWillDisappear);
-        MM2ONLSwizzle("CSCombinedListViewController", "_setListHasContent:",
-                      (IMP)MM2ONLSetListHasContent, &MM2ONLOrigSetListHasContent);
-        MM2ONLSwizzle("NCNotificationListView", "didMoveToSuperview",
-                      (IMP)MM2ONLListDidMoveSuperview, &MM2ONLOrigListDidMoveSuperview);
-    }
-    if (!MM2ONLOn()) [MM2ONLTargetFor(MM2ONLLastCombined, NO) cancelInteraction];
 }
 
 // ============================================================
