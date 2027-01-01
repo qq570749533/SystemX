@@ -835,7 +835,7 @@ static BOOL MM5BChoicyEntryBool(NSDictionary *entry,
             return YES;
         if ([value isKindOfClass:[NSString class]] &&
             ([value isEqualToString:@"1"] ||
-             [value.lowercaseString isEqualToString:@"true"]))
+             [[value lowercaseString] isEqualToString:@"true"]))
             return YES;
     }
     return NO;

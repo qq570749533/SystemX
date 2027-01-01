@@ -158,7 +158,7 @@ static NSArray<NSString *> *B5DTypeList(const char *types) {
 static NSArray<NSString *> *B5DBlockTypes(id block) {
     if (!B5DIsBlock(block)) return nil;
     struct { void *isa; int flags; int reserved; void *invoke;
-             void *descriptor; } *layout = (void *)block;
+             void *descriptor; } *layout = (__bridge void *)block;
     if (!(layout->flags & (1 << 30))) return nil; // 无签名
     if (!layout->descriptor || !layout->invoke) return nil;
     uintptr_t *fields = layout->descriptor;

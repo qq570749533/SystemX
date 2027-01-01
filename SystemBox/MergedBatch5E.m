@@ -988,6 +988,10 @@ static NSString *MM5EDXElementIdentifier(id self, SEL _cmd) {
     if (kind < 0 || kind >= MM5EDXKindCount) kind = 0;
     return MM5EDXIdentifiers()[(NSUInteger)kind];
 }
+static UIView *MM5EDXElementLeadingView(id self, SEL _cmd);
+static UIView *MM5EDXElementTrailingView(id self, SEL _cmd);
+static NSInteger MM5EDXElementLayoutMode(id self, SEL _cmd);
+static void MM5EDXElementSetSuppressed(id self, SEL _cmd, BOOL suppressed);
 // 协议 required 方法通用 IMP(按返回类型分派,见补齐逻辑)。
 static id MM5EDXElementGenericObject(id self, SEL _cmd) {
     NSString *name = NSStringFromSelector(_cmd);
