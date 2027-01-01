@@ -71,6 +71,17 @@ static BOOL MM2IsKind(id obj, NSString *clsName) {
     Class c = NSClassFromString(clsName);
     return c && obj && [obj isKindOfClass:c];
 }
+static id MM2KVC(id obj, NSArray<NSString *> *keys) {
+    if (!obj) return nil;
+    for (NSString *key in keys) {
+        id v = nil;
+        @try { v = [obj valueForKey:key]; } @catch (__unused NSException *e) {}
+        if (v) return v;
+        v = MM2Ivar(obj, key.UTF8String);
+        if (v) return v;
+    }
+    return nil;
+}
 static NSInteger MM2OSMajor(void) {
     return [NSProcessInfo processInfo].operatingSystemVersion.majorVersion;
 }
@@ -577,11 +588,21 @@ static BOOL MM2ONLIsGrouped(id self, SEL _cmd) {
 static void MM2ONLToggle(id self, SEL _cmd) {
     BOOL wasExpanded = MM2ONLOn() && MM2ONLUserExpanded(self);
     if (MM2ONLOn() && MM2ONLIsStack(self)) {
+        // 直接按目标方向 setGrouped,不走 orig toggle:raw 状态与
+        // isGrouped 强制值不一致时 orig toggle 会翻反方向(点开无反应)。
         if (wasExpanded) MM2ONLClearExpanded(self);
         else { MM2ONLAllowExpansionBriefly(self); MM2ONLMarkExpanded(self); }
+        if ([self respondsToSelector:NSSelectorFromString(@"setGrouped:animated:")]) {
+            @try { ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(
+                self, NSSelectorFromString(@"setGrouped:animated:"),
+                wasExpanded, YES); }
+            @catch (__unused NSException *e) {}
+        } else if (MM2ONLOrigToggle)
+            ((void (*)(id, SEL))MM2ONLOrigToggle)(self, _cmd);
+        MM2ONLSyncGroup(self);
+        return;
     }
     if (MM2ONLOrigToggle) ((void (*)(id, SEL))MM2ONLOrigToggle)(self, _cmd);
-    if (MM2ONLOn()) MM2ONLSyncGroup(self);
 }
 static void MM2ONLTapExpand(id self, SEL _cmd, id req) {
     BOOL stack = MM2ONLOn() && MM2ONLIsStack(self);
@@ -590,6 +611,11 @@ static void MM2ONLTapExpand(id self, SEL _cmd, id req) {
     if (MM2ONLOrigTapExpand) ((void (*)(id, SEL, id))MM2ONLOrigTapExpand)(self, _cmd, req);
     if (stack) {
         if (wasExpanded) MM2ONLClearExpanded(self);
+        else if ([self respondsToSelector:NSSelectorFromString(@"setGrouped:animated:")]) {
+            @try { ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(
+                self, NSSelectorFromString(@"setGrouped:animated:"), NO, YES); }
+            @catch (__unused NSException *e) {}
+        }
         MM2ONLHideSwipeActions(self);
         MM2ONLSyncGroup(self);
     }
@@ -745,12 +771,52 @@ static void MM2ONLControlsTouches(id s, SEL c, NSSet *t, UIEvent *e) {
 }
 // iOS16 structured/shortlook tap
 static IMP MM2ONLOrigStructuredTap, MM2ONLOrigShortLookTap;
+static id MM2ONLGroupForRequest(id req) {
+    if (!req) return nil;
+    for (id group in [MM2ONLGroups allObjects]) {
+        id reqs = MM2Msg(group, NSSelectorFromString(@"orderedRequests"));
+        if ([reqs respondsToSelector:@selector(containsObject:)] &&
+            [reqs containsObject:req]) return group;
+    }
+    return nil;
+}
+static id MM2ONLGroupForComponent(id component) {
+    if (!component) return nil;
+    if (MM2ONLIsStack(component)) return component;
+    for (NSString *key in @[@"groupList", @"_groupList", @"_listComponent",
+                            @"listComponent", @"_component", @"component"]) {
+        id v = MM2KVC(component, @[key]);
+        if (v && MM2ONLIsStack(v)) return v;
+    }
+    id req = MM2KVC(component, @[@"notificationRequest",
+                                 @"_notificationRequest", @"request",
+                                 @"_request"]);
+    return MM2ONLGroupForRequest(req);
+}
+static BOOL MM2ONLExpandIfCollapsed(id group) {
+    if (!MM2ONLOn() || !group || !MM2ONLIsStack(group) ||
+        MM2ONLUserExpanded(group)) return NO;
+    MM2ONLAllowExpansionBriefly(group);
+    MM2ONLMarkExpanded(group);
+    if ([group respondsToSelector:NSSelectorFromString(@"setGrouped:animated:")]) {
+        @try { ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(
+            group, NSSelectorFromString(@"setGrouped:animated:"), NO, YES); }
+        @catch (__unused NSException *e) {}
+    }
+    MM2ONLHideSwipeActions(group);
+    MM2ONLSyncGroup(group);
+    return YES;
+}
 static void MM2ONLStructuredTap(id self, SEL _cmd, id component) {
+    // 折叠堆叠点按先展开,不走 orig(shouldDefault=NO 时 orig 无反应)
+    if (MM2ONLExpandIfCollapsed(MM2ONLGroupForComponent(component))) return;
     if (MM2ONLOrigStructuredTap)
         ((void (*)(id, SEL, id))MM2ONLOrigStructuredTap)(self, _cmd, component);
-    if (MM2ONLOn()) MM2ONLSyncGroup(self);
 }
 static void MM2ONLShortLookTap(id self, SEL _cmd, id view) {
+    id req = MM2KVC(self, @[@"notificationRequest", @"_notificationRequest",
+                            @"request", @"_request"]);
+    if (MM2ONLExpandIfCollapsed(MM2ONLGroupForRequest(req))) return;
     if (MM2ONLOrigShortLookTap) ((void (*)(id, SEL, id))MM2ONLOrigShortLookTap)(self, _cmd, view);
 }
 

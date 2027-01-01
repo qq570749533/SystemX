@@ -846,9 +846,33 @@ static void MMSetToolbarItems(id self, SEL _cmd, NSArray *items) {
                                      target:nil action:nil];
             objc_setAssociatedObject(flex, &mmKeyPiPFlexSpace, @YES,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            [mutable addObject:flex];
-            [mutable addObject:pipItem];
-            result = mutable;
+            // 全部按钮间距一致:剥掉原有弹性/固定间距,按钮(含画中画)
+            // 之间逐个插入等量弹性间距,不只在画中画前加一个
+            // (旧版删除/画中画间距明显小于其它按钮)。
+            NSMutableArray *buttons = [NSMutableArray array];
+            for (UIBarButtonItem *item in mutable) {
+                if (![item isKindOfClass:[UIBarButtonItem class]]) continue;
+                if (objc_getAssociatedObject(item, &mmKeyPiPFlexSpace)) continue;
+                // systemItem 弹性=5/固定=6,无 target/action 的间距项剥掉
+                if (!item.target && !item.action && !item.image &&
+                    !item.title.length && !item.customView) continue;
+                [buttons addObject:item];
+            }
+            [buttons addObject:pipItem];
+            NSMutableArray *spaced = [NSMutableArray array];
+            for (NSUInteger i = 0; i < buttons.count; i++) {
+                if (i) {
+                    UIBarButtonItem *f = [[UIBarButtonItem alloc]
+                        initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace
+                                             target:nil action:nil];
+                    objc_setAssociatedObject(f, &mmKeyPiPFlexSpace, @YES,
+                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    [spaced addObject:f];
+                }
+                [spaced addObject:buttons[i]];
+            }
+            (void)flex;
+            result = spaced;
         }
     }
     if (mmOrigSetToolbarItems)

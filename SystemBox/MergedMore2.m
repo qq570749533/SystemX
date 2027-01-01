@@ -360,6 +360,8 @@ static IMP camOrigHideControlsCfg;  // -_hideControlsForGraphConfiguration:anima
 static IMP camOrigHideControlsMode; // -_hideControlsForMode:device:animated:
 static IMP camOrigDynLayout;        // CAMDynamicShutterControl -layoutSubviews
 static IMP camOrigViewDidAppear;    // -viewDidAppear:(BOOL)
+static IMP camOrigViewWillAppear;   // -viewWillAppear:(BOOL)
+static IMP camOrigChangeMode;       // -changeToMode:device:animated:
 static IMP camOrigShutterSound;     // AVCapturePhotoSettings -shutterSound -> BOOL(假设)
 static IMP camOrigElapsedUpdate;    // CAMElapsedTimeView -_updateText
 static IMP camOrigElapsedStart;     // CAMElapsedTimeView -startTimer
@@ -441,7 +443,8 @@ static BOOL MM2IsRecording(id vc, BOOL *found) {
 static BOOL mm2Aspect169Applied;
 static void MM2ApplyAspect169(id vc) {
     if (!MM2CamOn()) { mm2Aspect169Applied = NO; return; }
-    if (mm2Aspect169Applied) return;
+    // 不再进程内只应用一次:viewDidAppear 时 graph 未就绪会空转,
+    // 之后切模式仍是 4:3(真机实锤)。每次 appear/切模式都校正。
     @try {
         SEL getSel = NSSelectorFromString(@"photoModeAspectRatioCrop");
         SEL setSel = NSSelectorFromString(
@@ -453,6 +456,19 @@ static void MM2ApplyAspect169(id vc) {
         if (cur != 2)
             ((void (*)(id, SEL, NSInteger))objc_msgSend)(vc, setSel, 2);
         mm2Aspect169Applied = YES;
+        // graph 晚就绪时首调可能被吞,延迟再校正一次
+        __weak id weakVC = vc;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+            (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            id v = weakVC;
+            if (!v || !MM2CamOn()) return;
+            @try {
+                NSInteger c = [v respondsToSelector:getSel]
+                    ? ((NSInteger (*)(id, SEL))objc_msgSend)(v, getSel) : 2;
+                if (c != 2 && [v respondsToSelector:setSel])
+                    ((void (*)(id, SEL, NSInteger))objc_msgSend)(v, setSel, 2);
+            } @catch (__unused NSException *e) {}
+        });
     } @catch (__unused NSException *e) {}
 }
 static void MM2ApplyPreviewGravity(id videoPreviewView) {
@@ -725,6 +741,7 @@ static void MM2FlashFlagExit(void) {
 
 static void MM2EnsurePauseButton(id self, SEL _cmd);
 static void MM2SyncPauseButton(id vc);
+static void MM2EnsureTapConfigGesture(id vc);
 static void MM2StartCapturing(id self, SEL _cmd, id request) {
     if (camOrigStartCapturing)
         ((void (*)(id, SEL, id))camOrigStartCapturing)(self, _cmd, request);
@@ -898,16 +915,43 @@ static void MM2LayoutPauseButton(id control) {
     if (hb.size.width <= 0 || hb.size.height <= 0) return;
     CGFloat size = 68.0;
     CGFloat centerY = hb.size.height - 74.0;
+    CGFloat centerX = 24.0 + size / 2.0;
     UIView *shutter = MM2FindShutterView(host, button);
     if (shutter) {
         CGRect sf = [shutter convertRect:shutter.bounds toView:host];
         if (CGRectGetHeight(sf) >= 40.0 &&
             CGRectGetMidY(sf) > hb.size.height / 2.0) {
-            size = CGRectGetHeight(sf);
+            // 与快门同大小但封顶 68(DynamicShutter 容器比快门圈大)
+            size = MIN(CGRectGetHeight(sf), 68.0);
             centerY = CGRectGetMidY(sf);
+            centerX = 24.0 + size / 2.0;
         }
     }
-    button.frame = CGRectMake(24.0, centerY - size / 2.0, size, size);
+    // 与右侧缩略图/翻转按钮镜像对齐:找同排右侧按钮取其中心镜像
+    UIView *right = nil;
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithArray:host.subviews];
+    while (stack.count) {
+        UIView *v = stack.lastObject; [stack removeLastObject];
+        [stack addObjectsFromArray:v.subviews];
+        if (v == button || v == shutter || v.hidden || v.alpha <= 0.01) continue;
+        CGRect vf = [v convertRect:v.bounds toView:host];
+        if (CGRectGetMidX(vf) > hb.size.width * 0.75 &&
+            fabs(CGRectGetMidY(vf) - centerY) < 30.0 &&
+            CGRectGetWidth(vf) >= 36.0 && CGRectGetWidth(vf) <= 96.0 &&
+            CGRectGetHeight(vf) >= 36.0 && CGRectGetHeight(vf) <= 96.0) {
+            if (!right || CGRectGetWidth(vf) <
+                CGRectGetWidth([right convertRect:right.bounds toView:host]))
+                right = v;
+        }
+    }
+    if (right) {
+        CGRect rf = [right convertRect:right.bounds toView:host];
+        centerX = hb.size.width - CGRectGetMidX(rf);
+        centerY = CGRectGetMidY(rf);
+        size = MIN(MAX(CGRectGetHeight(rf), 56.0), 68.0);
+    }
+    button.frame = CGRectMake(centerX - size / 2.0,
+                              centerY - size / 2.0, size, size);
     button.layer.cornerRadius = size / 2.0;
     UIView *icon = [button viewWithTag:2024];
     if (icon) icon.frame = button.bounds;
@@ -1067,14 +1111,14 @@ static void MM2ShowControlsCfg(id self, SEL _cmd, id config, BOOL animated) {
     if (camOrigShowControlsCfg)
         ((void (*)(id, SEL, id, BOOL))camOrigShowControlsCfg)
             (self, _cmd, config, animated);
-    if (MM2CamOn()) { MM2EnsurePauseButton(self, _cmd); }
+    if (MM2CamOn()) { MM2EnsurePauseButton(self, _cmd); MM2EnsureTapConfigGesture(self); }
 }
 static void MM2ShowControlsMode(id self, SEL _cmd, NSInteger mode,
                                 NSInteger device, BOOL animated) {
     if (camOrigShowControlsMode)
         ((void (*)(id, SEL, NSInteger, NSInteger, BOOL))
             camOrigShowControlsMode)(self, _cmd, mode, device, animated);
-    if (MM2CamOn()) { MM2EnsurePauseButton(self, _cmd); }
+    if (MM2CamOn()) { MM2EnsurePauseButton(self, _cmd); MM2EnsureTapConfigGesture(self); }
 }
 static void MM2HideControlsCfg(id self, SEL _cmd, id config, BOOL animated) {
     if (camOrigHideControlsCfg)
@@ -1157,8 +1201,9 @@ static void MM2TapConfig(id self, SEL _cmd, UIGestureRecognizer *gesture) {
         for (NSInteger cfg = 0; cfg <= 14; cfg++) {
             BOOL found = NO;
             BOOL ok = MM2ConfigSupported(self, cfg, mode, device, &found);
-            if (!found) return; // fail-closed:探针不存在不弹
-            if (ok) [supported addObject:@(cfg)];
+            // 探针不存在不再 fail-closed 静默无反应(真机点按没反应):
+            // 全部列出供选,选中写偏好+刷新,无效配置系统自行忽略。
+            if (!found || ok) [supported addObject:@(cfg)];
         }
         if (!supported.count) return;
         UIAlertController *alert = [UIAlertController
@@ -1238,6 +1283,20 @@ static void MM2AttachTapConfigGesture(id vc, UIView *indicator) {
     [indicator addGestureRecognizer:tap];
     objc_setAssociatedObject(indicator, &mm2KeyTapConfigGesture, tap,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // 指示器常嵌在 userInteractionEnabled=NO 的顶栏容器里,手势
+    // 挂上也收不到触摸:祖先链逐个打开交互,并给父视图也挂一份。
+    for (UIView *a = indicator.superview; a; a = a.superview)
+        a.userInteractionEnabled = YES;
+    UIView *parent = indicator.superview;
+    if (parent && !objc_getAssociatedObject(parent, &mm2KeyTapConfigGesture)) {
+        UITapGestureRecognizer *ptap = [[UITapGestureRecognizer alloc]
+            initWithTarget:vc action:NSSelectorFromString(@"mm2TapConfig:")];
+        ptap.numberOfTouchesRequired = 1;
+        ptap.cancelsTouchesInView = NO;
+        [parent addGestureRecognizer:ptap];
+        objc_setAssociatedObject(parent, &mm2KeyTapConfigGesture, ptap,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 }
 static void MM2EnsureTapConfigGesture(id vc) {
     if (!MM2TapConfigOn()) return;
@@ -1340,6 +1399,22 @@ static void MM2ViewDidAppear(id self, SEL _cmd, BOOL animated) {
     UIView *view = [(UIViewController *)self view];
     [view setNeedsLayout];
     [view layoutIfNeeded];
+}
+static void MM2ViewWillAppear(id self, SEL _cmd, BOOL animated) {
+    MMGateReload();
+    if (camOrigViewWillAppear)
+        ((void (*)(id, SEL, BOOL))camOrigViewWillAppear)(self, _cmd, animated);
+    if (MM2CamOn()) MM2ApplyAspect169(self);
+}
+static void MM2ChangeMode(id self, SEL _cmd, NSInteger mode,
+                          NSInteger device, BOOL animated) {
+    if (camOrigChangeMode)
+        ((void (*)(id, SEL, NSInteger, NSInteger, BOOL))camOrigChangeMode)
+            (self, _cmd, mode, device, animated);
+    if (MM2CamOn()) {
+        MM2ApplyAspect169(self);
+        MM2EnsureTapConfigGesture(self);
+    }
 }
 static void MM2CreateControls(id self, SEL _cmd) {
     if (camOrigCreateControls)
@@ -1446,6 +1521,10 @@ static void MM2InstallCamera(void) {
                   (IMP)MM2DynLayoutSubviews, &camOrigDynLayout);
     MMSwizzle(vc, @selector(viewDidAppear:),
               (IMP)MM2ViewDidAppear, &camOrigViewDidAppear);
+    MMSwizzle(vc, @selector(viewWillAppear:),
+              (IMP)MM2ViewWillAppear, &camOrigViewWillAppear);
+    MMSwizzle(vc, NSSelectorFromString(@"changeToMode:device:animated:"),
+              (IMP)MM2ChangeMode, &camOrigChangeMode);
     MMSwizzle(vc, NSSelectorFromString(@"_startCapturingVideoWithRequest:"),
               (IMP)MM2StartCapturing, &camOrigStartCapturing);
     MMSwizzle(vc, NSSelectorFromString(
