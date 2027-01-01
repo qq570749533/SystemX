@@ -232,6 +232,24 @@ static void B1TouchUpdateVisibility(void) {
 }
 static void B1TouchClearAll(void);
 static void B1TouchLoadPrefs(void) {
+    // 原版 TrollCM 是守护进程,application:didFinishLaunching 后才建
+    // 窗口/渲染指示图;合并版 ctor 时 SpringBoard 尚未初始化,
+    // UIGraphicsBeginImageContextWithOptions(scale=0) 会调
+    // +[UIScreen mainScreen] 断言崩溃(卡注销,CI #118 日志实锤)。
+    // 场景未就绪时延迟重试,照搬原版启动后时机。
+    if (![UIApplication sharedApplication].connectedScenes.count) {
+        static BOOL b1TouchLoadPending;
+        if (!b1TouchLoadPending) {
+            b1TouchLoadPending = YES;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(0.5 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                               b1TouchLoadPending = NO;
+                               B1TouchLoadPrefs();
+                           });
+        }
+        return;
+    }
     NSDictionary *p = B1OrigPrefs(
         @"/var/mobile/Library/Preferences/com.iosdump.trollcm.plist");
     // 出厂默认值取原包 postinst 写入值(代码缺键默认值与之略有出入,
