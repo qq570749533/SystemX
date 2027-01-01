@@ -258,7 +258,7 @@ static void MM2ProbeEnsureWindow(void) {
             mm2ProbeWindow.rootViewController = root;
             CGFloat w = CGRectGetWidth([UIScreen mainScreen].bounds);
             mm2ProbeLabel = [[UILabel alloc] initWithFrame:CGRectMake(
-                6, 52, MAX(w - 12, 200), 205)];
+                6, 52, MAX(w - 12, 200), 285)];
             mm2ProbeLabel.numberOfLines = 0;
             mm2ProbeLabel.font = [UIFont monospacedSystemFontOfSize:11
                 weight:UIFontWeightRegular];
@@ -712,7 +712,7 @@ static void MM2ProbeCamera(NSString *where) {
             gravity = ((id (*)(id, SEL))objc_msgSend)(
                 layer, NSSelectorFromString(@"videoGravity")) ?: @"-";
         NSString *text = [NSString stringWithFormat:
-            @"PROBE %@ mode=%ld last=%ld fsP=%d fsV=%d should=%d mute=%d wx=%d\n"
+            @"PROBE CI170 %@ mode=%ld last=%ld fsP=%d fsV=%d should=%d mute=%d wx=%d\n"
             @"vc=%@ view=%@\nfinder=%@ %@\nclip=%@ %@\ncontent=%@ %@\n"
             @"preview=%@ %@ vp=%@\nvideoPreview=%@ %@ layer=%@ %@ g=%@",
             where, (long)MM2CurrentCaptureMode(), (long)mm2LastCaptureMode,
@@ -837,6 +837,16 @@ static BOOL MM2IsRecording(id vc, BOOL *found) {
 static void MM2ApplyAspectFillRecursively(id obj);
 static void MM2ApplyOverCaptureSettings(id layer);
 static BOOL mm2Aspect169Applied;
+static IMP camOrigPhotoModeCrop;
+static NSInteger MM2PhotoModeCrop(id self, SEL _cmd) {
+    // setter 在 iOS16.5 VC 上不存在(respSet=0),原版默认16:9
+    // 在此系统同样调不到。getter 源头返回2(照 PSCamera aspect
+    // 返回枚举的做法),开关关走 orig。
+    if (MM2Default169On() && MM2CurrentCaptureMode() == 0)
+        return 2;
+    return camOrigPhotoModeCrop
+        ? ((NSInteger (*)(id, SEL))camOrigPhotoModeCrop)(self, _cmd) : 0;
+}
 static void MM2ApplyAspect169(id vc) {
     // camerafullscreen defaultAspect169:独立开关,关全屏不影响。
     // 旧版进函数先置 applied,vc 未就绪/selector 不响应/默认模式切换
@@ -857,12 +867,28 @@ static void MM2ApplyAspect169(id vc) {
     @try {
         SEL getSel = NSSelectorFromString(@"photoModeAspectRatioCrop");
         SEL setSel = NSSelectorFromString(@"_handleUserChangedToAspectRatioCrop:");
-        if (![vc respondsToSelector:setSel]) return;
+        // 日志实锤 respSet=0/respGet=1:VC 上只有 getter,setter
+        // 不在 VC。逐个候选接收者找 setter(controller/engine)。
+        id setterTarget = nil;
+        NSMutableArray *cands = [NSMutableArray array];
+        if (vc) [cands addObject:vc];
+        for (NSString *k in @[@"_captureController", @"captureController",
+                              @"_captureEngine", @"_engine", @"_delegate",
+                              @"delegate"]) {
+            id o = MM2Ivar(vc, k.UTF8String) ?: MM2KVC(vc, @[k]);
+            if (o && ![cands containsObject:o]) [cands addObject:o];
+        }
+        for (id o in cands)
+            if ([o respondsToSelector:setSel]) { setterTarget = o; break; }
+        MM2ProbeLog([NSString stringWithFormat:
+            @"default169 setterTarget=%@ cands=%lu",
+            setterTarget ? NSStringFromClass(object_getClass(setterTarget))
+                         : @"nil", (unsigned long)cands.count]);
         NSInteger cur = -1;
         if ([vc respondsToSelector:getSel])
             cur = ((NSInteger (*)(id, SEL))objc_msgSend)(vc, getSel);
-        if (cur != 2)
-            ((void (*)(id, SEL, NSInteger))objc_msgSend)(vc, setSel, 2);
+        if (cur != 2 && setterTarget)
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(setterTarget, setSel, 2);
         if ([vc respondsToSelector:getSel])
             cur = ((NSInteger (*)(id, SEL))objc_msgSend)(vc, getSel);
         if (cur == 2) mm2Aspect169Applied = YES;
@@ -1062,23 +1088,11 @@ static void MM2ApplyOverCaptureSettings(id layer) {
             // 系统在视频模式可能从不调 setPrimaryCaptureRect,assoc
             // 不存在时旧版永不强制 primary,内容恒 16:9 黑边。探针
             // 帧已 430x932 铺满,全屏时无条件强制 primary 全屏比例。
-            // contentsRect 若被系统锁成 primary 子区,gravity
-            // AspectFill 只在子区内填充,帧铺满内容仍黑边。全屏
-            // 复位全幅(保存原值,关时恢复)。
-            {
-                CGRect cr = [(CALayer *)layer contentsRect];
-                if (!CGRectEqualToRect(cr, CGRectMake(0, 0, 1, 1))) {
-                    if (!objc_getAssociatedObject(layer,
-                            &mm2KeyOrigContentsRect))
-                        objc_setAssociatedObject(layer,
-                            &mm2KeyOrigContentsRect,
-                            [NSValue valueWithCGRect:cr],
-                            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    [(CALayer *)layer setContentsRect:
-                        CGRectMake(0, 0, 1, 1)];
-                }
-            }
-            if (YES) {
+            // 原版条件:系统先请求过 primary(assoc 存在)才强制;
+            // CI166 无条件强制+CI169 contentsRect 复位后视频只剩
+            // 中间一条,两处自创改动回退到原版最小集。
+            if (objc_getAssociatedObject(layer,
+                    &mm2KeyOrigPrimaryAspect)) {
                 CGRect b = [(CALayer *)layer bounds];
                 CGFloat w = CGRectGetWidth(b), h = CGRectGetHeight(b);
                 IMP orig = MM2PrimaryOrig(layer, @"primary");
@@ -1109,12 +1123,6 @@ static void MM2ApplyOverCaptureSettings(id layer) {
                     savedAspect.doubleValue,
                     savedCenter ? savedCenter.CGPointValue
                                 : CGPointMake(0.5, 0.5));
-            NSValue *savedCR = objc_getAssociatedObject(layer,
-                &mm2KeyOrigContentsRect);
-            if (savedCR)
-                [(CALayer *)layer setContentsRect:savedCR.CGRectValue];
-            objc_setAssociatedObject(layer, &mm2KeyOrigContentsRect, nil,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(layer, &mm2KeyOrigPrimaryAspect, nil,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(layer, &mm2KeyOrigPrimaryCenter, nil,
@@ -2012,8 +2020,38 @@ static void MM2InstallAudioMute(int process) {
          (void *)MM2CreateSystemSoundID,
          (void **)&mm2OrigCreateSystemSoundID},
     };
-    // fishhook rebind_symbols 自带 dyld 回调,后加载镜像也覆盖。
-    rebind_symbols(rebindings, 5);
+    // 原版 camerafullscreen 用 MSHookFunction 内联钩函数本身;
+    // fishhook 只改导入方 GOT,CameraUI/微信内部调用吞不到
+    // (录像提示音/微信快门仍响、sound sid 日志一行没有)。
+    // dlsym 取 MSHookFunction(ElleKit 提供),取不到才 fishhook。
+    typedef void (*MM2MSHookFn)(void *, void *, void **);
+    MM2MSHookFn msHook = (MM2MSHookFn)dlsym(RTLD_DEFAULT, "MSHookFunction");
+    if (msHook) {
+        struct { const char *name; void *repl; void **orig; } hooks[] = {
+            {"AudioServicesPlaySystemSound", (void *)MM2PlaySystemSound,
+             (void **)&mm2OrigPlaySystemSound},
+            {"AudioServicesPlaySystemSoundWithCompletion",
+             (void *)MM2PlaySystemSoundWithCompletion,
+             (void **)&mm2OrigPlaySystemSoundWithCompletion},
+            {"AudioServicesPlayAlertSound", (void *)MM2PlayAlertSound,
+             (void **)&mm2OrigPlayAlertSound},
+            {"AudioServicesPlayAlertSoundWithCompletion",
+             (void *)MM2PlayAlertSoundWithCompletion,
+             (void **)&mm2OrigPlayAlertSoundWithCompletion},
+            {"AudioServicesCreateSystemSoundID",
+             (void *)MM2CreateSystemSoundID,
+             (void **)&mm2OrigCreateSystemSoundID},
+        };
+        for (unsigned i = 0; i < 5; i++) {
+            void *target = dlsym(RTLD_DEFAULT, hooks[i].name);
+            if (target) msHook(target, hooks[i].repl, hooks[i].orig);
+        }
+        MM2ProbeLog([NSString stringWithFormat:
+            @"audio MSHookFunction proc=%d orig=%d", process,
+            mm2OrigPlaySystemSound != NULL]);
+    } else {
+        rebind_symbols(rebindings, 5);
+    }
 }
 static IMP camOrigAVPlayerPlay, camOrigAVPlayerPlayAtTime;
 static BOOL MM2AVPlayerMuted(id self) {
@@ -3236,10 +3274,11 @@ static NSInteger MM2AspectForMode(id self, SEL _cmd, NSInteger mode) {
         @"aspectForMode mode=%ld fsP=%d fsV=%d curMode=%ld",
         (long)mode, MM2FullscreenPhotoOn(), MM2FullscreenVideoOn(),
         (long)MM2CurrentCaptureMode()]);
-    if ((mode == 0 && MM2FullscreenPhotoOn()) ||
-        (mode == 1 && MM2FullscreenVideoOn()) ||
-        (mode != 0 && mode != 1 && MM2FullscreenAnyOn()))
-        return 4; // pscamera 原版无条件恒返回4,不分 mode
+    // camerafullscreen 原版不钩 aspect;PSCamera 恒返回4 与容器
+    // 扩张+primary 强制叠加后视频只剩中间一条。只照片 mode0
+    // 返回4(照片已铺满勿回归),视频走 orig 靠原版容器/OverCapture。
+    if (mode == 0 && MM2FullscreenPhotoOn())
+        return 4;
     IMP orig = MM2AspectOrig(self, @"aspect", camOrigAspectForMode);
     return orig
         ? ((NSInteger (*)(id, SEL, NSInteger))orig)(self, _cmd, mode) : 0;
@@ -3251,9 +3290,7 @@ static NSInteger MM2AspectForModeDevice(id self, SEL _cmd, NSInteger mode, NSInt
         @"aspectForModeDevice mode=%ld device=%ld fsP=%d fsV=%d",
         (long)mode, (long)device, MM2FullscreenPhotoOn(),
         MM2FullscreenVideoOn()]);
-    if ((mode == 0 && MM2FullscreenPhotoOn()) ||
-        (mode == 1 && MM2FullscreenVideoOn()) ||
-        (mode != 0 && mode != 1 && MM2FullscreenAnyOn()))
+    if (mode == 0 && MM2FullscreenPhotoOn())
         return 4;
     IMP orig = MM2AspectOrig(self, @"aspectDevice", camOrigAspectForModeDevice);
     return orig
@@ -3493,6 +3530,8 @@ static void MM2InstallCamera(void) {
               (IMP)MM2AspectForMode, &camOrigAspectForMode);
     MMSwizzle(vc, NSSelectorFromString(@"_aspectRatioForMode:devicePosition:"),
               (IMP)MM2AspectForModeDevice, &camOrigAspectForModeDevice);
+    MMSwizzle(vc, NSSelectorFromString(@"photoModeAspectRatioCrop"),
+              (IMP)MM2PhotoModeCrop, &camOrigPhotoModeCrop);
     if (!mm2AspectOrigs) mm2AspectOrigs = [NSMutableDictionary dictionary];
     {
         int count = objc_getClassList(NULL, 0);
@@ -4168,7 +4207,7 @@ void MMInstallMore2(void) {
         [bundleID isEqualToString:@"com.apple.camera"] ||
         [bundleID isEqualToString:@"com.tencent.xin"])
     MM2ProbeLog([NSString stringWithFormat:
-        @"install CI168 bundle=%@ fsP=%d fsV=%d mute=%d wx=%d finder=%d fsFinder=%d "
+        @"install CI170 bundle=%@ fsP=%d fsV=%d mute=%d wx=%d finder=%d fsFinder=%d "
         @"preview=%d videoPreview=%d photoSettings=%d photoOutput=%d",
         bundleID, MM2FullscreenPhotoOn(), MM2FullscreenVideoOn(),
         MM2ShutterMuteOn(), MM2WeChatMuteOn(),
@@ -4187,7 +4226,7 @@ void MMInstallMore2(void) {
         MM2InstallResumeRec();
         // 进相机即显示探针(独立窗口,scene 未就绪靠重试补建)
         MM2ProbeShow(nil, [NSString stringWithFormat:
-            @"PROBE install camera fsP=%d fsV=%d mute=%d wx=%d mode=%ld",
+            @"PROBE CI170 install camera fsP=%d fsV=%d mute=%d wx=%d mode=%ld",
             MM2FullscreenPhotoOn(), MM2FullscreenVideoOn(),
             MM2ShutterMuteOn(), MM2WeChatMuteOn(),
             (long)MM2CurrentCaptureMode()]);
