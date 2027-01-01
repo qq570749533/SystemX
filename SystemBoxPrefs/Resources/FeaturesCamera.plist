@@ -140,7 +140,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>全屏取景铺满屏幕，不再显示上下黑边；开关后重开相机生效。</string>
+			<string>拍照时取景画面裁切铺满整个屏幕，不再显示上下黑边；开关后重开相机生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -150,9 +150,9 @@
 			<key>defaults</key>
 			<string>com.systembox</string>
 			<key>key</key>
-			<string>cameraFullscreenEnabled</string>
+			<string>cameraFullscreenPhotoEnabled</string>
 			<key>label</key>
-			<string>全屏相机</string>
+			<string>全屏拍照</string>
 			<key>systemImage</key>
 			<string>camera.fill</string>
 		</dict>
@@ -160,7 +160,27 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>拍照与录像开始/结束不再播放提示音；独立开关，关全屏相机不影响。</string>
+			<string>录制视频时取景画面裁切铺满整个屏幕，不再显示上下黑边；开关后重开相机生效。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>cameraFullscreenVideoEnabled</string>
+			<key>label</key>
+			<string>全屏录像</string>
+			<key>systemImage</key>
+			<string>video.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>拍照与录像开始/结束不再播放提示音；独立开关，关全屏拍照/录像不影响。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -200,7 +220,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>拍照保存的照片裁成与全屏取景完全一致的比例（约1860x4032，优先于16:9输出；需全屏相机开启）。</string>
+			<string>拍照保存的照片裁成与全屏取景完全一致的比例（约1860x4032，优先于16:9输出；需全屏拍照开启）。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -274,7 +294,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>每次进相机自动把画幅选到16:9；独立开关，关全屏相机不影响。</string>
+			<string>每次进相机自动把画幅选到16:9；独立开关，关全屏拍照/录像不影响。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -294,7 +314,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>仅全屏取景时生效：顶部/底部控件与模式转盘纵向偏移，0为原位，正数下移、负数上移；改后切回相机立即生效。</string>
+			<string>仅全屏拍照或全屏录像生效：顶部/底部控件与模式转盘纵向偏移，0为原位，正数下移、负数上移；改后切回相机立即生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

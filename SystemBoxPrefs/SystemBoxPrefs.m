@@ -110,16 +110,33 @@ static NSString *const kSBPrefsChanged = @"com.systembox.prefschanged";
 // ---------- Shared helpers (static functions in the original) ----------
 
 // sub_86d4 / inlined everywhere: mutable copy of the prefs plist, or empty dict.
+static NSMutableDictionary *SBXMigrateFullscreenKeys(NSMutableDictionary *dict) {
+    id oldFullscreen = dict[@"cameraFullscreenEnabled"];
+    if ([oldFullscreen isKindOfClass:[NSNumber class]] ||
+        [oldFullscreen isKindOfClass:[NSString class]]) {
+        if (!dict[@"cameraFullscreenPhotoEnabled"])
+            dict[@"cameraFullscreenPhotoEnabled"] = oldFullscreen;
+        if (!dict[@"cameraFullscreenVideoEnabled"])
+            dict[@"cameraFullscreenVideoEnabled"] = oldFullscreen;
+    }
+    [dict removeObjectForKey:@"cameraFullscreenEnabled"];
+    return dict;
+}
 static NSMutableDictionary *SBLoadMutablePrefs(void) {
     NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:jbroot(kSBPrefsPath)];
-    return dict ? [dict mutableCopy] : [NSMutableDictionary dictionary];
+    return SBXMigrateFullscreenKeys(dict ? [dict mutableCopy]
+                                         : [NSMutableDictionary dictionary]);
 }
 static NSDictionary *sbxPrefsCache;
 static NSDictionary *SBLoadPrefs(void) {
     // cellForRow 每 cell 都调 readPreferenceValue:全量读 plist 是列表
     // 滑动空白/掉帧一因。缓存字典,写偏好时失效(见 SBWritePrefsAndNotify)。
-    if (!sbxPrefsCache)
-        sbxPrefsCache = [NSDictionary dictionaryWithContentsOfFile:jbroot(kSBPrefsPath)] ?: @{};
+    if (!sbxPrefsCache) {
+        NSDictionary *dict =
+            [NSDictionary dictionaryWithContentsOfFile:jbroot(kSBPrefsPath)];
+        sbxPrefsCache = dict
+            ? SBXMigrateFullscreenKeys([dict mutableCopy]) : @{};
+    }
     return sbxPrefsCache;
 }
 // sub_da88 and inlined elsewhere: write atomically + Darwin notification.
@@ -153,7 +170,7 @@ static NSSet<NSString *> *SBXPrefWhitelist(void) {
             @"widgetMultiItemDrag",
             @"hideFolderTitleBackground",
             @"appStoreAdEnabled", @"noCShareEnabled", @"batmanEnabled", @"filesBrowsingOnlyEnabled", @"rippleEnabled", @"silkCursorEnabled", @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled", @"recordAnywhereEnabled", @"recorderBubbleEnabled",
-            @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"cameraFullscreenEnabled", @"cameraDoubleTapEnabled", @"cameraPauseEnabled", @"cameraTorchEnabled", @"cameraElapsedEnabled", @"cameraTapConfigEnabled", @"cameraTopOffset", @"cameraBottomOffset", @"cameraModeDialOffset",  @"autoScrollEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled", @"cameraShutterMuteEnabled", @"cameraWeChatMuteEnabled", @"cameraFullscreenPhotoOutputEnabled", @"cameraKeep169PhotoEnabled", @"cameraDefaultAspect169Enabled", @"cameraDefaultCaptureMode"]];
+            @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"cameraFullscreenPhotoEnabled", @"cameraFullscreenVideoEnabled", @"cameraDoubleTapEnabled", @"cameraPauseEnabled", @"cameraTorchEnabled", @"cameraElapsedEnabled", @"cameraTapConfigEnabled", @"cameraTopOffset", @"cameraBottomOffset", @"cameraModeDialOffset",  @"autoScrollEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled", @"cameraShutterMuteEnabled", @"cameraWeChatMuteEnabled", @"cameraFullscreenPhotoOutputEnabled", @"cameraKeep169PhotoEnabled", @"cameraDefaultAspect169Enabled", @"cameraDefaultCaptureMode"]];
     });
     return keys;
 }
@@ -170,9 +187,24 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
     // 种子前先读现有文件:本次写入若因文件读不到/残留路径拿到空字典,
     // 缺键种子 @YES 会把用户显式关的开关整批写回开(关开关后切相机
     // 再回设置显示开着)。缺键优先保留文件现值,文件也没有才种子开。
-    NSDictionary *existingPrefs =
+    NSDictionary *existingPrefsRaw =
         [NSDictionary dictionaryWithContentsOfFile:jbroot(kSBPrefsPath)];
-    for (NSString *seedKey in @[@"alarmSearchEnabled", @"allowLocationOnceEnabled", @"allowNetworkEnabled", @"appBadgeEnabled", @"appStoreAdEnabled", @"autoScrollEnabled", @"avPhotosPiPEnabled", @"batmanEnabled", @"brightnessEnhanceEnabled", @"ccMuteModuleEnabled", @"evanescoEnabled", @"exactTimeAlarmsEnabled", @"exactTimeNotificationsEnabled", @"explosiveIconsEnabled", @"filesBrowsingOnlyEnabled", @"freePIPDisablePIPStashEnabled", @"freePIPEnabled", @"hideUpdateEraseEnabled", @"ios27StatusBarEnabled", @"kbDefaultEnabled", @"lensLockEnabled", @"moreLinesNotificationsEnabled", @"noCShareEnabled", @"notesReadOnlyEnabled", @"notificationGroupCountEnabled", @"notiflyxEnabled", @"oledDarkModeEnabled", @"oledKeyboardEnabled", @"oneNotificationListEnabled", @"photoHideEnabled", @"pipHookEnabled", @"powerSettingsEnabled", @"psCameraEnabled", @"cameraFullscreenEnabled", @"cameraDoubleTapEnabled", @"cameraPauseEnabled", @"cameraTorchEnabled", @"cameraElapsedEnabled", @"cameraTapConfigEnabled", @"cameraShutterMuteEnabled", @"cameraWeChatMuteEnabled", @"cameraFullscreenPhotoOutputEnabled", @"cameraKeep169PhotoEnabled", @"cameraDefaultAspect169Enabled", @"quickAppsKillEnabled", @"recordAnywhereEnabled", @"recorderBubbleEnabled", @"removeWidgetBGEnabled", @"resumeRecEnabled", @"rippleEnabled", @"safariDownloadClearEnabled", @"sileoAvatarSpinEnabled", @"silkCursorEnabled", @"slideshowProgressEnabled", @"storageAppCountEnabled", @"swipeAwayNowPlayingEnabled", @"swipeSelectionEnabled", @"touchIndicatorEnabled", @"tvLockEnabled"])
+    NSDictionary *existingPrefs = existingPrefsRaw
+        ? SBXMigrateFullscreenKeys([existingPrefsRaw mutableCopy]) : nil;
+    // 输入字典可能仍带旧合并键而文件已迁移:白名单过滤前先迁移补新键。
+    {
+        id oldFullscreen = prefs[@"cameraFullscreenEnabled"];
+        if ([oldFullscreen isKindOfClass:[NSNumber class]] ||
+            [oldFullscreen isKindOfClass:[NSString class]]) {
+            if (!filtered[@"cameraFullscreenPhotoEnabled"] &&
+                !existingPrefs[@"cameraFullscreenPhotoEnabled"])
+                filtered[@"cameraFullscreenPhotoEnabled"] = oldFullscreen;
+            if (!filtered[@"cameraFullscreenVideoEnabled"] &&
+                !existingPrefs[@"cameraFullscreenVideoEnabled"])
+                filtered[@"cameraFullscreenVideoEnabled"] = oldFullscreen;
+        }
+    }
+    for (NSString *seedKey in @[@"alarmSearchEnabled", @"allowLocationOnceEnabled", @"allowNetworkEnabled", @"appBadgeEnabled", @"appStoreAdEnabled", @"autoScrollEnabled", @"avPhotosPiPEnabled", @"batmanEnabled", @"brightnessEnhanceEnabled", @"ccMuteModuleEnabled", @"evanescoEnabled", @"exactTimeAlarmsEnabled", @"exactTimeNotificationsEnabled", @"explosiveIconsEnabled", @"filesBrowsingOnlyEnabled", @"freePIPDisablePIPStashEnabled", @"freePIPEnabled", @"hideUpdateEraseEnabled", @"ios27StatusBarEnabled", @"kbDefaultEnabled", @"lensLockEnabled", @"moreLinesNotificationsEnabled", @"noCShareEnabled", @"notesReadOnlyEnabled", @"notificationGroupCountEnabled", @"notiflyxEnabled", @"oledDarkModeEnabled", @"oledKeyboardEnabled", @"oneNotificationListEnabled", @"photoHideEnabled", @"pipHookEnabled", @"powerSettingsEnabled", @"psCameraEnabled", @"cameraFullscreenPhotoEnabled", @"cameraFullscreenVideoEnabled", @"cameraDoubleTapEnabled", @"cameraPauseEnabled", @"cameraTorchEnabled", @"cameraElapsedEnabled", @"cameraTapConfigEnabled", @"cameraShutterMuteEnabled", @"cameraWeChatMuteEnabled", @"cameraFullscreenPhotoOutputEnabled", @"cameraKeep169PhotoEnabled", @"cameraDefaultAspect169Enabled", @"quickAppsKillEnabled", @"recordAnywhereEnabled", @"recorderBubbleEnabled", @"removeWidgetBGEnabled", @"resumeRecEnabled", @"rippleEnabled", @"safariDownloadClearEnabled", @"sileoAvatarSpinEnabled", @"silkCursorEnabled", @"slideshowProgressEnabled", @"storageAppCountEnabled", @"swipeAwayNowPlayingEnabled", @"swipeSelectionEnabled", @"touchIndicatorEnabled", @"tvLockEnabled"])
         if (!filtered[seedKey])
             filtered[seedKey] = existingPrefs[seedKey] ?: @YES;
     prefs = filtered;
@@ -226,7 +258,7 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
             @"disableAppLibrary", @"folderExpandedTitleEnabled",
             @"folderMultiItemDrag", @"widgetMultiItemDrag",
             @"hideFolderTitleBackground",
-            @"appStoreAdEnabled", @"noCShareEnabled", @"batmanEnabled", @"filesBrowsingOnlyEnabled", @"rippleEnabled", @"silkCursorEnabled", @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled", @"recordAnywhereEnabled", @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"cameraFullscreenEnabled", @"cameraDoubleTapEnabled", @"cameraPauseEnabled", @"cameraTorchEnabled", @"cameraElapsedEnabled", @"cameraTapConfigEnabled", @"cameraShutterMuteEnabled", @"cameraWeChatMuteEnabled", @"cameraFullscreenPhotoOutputEnabled", @"cameraKeep169PhotoEnabled", @"cameraDefaultAspect169Enabled",  @"autoScrollEnabled", @"recorderBubbleEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled"];
+            @"appStoreAdEnabled", @"noCShareEnabled", @"batmanEnabled", @"filesBrowsingOnlyEnabled", @"rippleEnabled", @"silkCursorEnabled", @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled", @"recordAnywhereEnabled", @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"cameraFullscreenPhotoEnabled", @"cameraFullscreenVideoEnabled", @"cameraDoubleTapEnabled", @"cameraPauseEnabled", @"cameraTorchEnabled", @"cameraElapsedEnabled", @"cameraTapConfigEnabled", @"cameraShutterMuteEnabled", @"cameraWeChatMuteEnabled", @"cameraFullscreenPhotoOutputEnabled", @"cameraKeep169PhotoEnabled", @"cameraDefaultAspect169Enabled",  @"autoScrollEnabled", @"recorderBubbleEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled"];
         uint64_t mask = (uint64_t)1 << 63;
         for (NSUInteger i = 0; i < gateKeys.count && i < 63; i++) {
             id v = prefs[gateKeys[i]];
@@ -255,7 +287,7 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
                                             @"rippleEnabled", @"silkCursorEnabled",
                                             @"lensLockEnabled", @"alarmSearchEnabled",
                                             @"hideUpdateEraseEnabled",
-                                            @"recordAnywhereEnabled", @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"cameraFullscreenEnabled", @"cameraDoubleTapEnabled", @"cameraPauseEnabled", @"cameraTorchEnabled", @"cameraElapsedEnabled", @"cameraTapConfigEnabled", @"cameraShutterMuteEnabled", @"cameraWeChatMuteEnabled", @"cameraFullscreenPhotoOutputEnabled", @"cameraKeep169PhotoEnabled", @"cameraDefaultAspect169Enabled", @"autoScrollEnabled", @"recorderBubbleEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled"];
+                                            @"recordAnywhereEnabled", @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"cameraFullscreenPhotoEnabled", @"cameraFullscreenVideoEnabled", @"cameraDoubleTapEnabled", @"cameraPauseEnabled", @"cameraTorchEnabled", @"cameraElapsedEnabled", @"cameraTapConfigEnabled", @"cameraShutterMuteEnabled", @"cameraWeChatMuteEnabled", @"cameraFullscreenPhotoOutputEnabled", @"cameraKeep169PhotoEnabled", @"cameraDefaultAspect169Enabled", @"autoScrollEnabled", @"recorderBubbleEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled"];
         for (NSUInteger i = 0; i < singleKeys.count && i < 128; i++) {
             NSString *name = [@"com.systembox.gate." stringByAppendingString:singleKeys[i]];
             id v = prefs[singleKeys[i]];
