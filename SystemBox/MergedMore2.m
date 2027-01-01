@@ -398,12 +398,12 @@ static BOOL MM2CamOn(void) { return MMOn(@"psCameraEnabled"); }
 // 在 didLoad 前命中被误杀,原版此处返回 NO)。
 static __weak id mm2WeakVC, mm2WeakView, mm2WeakPreviewVC;
 static BOOL MM2ShouldFullscreen(void) {
-    if (!MM2CamOn()) return NO;
-    id vc = mm2WeakVC;
-    SEL sel = NSSelectorFromString(@"currentCaptureMode");
-    if (!vc || ![vc respondsToSelector:sel]) return YES;
-    NSInteger mode = ((NSInteger (*)(id, SEL))objc_msgSend)(vc, sel);
-    return mode == 0 || mode == 1;
+    // iOS16.5 全屏只走 pscamera 原版 _aspectRatioForMode: 返回4。
+    // camerafullscreen 是 iOS17 适配包,其 crop 强制/扩容器/reticle
+    // 隐藏/gravity fill/overcapture primary 强制在 iOS16.5 上与原生
+    // 取景布局打架(真机 CI139-152 恒4:3,overcapture 还会把 primary
+    // 锁成 letterbox 比例),全部停用走 orig/恢复,不再叠加。
+    return NO;
 }
 
 // 快速手电谓词:device!=1 && device<=7 && mode∈{1,2,5}。
@@ -469,7 +469,9 @@ static void MM2ApplyAspectFillRecursively(id obj);
 static void MM2ApplyOverCaptureSettings(id layer);
 static BOOL mm2Aspect169Applied;
 static void MM2ApplyAspect169(id vc) {
-    // camerafullscreen 原版:一次性标志,crop 已为2跳过,不恒调
+    // 不再强制 photoModeAspectRatioCrop:pscamera 原版不碰 crop,
+    // 强制 crop=2 会把取景锁在 16:9 letterbox 并写用户偏好。
+    return;
     if (!MM2CamOn() || mm2Aspect169Applied) return;
     mm2Aspect169Applied = YES;
     @try {
@@ -928,23 +930,11 @@ static void MM2ElapsedUpdateText(id self, SEL _cmd) {
         if ([self respondsToSelector:labelSel])
             label = ((id (*)(id, SEL))objc_msgSend)(self, labelSel);
         if (!label) label = MM2KVC(self, @[@"_timeLabel", @"__timeLabel"]);
-        if (label && [label respondsToSelector:@selector(setText:)]) {
-            NSString *oldText = [label respondsToSelector:@selector(text)]
-                ? ((id (*)(id, SEL))objc_msgSend)(label, @selector(text)) : nil;
+        if (label && [label respondsToSelector:@selector(setText:)])
+            // pscamera 原版只 setText:,零布局代码。UILabel 自行失效
+            // intrinsic,原生 _updateForTimer: 路径定宽;自加 invalidate/
+            // layoutIfNeeded 会在首次显示定宽前把胶囊压成小红白条。
             ((void (*)(id, SEL, id))objc_msgSend)(label, @selector(setText:), text);
-            // 首次录像定宽:短文本->12字符毫秒文本时失效 intrinsic 并让
-            // 父视图重布局,否则胶囊按短文本定宽塌成小红白条(第二次
-            // 残留长文本才正常)。长度不变的 tick 不触发,无 1kHz 开销。
-            if (!oldText || oldText.length != text.length) {
-                if ([self isKindOfClass:[UIView class]]) {
-                    [(UIView *)self invalidateIntrinsicContentSize];
-                    [[(UIView *)self superview] setNeedsLayout];
-                    [(UIView *)self setNeedsLayout];
-                }
-                if ([label isKindOfClass:[UIView class]])
-                    [(UIView *)label invalidateIntrinsicContentSize];
-            }
-        }
     } @catch (__unused NSException *e) {}
 }
 
@@ -981,21 +971,6 @@ static void MM2ElapsedStartTimer(id self, SEL _cmd) {
         NSRunLoop *loop = [NSRunLoop mainRunLoop];
         [loop addTimer:timer forMode:NSDefaultRunLoopMode];
         [loop addTimer:timer forMode:UITrackingRunLoopMode];
-        // 首次定宽补偿:同步预置毫秒长文本并失效布局,赶在原生按
-        // 短文本定宽之前;下一 runloop 再 layout 一次兜底。
-        MM2ElapsedUpdateText(self, NSSelectorFromString(@"_updateText"));
-        if ([self isKindOfClass:[UIView class]]) {
-            UIView *v = (UIView *)self;
-            [v invalidateIntrinsicContentSize];
-            [v setNeedsLayout];
-            [v.superview setNeedsLayout];
-            __weak UIView *weakV = v;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [weakV invalidateIntrinsicContentSize];
-                [weakV.superview setNeedsLayout];
-                [weakV.superview layoutIfNeeded];
-            });
-        }
     } @catch (__unused NSException *e) {}
 }
 // pscamera 原版 updateUI:recording:(0x5b30 新增方法):只改颜色。
@@ -1958,20 +1933,28 @@ static void MM2BottomBarLayout(id self, SEL _cmd) {
 #pragma mark VC 生命周期 hook(双击/暂停按钮/点按配置的挂载点)
 
 static IMP camOrigAspectForMode, camOrigAspectForModeDevice, camOrigViewDidLoad;
+static NSMutableDictionary *mm2AspectOrigs;
+static IMP MM2AspectOrig(id self, NSString *key, IMP fallback) {
+    NSValue *v = mm2AspectOrigs[[NSString stringWithFormat:@"%@|%@",
+        NSStringFromClass(object_getClass(self)), key]];
+    return v ? (IMP)[v pointerValue] : fallback;
+}
 static void MM2InstallCamera(void);
 // pscamera 原版 _aspectRatioForMode: 全屏画幅;16:9 枚举2。
 // 只改 crop setter 时 graph 仍按旧画幅建(真机恒4:3),此处源头返回2。
 static NSInteger MM2AspectForMode(id self, SEL _cmd, NSInteger mode) {
     if (MM2CamOn()) return 4; // pscamera 原版恒返回4(全屏),2是crop域枚举
-    return camOrigAspectForMode
-        ? ((NSInteger (*)(id, SEL, NSInteger))camOrigAspectForMode)(self, _cmd, mode) : 0;
+    IMP orig = MM2AspectOrig(self, @"aspect", camOrigAspectForMode);
+    return orig
+        ? ((NSInteger (*)(id, SEL, NSInteger))orig)(self, _cmd, mode) : 0;
 }
 static NSInteger MM2AspectForModeDevice(id self, SEL _cmd, NSInteger mode, NSInteger device) {
     // iOS16.5 若走双参版,单参钩永不被调(CI149 只装单参仍4:3);
     // 双参同样返回 pscamera 全屏枚举4,方法不存在时 swizzle 跳过。
     if (MM2CamOn()) return 4;
-    return camOrigAspectForModeDevice
-        ? ((NSInteger (*)(id, SEL, NSInteger, NSInteger))camOrigAspectForModeDevice)(self, _cmd, mode, device) : 0;
+    IMP orig = MM2AspectOrig(self, @"aspectDevice", camOrigAspectForModeDevice);
+    return orig
+        ? ((NSInteger (*)(id, SEL, NSInteger, NSInteger))orig)(self, _cmd, mode, device) : 0;
 }
 static void MM2CamViewDidLoad(id self, SEL _cmd) {
     if (camOrigViewDidLoad) ((void (*)(id, SEL))camOrigViewDidLoad)(self, _cmd);
@@ -2202,6 +2185,50 @@ static void MM2InstallCamera(void) {
               (IMP)MM2AspectForMode, &camOrigAspectForMode);
     MMSwizzle(vc, NSSelectorFromString(@"_aspectRatioForMode:devicePosition:"),
               (IMP)MM2AspectForModeDevice, &camOrigAspectForModeDevice);
+    // 子类若重写 _aspectRatioForMode:,基类钩子不命中(实例走子类
+    // 实现),逐子类补装;orig 按类名存,关开关走各自原实现。
+    if (!mm2AspectOrigs) mm2AspectOrigs = [NSMutableDictionary dictionary];
+    {
+        int count = objc_getClassList(NULL, 0);
+        Class *classes = count > 0
+            ? (Class *)malloc(sizeof(Class) * (unsigned)count) : NULL;
+        if (classes) {
+            count = objc_getClassList(classes, count);
+            for (int i = 0; i < count; i++) {
+                Class c = classes[i];
+                if (c == vc) continue;
+                BOOL isSub = NO;
+                for (Class sup = class_getSuperclass(c); sup;
+                     sup = class_getSuperclass(sup))
+                    if (sup == vc) { isSub = YES; break; }
+                if (!isSub) continue;
+                struct { NSString *sel; IMP imp; NSString *key; } ah[] = {
+                    {@"_aspectRatioForMode:", (IMP)MM2AspectForMode, @"aspect"},
+                    {@"_aspectRatioForMode:devicePosition:",
+                     (IMP)MM2AspectForModeDevice, @"aspectDevice"},
+                };
+                for (unsigned j = 0; j < 2; j++) {
+                    SEL sel = NSSelectorFromString(ah[j].sel);
+                    unsigned mcount = 0;
+                    Method *methods = class_copyMethodList(c, &mcount);
+                    BOOL own = NO;
+                    for (unsigned k = 0; k < mcount; k++)
+                        if (method_getName(methods[k]) == sel) own = YES;
+                    if (methods) free(methods);
+                    if (!own) continue;
+                    IMP orig = NULL;
+                    if (MMSwizzle(c, sel, ah[j].imp, &orig) && orig) {
+                        NSString *k = [NSString stringWithFormat:@"%@|%@",
+                                       NSStringFromClass(c), ah[j].key];
+                        if (!mm2AspectOrigs[k])
+                            mm2AspectOrigs[k] =
+                                [NSValue valueWithPointer:(void *)orig];
+                    }
+                }
+            }
+            free(classes);
+        }
+    }
     MMSwizzle(vc, NSSelectorFromString(@"changeToMode:device:animated:"),
               (IMP)MM2ChangeMode, &camOrigChangeMode);
     MMSwizzle(vc, NSSelectorFromString(@"_startCapturingVideoWithRequest:"),
