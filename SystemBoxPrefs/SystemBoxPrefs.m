@@ -181,6 +181,7 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
     if (!filtered[@"alarmSearchEnabled"]) filtered[@"alarmSearchEnabled"] = @YES;
     if (!filtered[@"hideUpdateEraseEnabled"]) filtered[@"hideUpdateEraseEnabled"] = @YES;
     if (!filtered[@"recordAnywhereEnabled"]) filtered[@"recordAnywhereEnabled"] = @YES;
+    if (!filtered[@"slideshowProgressEnabled"]) filtered[@"slideshowProgressEnabled"] = @YES;
     prefs = filtered;
     NSString *path = jbroot(kSBPrefsPath);
     [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]

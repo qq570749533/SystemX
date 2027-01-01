@@ -1251,11 +1251,11 @@ static void MMEnsureRecorderBubble(void) {
 
 #pragma mark - 10. 控制中心静音模块 ccMuteModuleEnabled(SpringBoard)
 
-// 同步托管偏好文件;改动需注销(respring)后控制中心才重新读模块列表。
-// 原包机制:装/删文件 + killall -9 cfprefsd + 注销。直接改文件不走
-// CFPreferences,cfprefsd 缓存不失效,注销也不重启 cfprefsd——只删
-// 文件模块关不掉。改完必须杀 cfprefsd;每进程首次同步强制杀一次,
-// 清存量脏缓存(已关用户升级后文件无变化也要刷新)。
+// 开关即安装/卸载原生静音模块,同原包 enableccmutemodule:
+// 开=安装托管 plist(SBIconVisibility=YES),关=卸载(删键,空则删文件,
+// 不留显式 NO)。改动需注销后控制中心才重新读模块列表。直接改文件
+// 不走 CFPreferences,cfprefsd 缓存不失效,注销也不重启 cfprefsd,
+// 改完必须杀 cfprefsd;每进程首次同步强制杀一次,清存量脏缓存。
 static void MMKillCfprefsd(void) {
     static const char *candidates[] = {
         "/var/jb/usr/bin/killall", "/usr/bin/killall", NULL};
@@ -1288,16 +1288,18 @@ static void MMSyncCCMute(void) {
                          @"com.apple.control-center.MuteModule.plist";
         NSFileManager *fm = [NSFileManager defaultManager];
         NSError *error = nil;
+        BOOL fileExists = [fm fileExistsAtPath:path];
         NSMutableDictionary *dict = [[NSDictionary
             dictionaryWithContentsOfFile:path] mutableCopy]
             ?: [NSMutableDictionary dictionary];
         BOOL want = MMOn(@"ccMuteModuleEnabled");
         id current = dict[@"SBIconVisibility"];
-        BOOL hasCurrent = [current isKindOfClass:[NSNumber class]];
+        BOOL installed = [current isKindOfClass:[NSNumber class]] &&
+                         [current boolValue];
         BOOL changed = NO;
-        if (!hasCurrent || [current boolValue] != want) {
-            // 开写 YES,关写显式 NO(状态无歧义,可回读校验;prerm 清键)
-            dict[@"SBIconVisibility"] = @(want);
+        if (want && !installed) {
+            // 安装:写托管 plist,同原包文件内容
+            dict[@"SBIconVisibility"] = @YES;
             NSString *dir = [path stringByDeletingLastPathComponent];
             if (![fm createDirectoryAtPath:dir
                 withIntermediateDirectories:YES attributes:nil error:&error])
@@ -1311,13 +1313,39 @@ static void MMSyncCCMute(void) {
                 chmod(path.UTF8String, 0644); // cfprefsd 须可读,root 预写后 mobile 读不到会不显示
                 NSDictionary *readback =
                     [NSDictionary dictionaryWithContentsOfFile:path];
-                if ([readback[@"SBIconVisibility"] boolValue] == want)
+                if ([readback[@"SBIconVisibility"] boolValue])
                     changed = YES;
                 else
-                    NSLog(@"[MergedMore] ccMute readback mismatch: %@",
+                    NSLog(@"[MergedMore] ccMute install readback mismatch: %@",
                           readback);
             } else {
-                NSLog(@"[MergedMore] ccMute write %@ failed: %@", path, error);
+                NSLog(@"[MergedMore] ccMute install write %@ failed: %@",
+                      path, error);
+            }
+        } else if (!want && fileExists) {
+            // 卸载:删键;无其它键则删整个文件,不留显式 NO
+            [dict removeObjectForKey:@"SBIconVisibility"];
+            if (dict.count == 0) {
+                if ([fm removeItemAtPath:path error:&error])
+                    changed = ![fm fileExistsAtPath:path];
+                else
+                    NSLog(@"[MergedMore] ccMute uninstall rm %@ failed: %@",
+                          path, error);
+            } else {
+                NSData *data = [NSPropertyListSerialization
+                    dataWithPropertyList:dict
+                                  format:NSPropertyListBinaryFormat_v1_0
+                                 options:0 error:&error];
+                if (data && [data writeToFile:path
+                                      options:NSDataWritingAtomic error:&error]) {
+                    chmod(path.UTF8String, 0644);
+                    NSDictionary *readback =
+                        [NSDictionary dictionaryWithContentsOfFile:path];
+                    changed = readback[@"SBIconVisibility"] == nil;
+                } else {
+                    NSLog(@"[MergedMore] ccMute uninstall write %@ failed: %@",
+                          path, error);
+                }
             }
         }
         if (changed || !forcedRefreshDone) {

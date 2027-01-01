@@ -159,6 +159,14 @@ static NSString *MM3FormatTime(double seconds) {
     return [NSString stringWithFormat:@"%ld:%02ld", m, s];
 }
 
+@interface MM3ProgressSlider : UISlider
+@end
+@implementation MM3ProgressSlider
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    return CGRectContainsPoint(CGRectInset(self.bounds, -20.0, -14.0), point);
+}
+@end
+
 @interface MM3SlideshowManager : NSObject
 @property (nonatomic, strong) UIView *container;
 @property (nonatomic, strong) UILabel *currentLabel;
@@ -210,25 +218,25 @@ static NSString *MM3FormatTime(double seconds) {
     bar.hidden = YES;
 
     UIFont *font = [UIFont monospacedDigitSystemFontOfSize:11.0
-                                                    weight:UIFontWeightRegular];
+                                                    weight:UIFontWeightMedium];
     UILabel *cur = [[UILabel alloc] initWithFrame:CGRectZero];
     cur.font = font;
     cur.textColor = [UIColor whiteColor];
-    cur.textAlignment = NSTextAlignmentCenter;
+    cur.textAlignment = NSTextAlignmentLeft;
     cur.text = @"0:00";
     UILabel *tot = [[UILabel alloc] initWithFrame:CGRectZero];
     tot.font = font;
     tot.textColor = [UIColor whiteColor];
-    tot.textAlignment = NSTextAlignmentCenter;
+    tot.textAlignment = NSTextAlignmentRight;
     tot.text = @"0:00";
 
-    UISlider *slider = [[UISlider alloc] initWithFrame:CGRectZero];
+    UISlider *slider = [[MM3ProgressSlider alloc] initWithFrame:CGRectZero];
     slider.minimumValue = 0.0f;
     slider.maximumValue = 1.0f;
     slider.value = 0.0f;
     slider.minimumTrackTintColor = [UIColor whiteColor];
     slider.maximumTrackTintColor =
-        [[UIColor whiteColor] colorWithAlphaComponent:0.35];
+        [[UIColor whiteColor] colorWithAlphaComponent:0.32];
     slider.thumbTintColor = [UIColor whiteColor];
     [slider addTarget:self action:@selector(sliderTouchDown:)
         forControlEvents:UIControlEventTouchDown];
@@ -260,14 +268,21 @@ static NSString *MM3FormatTime(double seconds) {
     UIWindow *win = self.hostWindow ?: MM3KeyWindow();
     if (!win || !self.container) return;
     if (self.container.superview != win) [win addSubview:self.container];
+    // 原版几何:高44,左右 safeArea±14,底距 safeArea 竖118/横56,
+    // 悬在相册底栏/胶片条上方;贴底12会被 chrome 盖住表现为无效。
     CGFloat w = CGRectGetWidth(win.bounds);
     CGFloat h = CGRectGetHeight(win.bounds);
-    CGFloat bottom = win.safeAreaInsets.bottom;
-    self.container.frame = CGRectMake(12.0, h - bottom - 44.0, w - 24.0, 32.0);
+    UIEdgeInsets safe = win.safeAreaInsets;
+    BOOL landscape = w > h;
+    CGFloat bottomGap = landscape ? 56.0 : 118.0;
+    CGFloat x = safe.left + 14.0;
+    CGFloat width = w - safe.left - safe.right - 28.0;
+    self.container.frame =
+        CGRectMake(x, h - safe.bottom - bottomGap - 44.0, width, 44.0);
     CGFloat bw = CGRectGetWidth(self.container.bounds);
-    self.currentLabel.frame = CGRectMake(4.0, 0.0, 42.0, 32.0);
-    self.totalLabel.frame = CGRectMake(bw - 46.0, 0.0, 42.0, 32.0);
-    self.slider.frame = CGRectMake(50.0, 0.0, bw - 100.0, 32.0);
+    self.currentLabel.frame = CGRectMake(12.0, 6.0, 42.0, 32.0);
+    self.totalLabel.frame = CGRectMake(bw - 54.0, 6.0, 42.0, 32.0);
+    self.slider.frame = CGRectMake(60.0, 6.0, bw - 120.0, 32.0);
     self.container.alpha = 1;
     self.container.userInteractionEnabled = YES;
     self.container.layer.zPosition = 9999;
@@ -315,19 +330,26 @@ static NSString *MM3FormatTime(double seconds) {
     CGFloat x = [gr locationInView:self.slider].x;
     CGFloat w = CGRectGetWidth(self.slider.bounds);
     if (w <= 0) return;
-    float v = (float)fmin(1.0, fmax(0.0, x / w));
-    [self.slider setValue:v animated:YES];
+    float ratio = (float)fmin(1.0, fmax(0.0, x / w));
+    [self.slider setValue:ratio * self.slider.maximumValue animated:YES];
     [self sliderTouchDown:self.slider];
     [self sliderValueChanged:self.slider];
     [self sliderTouchUp:self.slider];
 }
 
 - (void)hideAndStop {
+    // 退后台:停 timer、pause displayLink(原版),回前台 requestRefresh 重启。
     self.container.hidden = YES;
-    [self.displayLink invalidate];
-    self.displayLink = nil;
+    self.displayLink.paused = YES;
     [self.timer invalidate];
     self.timer = nil;
+    self.scrubbing = NO;
+}
+- (void)hideOnly {
+    // 关开关只隐藏不杀轮询:杀掉后只能靠 setPlayer/通知复活,
+    // 沙盒门控读到残留显式关就永久不显示。timer 常驻,开后自愈。
+    self.container.hidden = YES;
+    self.displayLink.paused = YES;
     self.scrubbing = NO;
 }
 
@@ -343,8 +365,17 @@ static NSString *MM3FormatTime(double seconds) {
         lastGateReload = nowGate;
         MMGateReload();
     }
+    if (!self.timer) {
+        self.timer = [NSTimer timerWithTimeInterval:0.4
+                                             target:self
+                                           selector:@selector(timerTick:)
+                                           userInfo:nil
+                                            repeats:YES];
+        [[NSRunLoop mainRunLoop] addTimer:self.timer
+                                  forMode:NSRunLoopCommonModes];
+    }
     if (!MMOn(@"slideshowProgressEnabled")) {
-        [self hideAndStop];
+        [self hideOnly];
         return;
     }
     self.emptyScans = 0;
@@ -355,18 +386,12 @@ static NSString *MM3FormatTime(double seconds) {
         [self.displayLink addToRunLoop:[NSRunLoop mainRunLoop]
                                forMode:NSRunLoopCommonModes];
     }
-    if (!self.timer) {
-        self.timer = [NSTimer scheduledTimerWithTimeInterval:0.5
-                                                      target:self
-                                                    selector:@selector(timerTick:)
-                                                    userInfo:nil
-                                                     repeats:YES];
-    }
+    self.displayLink.paused = NO;
     [self scanAndUpdate];
 }
 
 - (void)displayLinkTick:(CADisplayLink *)link {
-    if (!MMOn(@"slideshowProgressEnabled")) { [self hideAndStop]; return; }
+    if (!MMOn(@"slideshowProgressEnabled")) { [self hideOnly]; return; }
     // 每帧只更新时间/滑块;层级扫描节流到 0.5s,避免热路径遍历。
     if ([NSDate timeIntervalSinceReferenceDate] - self.lastScan >= 0.5)
         [self scanAndUpdate];
@@ -375,7 +400,7 @@ static NSString *MM3FormatTime(double seconds) {
 }
 
 - (void)timerTick:(NSTimer *)timer {
-    if (!MMOn(@"slideshowProgressEnabled")) { [self hideAndStop]; return; }
+    if (!MMOn(@"slideshowProgressEnabled")) { [self hideOnly]; return; }
     [self scanAndUpdate];
 }
 
@@ -420,72 +445,75 @@ static NSString *MM3FormatTime(double seconds) {
     return NO;
 }
 
-- (BOOL)layerVisible:(CALayer *)layer inView:(UIView *)view window:(UIWindow *)win {
-    if (!layer || layer.hidden || layer.opacity < 0.01f) return NO;
-    if (CGRectGetWidth(layer.bounds) < 40.0 ||
-        CGRectGetHeight(layer.bounds) < 24.0) return NO;
-    for (UIView *v = view; v; v = v.superview)
-        if (v.hidden || v.alpha < 0.01) return NO;
-    // presentationSize 未就绪为 0 时不否决:player 已绑定即先显示,
-    // 旧版整条永不出现。只在与窗口相交太小时否决。
+// 原版选层:只扫 window.layer 子树找 AVPlayerLayer,候选必须
+// player 非空+时长>0.25+presentationSize>1+非 LivePhoto+可见交集
+// 宽高>=100/面积>=30000/比例>=0.65,按交集面积取最大。
+// 旧版扫 view 树且不要求 player,预加载空层面积大胜出挤掉真层。
+- (BOOL)layerCandidate:(CALayer *)layer window:(UIWindow *)win
+                  area:(CGFloat *)outArea {
+    if (!layer || layer.hidden || layer.opacity <= 0.02f) return NO;
+    id player = MM3Prop(layer, @"player");
+    if (!player) return NO;
+    id item = MM3Prop(player, @"currentItem");
+    if (!item) return NO;
+    double duration = 0;
+    if ([item respondsToSelector:@selector(duration)]) {
+        CMTime t = ((CMTime (*)(id, SEL))objc_msgSend)(item, @selector(duration));
+        if (CMTIME_IS_VALID(t) && !CMTIME_IS_INDEFINITE(t))
+            duration = CMTimeGetSeconds(t);
+    }
+    if (!(duration > 0.25)) return NO;
+    CGSize pres = CGSizeZero;
+    if ([layer respondsToSelector:@selector(presentationSize)])
+        pres = ((CGSize (*)(id, SEL))objc_msgSend)(
+            layer, @selector(presentationSize));
+    if (!(pres.width > 1.0 && pres.height > 1.0)) return NO;
+    for (CALayer *l = layer; l; l = l.superlayer) {
+        if (l.hidden || l.opacity <= 0.02f) return NO;
+        if ([NSStringFromClass([l class]) containsString:@"LivePhoto"])
+            return NO;
+    }
+    id delegate = MM3Prop(layer, @"delegate");
+    if ([delegate isKindOfClass:[UIView class]]) {
+        if ([self blacklisted:(UIView *)delegate window:win]) return NO;
+        for (UIView *v = (UIView *)delegate; v; v = v.superview)
+            if (v.hidden || v.alpha <= 0.02) return NO;
+    }
     CGRect rect = [layer convertRect:layer.bounds toLayer:win.layer];
     CGRect inter = CGRectIntersection(rect, win.bounds);
-    if (CGRectIsNull(inter)) return YES; // 坐标系异常时不误杀
-    return CGRectGetWidth(inter) >= 20.0 &&
-           CGRectGetHeight(inter) >= 12.0;
+    if (CGRectIsNull(inter)) return NO;
+    CGFloat iw = CGRectGetWidth(inter), ih = CGRectGetHeight(inter);
+    CGFloat area = iw * ih;
+    CGFloat layerArea = CGRectGetWidth(rect) * CGRectGetHeight(rect);
+    if (iw < 100.0 || ih < 100.0 || area < 30000.0) return NO;
+    if (layerArea > 0 && area / layerArea < 0.65) return NO;
+    CGPoint center = CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
+    if (!CGRectContainsPoint(win.bounds, center)) return NO;
+    if (outArea) *outArea = area;
+    return YES;
 }
 
 - (void)findPlayerLayerInLayer:(CALayer *)layer
-                          view:(UIView *)view
                         window:(UIWindow *)win
                           best:(CALayer **)best
                       bestArea:(CGFloat *)bestArea {
     Class playerLayerCls = MM3Cls("AVPlayerLayer");
-    BOOL isPlayerLayer = (playerLayerCls &&
-        [layer isKindOfClass:playerLayerCls]) ||
-        (([NSStringFromClass([layer class]) containsString:@"PlayerLayer"] ||
-          [NSStringFromClass([layer class]) containsString:@"Player"]) &&
-         [layer respondsToSelector:@selector(player)] &&
-         MM3Prop(layer, @"player")); // 必须已绑 player,防误认空层
-    if (isPlayerLayer &&
-        [self layerVisible:layer inView:view window:win] &&
-        ![self blacklisted:view window:win]) {
-        CGFloat area = CGRectGetWidth(layer.bounds) *
-                       CGRectGetHeight(layer.bounds);
-        if (area > *bestArea) { *bestArea = area; *best = layer; }
-    }
-    for (CALayer *sub in layer.sublayers)
-        [self findPlayerLayerInLayer:sub view:view window:win
-                                best:best bestArea:bestArea];
-}
-
-- (void)findPlayerLayerInView:(UIView *)view
-                       window:(UIWindow *)win
-                         best:(CALayer **)best
-                     bestArea:(CGFloat *)bestArea {
-    if (view == self.container) return;
-    if (view.hidden || view.alpha < 0.01) return;
-    // 相册播放器 view 可能经 playerLayer/player 属性暴露,不只在层树里。
-    for (NSString *prop in @[@"playerLayer", @"videoPlayerLayer"]) {
-        id cand = MM3Prop(view, prop);
-        if ([cand isKindOfClass:[CALayer class]] &&
-            MM3Prop(cand, @"player") &&
-            [self layerVisible:cand inView:view window:win] &&
-            ![self blacklisted:view window:win]) {
-            CGFloat area = CGRectGetWidth(((CALayer *)cand).bounds) *
-                           CGRectGetHeight(((CALayer *)cand).bounds);
-            if (area > *bestArea) { *bestArea = area; *best = cand; }
+    if (playerLayerCls && [layer isKindOfClass:playerLayerCls]) {
+        CGFloat area = 0;
+        if ([self layerCandidate:layer window:win area:&area] &&
+            area > *bestArea) {
+            *bestArea = area;
+            *best = layer;
         }
     }
-    [self findPlayerLayerInLayer:view.layer view:view window:win
-                            best:best bestArea:bestArea];
-    for (UIView *sub in view.subviews)
-        [self findPlayerLayerInView:sub window:win best:best bestArea:bestArea];
+    for (CALayer *sub in layer.sublayers)
+        [self findPlayerLayerInLayer:sub window:win
+                                best:best bestArea:bestArea];
 }
 
 - (void)scanAndUpdate {
     self.lastScan = [NSDate timeIntervalSinceReferenceDate];
-    if (!MMOn(@"slideshowProgressEnabled")) { [self hideAndStop]; return; }
+    if (!MMOn(@"slideshowProgressEnabled")) { [self hideOnly]; return; }
     CALayer *best = nil;
     CGFloat bestArea = 0;
     UIWindow *bestWindow = nil;
@@ -493,9 +521,20 @@ static NSString *MM3FormatTime(double seconds) {
         if (win.hidden || win.alpha < 0.01) continue;
         CALayer *candidate = nil;
         CGFloat area = 0;
-        [self findPlayerLayerInView:win window:win best:&candidate bestArea:&area];
+        [self findPlayerLayerInLayer:win.layer window:win
+                                best:&candidate bestArea:&area];
         if (candidate && area > bestArea) {
             best = candidate; bestArea = area; bestWindow = win;
+        }
+    }
+    // 滞后:旧层仍合格且面积>=0.85*最优时保留,防相邻页跳变。
+    CALayer *old = self.playerLayer;
+    if (best && old && old != best && self.hostWindow) {
+        CGFloat oldArea = 0;
+        if ([self layerCandidate:old window:self.hostWindow area:&oldArea] &&
+            oldArea >= bestArea * 0.85) {
+            best = old;
+            bestWindow = self.hostWindow;
         }
     }
     self.playerLayer = best;
@@ -504,14 +543,7 @@ static NSString *MM3FormatTime(double seconds) {
     self.player = player;
     if (!best || !player) {
         self.container.hidden = YES;
-        // 不自停轮询(对齐原版常驻 refreshTimer):相册 player layer
-        // 多经 initWithPlayer:/复用出现,不保证走 setPlayer: 唤醒;
-        // 自停后停留网格再进视频进度条永不出现。无播放器时只停
-        // displayLink 省电,0.5s timer 常驻扫描,退后台由通知停。
-        if (++self.emptyScans >= 20 && self.displayLink) {
-            [self.displayLink invalidate];
-            self.displayLink = nil;
-        }
+        if (++self.emptyScans >= 20) self.displayLink.paused = YES;
         return;
     }
     self.emptyScans = 0;
@@ -522,6 +554,7 @@ static NSString *MM3FormatTime(double seconds) {
         [self.displayLink addToRunLoop:[NSRunLoop mainRunLoop]
                                forMode:NSRunLoopCommonModes];
     }
+    self.displayLink.paused = NO;
     [self buildBarIfNeeded];
     [self layoutBar];
     [self updateUI];
@@ -569,13 +602,6 @@ static NSString *MM3FormatTime(double seconds) {
     self.duration = duration;
     // 时长未就绪也先显示条(0:00),就绪后 timer/displayLink 自动刷新;
     // 旧版 duration<=0 直接隐藏,时长读不到就整条永不出现。
-    [self buildBarIfNeeded];
-    [self layoutBar];
-    UIWindow *win = self.hostWindow;
-    BOOL landscape = win &&
-        CGRectGetWidth(win.bounds) > CGRectGetHeight(win.bounds);
-    self.container.hidden = landscape ? self.landscapeUserHidden
-                                      : self.userHidden;
     id item = MM3Prop(self.player, @"currentItem");
     if (item && item != self.lastPlayerItem) {
         self.lastPlayerItem = item;
@@ -588,6 +614,13 @@ static NSString *MM3FormatTime(double seconds) {
             selector:@selector(playerItemEnded:)
             name:@"AVPlayerItemDidPlayToEndTimeNotification" object:item];
     }
+    [self buildBarIfNeeded];
+    [self layoutBar];
+    UIWindow *win = self.hostWindow;
+    BOOL landscape = win &&
+        CGRectGetWidth(win.bounds) > CGRectGetHeight(win.bounds);
+    self.container.hidden = landscape ? self.landscapeUserHidden
+                                      : self.userHidden;
     double current = [self playerCurrentTime];
     if (duration > 0 && current > duration) current = duration;
     self.totalLabel.text = MM3FormatTime(duration);
@@ -595,7 +628,9 @@ static NSString *MM3FormatTime(double seconds) {
         fabs(current - self.lastRenderedTime) >= 0.04) {
         self.lastRenderedTime = current;
         self.currentLabel.text = MM3FormatTime(current);
-        self.slider.value = duration > 0 ? (float)(current / duration) : 0;
+        // 原版秒域:min=0,max=duration,value=currentTime
+        self.slider.maximumValue = duration > 0 ? (float)duration : 1.0f;
+        self.slider.value = (float)current;
     }
 }
 
@@ -623,7 +658,8 @@ static NSString *MM3FormatTime(double seconds) {
     CMTime target = CMTimeMakeWithSeconds(seconds, 600);
     __weak MM3SlideshowManager *weakSelf = self;
     ((void (*)(id, SEL, CMTime, CMTime, CMTime, id))objc_msgSend)(
-        player, sel, target, kCMTimeZero, kCMTimeZero,
+        player, sel, target, kCMTimeZero,
+        CMTimeMakeWithSeconds(1.0 / 30.0, 600),
         ^(BOOL finished) {
             // session 防竞态:旧 seek 回调传 NO,不覆盖新拖动状态;
             // 但 completion 必须调用,否则 sliderTouchUp 的 finish
@@ -654,7 +690,7 @@ static NSString *MM3FormatTime(double seconds) {
     if (!self.scrubbing) self.scrubbing = YES;
     double duration = self.duration > 0 ? self.duration : [self playerDuration];
     if (duration <= 0) return;
-    double target = slider.value * duration;
+    double target = fmin(slider.value, duration);
     self.currentLabel.text = MM3FormatTime(target);
     // 拖动中 seek,但节流:目标变化不足 0.25s 不重复发。
     if (fabs(target - self.lastSeekTarget) < 0.25) return;
@@ -677,7 +713,7 @@ static NSString *MM3FormatTime(double seconds) {
         [weakSelf requestRefresh];
     };
     if (duration > 0) {
-        double target = slider.value * duration;
+        double target = fmin(slider.value, duration);
         self.lastSeekTarget = target;
         [self seekToSeconds:target session:session completion:finish];
     } else {
@@ -814,11 +850,16 @@ static char mm3KeyWidgetAlphaZero;   // view -> @YES(alpha 被我们置 0)
 static char mm3KeyWidgetSavedBG;     // view -> UIColor/NSNull(原背景色)
 static NSHashTable *mm3WidgetHostVCs; // 弱表:命中 host VC,关时重刷材质
 
-static void MM3WidgetRegisterHost(id vc) {
-    if (!vc) return;
+static BOOL MM3WidgetRegisterHost(id vc) {
+    if (!vc) return NO;
     if (!mm3WidgetHostVCs)
         mm3WidgetHostVCs = [NSHashTable weakObjectsHashTable];
+    BOOL isNew = ![mm3WidgetHostVCs containsObject:vc];
     [mm3WidgetHostVCs addObject:vc];
+    // 关状态下新出现的 host(如天气在堆叠/Today 后出现)立即排还原,
+    // 否则登记发生在最后一次还原之后,透明快照没人给它强制重刷。
+    if (isNew && !mm3CacheWidgetOn) MM3WidgetScheduleRestore(YES);
+    return isNew;
 }
 static void MM3WidgetZeroAlpha(UIView *view) {
     if (!view) return;
@@ -878,14 +919,19 @@ static void MM3WidgetRestoreAll(void) {
         MM3WidgetRestoreAlphaTree(win);
         MM3WidgetCollectHosts(win.rootViewController, hosts, 0);
     }
-    // 快照强制重刷节流:IfNecessary 可能因快照已存在而跳过,
-    // 必须直调 _updatePersistedSnapshotContent 才换掉透明快照;
-    // 但不能每次刷新都重刷,10 秒内只刷一次。
-    static NSTimeInterval lastSnapshot;
+    // 快照强制重刷节流按 host 计:IfNecessary 可能因快照已存在而跳过,
+    // 必须直调 _updatePersistedSnapshotContent 才换掉透明快照。
+    // 全局节流会被注销后先扫到的其它 host 消耗,天气 host 稍后出现
+    // 就只剩 IfNecessary 跳过、透明快照残留;每 host 首次还原必刷。
+    static char mm3KeyWidgetSnapshotAt;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    BOOL snapshotDue = (now - lastSnapshot) > 10.0;
-    if (snapshotDue && hosts.count) lastSnapshot = now;
     for (id vc in hosts) {
+        NSTimeInterval last =
+            [objc_getAssociatedObject(vc, &mm3KeyWidgetSnapshotAt) doubleValue];
+        BOOL snapshotDue = (now - last) > 10.0;
+        if (snapshotDue)
+            objc_setAssociatedObject(vc, &mm3KeyWidgetSnapshotAt, @(now),
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         for (NSString *name in @[@"_updateBackgroundMaterialAndColor",
                                  @"_updatePersistedSnapshotContentIfNecessary",
                                  @"_updatePersistedSnapshotContent"]) {
@@ -910,7 +956,7 @@ static void MM3WidgetScheduleRestore(BOOL force) {
     static NSTimeInterval lastScheduled;
     static BOOL pending;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (pending && (now - lastScheduled) < 1.0) return;
+    if (!force && pending && (now - lastScheduled) < 1.0) return;
     if (!force && (now - lastScheduled) < 3.0) return;
     lastScheduled = now;
     pending = YES;
@@ -918,8 +964,8 @@ static void MM3WidgetScheduleRestore(BOOL force) {
         pending = NO;
         MM3WidgetRestoreAll();
     });
-    if (force) { // host/窗口可能稍后才建,延迟再扫两遍兜底
-        for (NSNumber *delay in @[@0.5, @2.0])
+    if (force) { // host/窗口稍后才建、renderer 门控稍后翻关,延迟多扫兜底
+        for (NSNumber *delay in @[@0.5, @2.0, @12.0])
             dispatch_after(
                 dispatch_time(DISPATCH_TIME_NOW,
                               (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
@@ -1081,8 +1127,28 @@ static void MM3WidgetMaybeReloadGates(void) {
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if ((now - lastReload) < 1.0) return;
     lastReload = now;
+    BOOL wasOn = mm3CacheWidgetOn;
     MMGateReload();
     MM3RefreshCaches();
+    // renderer 门控开->关:已清零的 RBShape/已清背景色不会自己恢复,
+    // 静态天气视图不重新 layout 就一直透明;逼所有窗口重排重绘,
+    // layout 还原分支恢复背景色,新归档按关状态渲染。
+    if (wasOn && !mm3CacheWidgetOn && mm3IsRenderer) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            for (UIWindow *win in MM3AllWindows()) {
+                if ([win respondsToSelector:
+                        @selector(setOverrideUserInterfaceStyle:)])
+                    ((void (*)(id, SEL, NSInteger))objc_msgSend)(
+                        win, @selector(setOverrideUserInterfaceStyle:), 0);
+                [win setNeedsLayout];
+                [win setNeedsDisplay];
+                for (UIView *sub in win.subviews) {
+                    [sub setNeedsLayout];
+                    [sub setNeedsDisplay];
+                }
+            }
+        });
+    }
 }
 static void MM3WidgetLayoutSubviews(id self, SEL _cmd) {
     IMP orig = MM3Orig(self, _cmd, (IMP)MM3WidgetLayoutSubviews);
@@ -1130,6 +1196,7 @@ static void MM3RBLayerDisplay(id self, SEL _cmd) {
 }
 
 static void MM3RBShapeSetRect(id self, SEL _cmd, CGRect rect) {
+    if (mm3IsRenderer) MM3WidgetMaybeReloadGates(); // 防陈旧开状态烘焙归档
     if (mm3CacheWidgetOn && mm3IsRenderer &&
         CGRectGetWidth(rect) > 150.0 && CGRectGetHeight(rect) > 150.0) {
         NSMutableDictionary *dict = [NSThread currentThread].threadDictionary;
@@ -1982,7 +2049,7 @@ static void MM3PrefsChanged(CFNotificationCenterRef center, void *observer,
             if (MMOn(@"slideshowProgressEnabled"))
                 [[MM3SlideshowManager shared] requestRefresh];
             else
-                [[MM3SlideshowManager shared] hideAndStop];
+                [[MM3SlideshowManager shared] hideOnly];
         }
         if ([bundleID isEqualToString:@"com.apple.mobilenotes"])
             [[MM3NotesManager shared] refreshAll];

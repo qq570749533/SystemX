@@ -1,8 +1,9 @@
 #!/bin/sh
 killall -9 replayd 2>/dev/null || true
-# 控制中心静音模块:同原版 enableccmutemodule,托管 plist 须在注销前
-# 就位,控制中心启动时才读得到;只靠 SpringBoard 注销后补写太晚,
-# 重装后模块不出现。按开关状态预写(缺键默认开),再杀 cfprefsd 刷缓存。
+# 控制中心静音模块:开关即安装/卸载,同原版 enableccmutemodule。
+# 开=安装托管 plist,关=卸载(删键/删文件,不留显式 NO)。须在注销前
+# 就位,控制中心启动时才读得到;按开关状态处理(缺键默认开),
+# 再杀 cfprefsd 刷缓存。
 MUTE_DIR="/var/Managed Preferences/mobile"
 MUTE="$MUTE_DIR/com.apple.control-center.MuteModule.plist"
 PLUTIL=""
@@ -22,14 +23,26 @@ for prefs in /var/jb/var/mobile/Library/Preferences/com.wkk.systembox.plist \
   fi
   break
 done
-mkdir -p "$MUTE_DIR" 2>/dev/null || true
-if [ -n "$PLUTIL" ]; then
-  [ -f "$MUTE" ] || "$PLUTIL" -create binary1 "$MUTE" 2>/dev/null || true
-  "$PLUTIL" -replace SBIconVisibility -bool "$WANT" "$MUTE" 2>/dev/null || true
-elif [ ! -f "$MUTE" ]; then
-  if [ "$WANT" = "true" ]; then BV="<true/>"; else BV="<false/>"; fi
-  printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n\t<key>SBIconVisibility</key>\n\t%s\n</dict>\n</plist>\n' "$BV" > "$MUTE" 2>/dev/null || true
+if [ "$WANT" = "true" ]; then
+  # 安装
+  mkdir -p "$MUTE_DIR" 2>/dev/null || true
+  if [ -n "$PLUTIL" ]; then
+    [ -f "$MUTE" ] || "$PLUTIL" -create binary1 "$MUTE" 2>/dev/null || true
+    "$PLUTIL" -replace SBIconVisibility -bool true "$MUTE" 2>/dev/null || true
+  elif [ ! -f "$MUTE" ]; then
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n\t<key>SBIconVisibility</key>\n\t<true/>\n</dict>\n</plist>\n' > "$MUTE" 2>/dev/null || true
+  fi
+  chmod 644 "$MUTE" 2>/dev/null || true
+else
+  # 卸载:删键,空则删文件;无 plutil 时整文件删(该域只管静音模块)
+  if [ -f "$MUTE" ] && [ -n "$PLUTIL" ]; then
+    "$PLUTIL" -remove SBIconVisibility "$MUTE" 2>/dev/null || true
+    if [ "$("$PLUTIL" -p "$MUTE" 2>/dev/null)" = "{}" ]; then
+      rm -f "$MUTE" 2>/dev/null || true
+    fi
+  elif [ -f "$MUTE" ]; then
+    rm -f "$MUTE" 2>/dev/null || true
+  fi
 fi
-chmod 644 "$MUTE" 2>/dev/null || true
 killall -9 cfprefsd 2>/dev/null || true
 exit 0

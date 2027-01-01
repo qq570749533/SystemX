@@ -720,7 +720,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>激活原生控制中心静音模块，开关后注销生效；卸载军刀会自动清理。</string>
+			<string>开=安装原生控制中心静音模块，关=卸载；开关后注销生效，卸载军刀会自动清理。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
