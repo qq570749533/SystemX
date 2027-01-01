@@ -17,6 +17,7 @@ BOOL MMOn(NSString *key);
 BOOL MMOnDefaultOff(NSString *key);
 // 数值偏好(缺键=0),读最近一次 reload 快照。
 double MMNumber(NSString *key);
+double MMNumberOr(NSString *key, double fallback);
 // 幂等:reload 门控 + 注册 Darwin 通知 com.systembox.prefschanged,
 // 通知到达时 reload 并回调本文件 MMInstallAll 与下面两个可选回调
 // (弱符号,存在才调)。首次调用还会异步补一次 install,供

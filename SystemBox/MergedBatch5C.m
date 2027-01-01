@@ -1140,60 +1140,74 @@ static BOOL B5CAnimReadCurrent(double *out) {
     CFRelease(value);
     return ok;
 }
-static void B5CAnimWriteManagedPlist(double desired) {
-    NSString *dir = @"/var/Managed Preferences/mobile";
-    NSString *path = [dir stringByAppendingPathComponent:
-                      @"com.apple.UIKit.plist"];
+
+// 原版 AnimationSpeed 直写 Managed Preferences plist(合并原键)。
+// 只增删系数键,不删整文件(原版恢复删整文件会连带其它键,不照搬)。
+static void B5CAnimWriteManaged(BOOL remove, double coeff) {
+    NSString *path = @"/var/Managed Preferences/mobile/com.apple.UIKit.plist";
     NSMutableDictionary *dict = [NSMutableDictionary dictionary];
-    NSData *existing = [NSData dataWithContentsOfFile:path];
-    if (existing) {
-        id parsed = [NSPropertyListSerialization
-            propertyListWithData:existing options:0 format:NULL error:nil];
-        if ([parsed isKindOfClass:[NSDictionary class]])
-            [dict addEntriesFromDictionary:parsed];
+    NSDictionary *existing = [NSDictionary dictionaryWithContentsOfFile:path];
+    if ([existing isKindOfClass:[NSDictionary class]])
+        [dict addEntriesFromDictionary:existing];
+    if (remove) {
+        if (!dict[@"UIAnimationDragCoefficient"]) return;
+        [dict removeObjectForKey:@"UIAnimationDragCoefficient"];
+    } else {
+        NSNumber *cur = dict[@"UIAnimationDragCoefficient"];
+        if ([cur isKindOfClass:[NSNumber class]] &&
+            fabs(cur.doubleValue - coeff) < 1e-6) return;
+        dict[@"UIAnimationDragCoefficient"] = @(coeff);
     }
-    dict[@"UIAnimationDragCoefficient"] = @(desired);
-    [[NSFileManager defaultManager] createDirectoryAtPath:dir
+    [[NSFileManager defaultManager]
+        createDirectoryAtPath:[path stringByDeletingLastPathComponent]
         withIntermediateDirectories:YES attributes:nil error:nil];
-    NSData *data = [NSPropertyListSerialization
-        dataWithPropertyList:dict
-        format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
-    if (data) [data writeToFile:path atomically:YES];
+    [dict writeToFile:path atomically:YES];
 }
 static void B5CApplyAnimationSpeed(void) {
     if (!B5CIsSB()) return;
     BOOL on = MMOnDefaultOff(kB5CAnim);
+    // 自有域标记:本插件写过才有资格在关时清理;从未开过不碰
+    // 系统值(不冲掉用户/其它插件的系数,不 kill cfprefsd)。
+    CFStringRef markKey = CFSTR("animationSpeedWroteCoefficient");
+    CFPropertyListRef mark = CFPreferencesCopyAppValue(markKey, CFSTR("com.systembox"));
+    BOOL wrote = mark && CFGetTypeID(mark) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)mark);
+    if (mark) CFRelease(mark);
+    if (!on && !wrote) return;
     double coeff = MMNumber(kB5CAnimCoeff);
     if (coeff <= 0) coeff = 0.58;
     coeff = fmin(fmax(coeff, 0.05), 5.0);
-    double desired = on ? coeff : 1.0;
     double current = 1.0;
     BOOL exists = B5CAnimReadCurrent(&current);
-    if (!exists) current = 1.0; // 无键=系统默认
-    if (fabs(current - desired) < 1e-6) {
-        b5cAnimLastWritten = desired;
-        b5cAnimHasWritten = YES;
-        return; // 值未变不写
-    }
-    if (b5cAnimHasWritten && fabs(b5cAnimLastWritten - desired) < 1e-6)
-        return; // 已写过此值,读回不一致也不重复写/kill
     CFStringRef key = CFSTR("UIAnimationDragCoefficient");
     CFStringRef domain = CFSTR("com.apple.UIKit");
-    CFNumberRef number = CFNumberCreate(NULL, kCFNumberDoubleType,
-                                        &desired);
+    if (!on) { // 关:删键恢复系统默认,不写 1.0 残留
+        if (exists) {
+            CFPreferencesSetValue(key, NULL, domain, CFSTR("mobile"), kCFPreferencesAnyHost);
+            CFPreferencesSynchronize(domain, CFSTR("mobile"), kCFPreferencesAnyHost);
+            CFPreferencesSetAppValue(key, NULL, domain);
+            CFPreferencesAppSynchronize(domain);
+        }
+        B5CAnimWriteManaged(YES, 0);
+        CFPreferencesSetAppValue(markKey, NULL, CFSTR("com.systembox"));
+        CFPreferencesAppSynchronize(CFSTR("com.systembox"));
+        b5cAnimHasWritten = NO;
+        return;
+    }
+    if (exists && fabs(current - coeff) < 1e-6) { if (!wrote) { CFPreferencesSetAppValue(markKey, kCFBooleanTrue, CFSTR("com.systembox")); CFPreferencesAppSynchronize(CFSTR("com.systembox")); } return; }
+    if (b5cAnimHasWritten && fabs(b5cAnimLastWritten - coeff) < 1e-6) return;
+    CFNumberRef number = CFNumberCreate(NULL, kCFNumberDoubleType, &coeff);
     if (number) {
-        CFPreferencesSetValue(key, number, domain, CFSTR("mobile"),
-                              kCFPreferencesAnyHost);
-        CFPreferencesSynchronize(domain, CFSTR("mobile"),
-                                 kCFPreferencesAnyHost);
+        CFPreferencesSetValue(key, number, domain, CFSTR("mobile"), kCFPreferencesAnyHost);
+        CFPreferencesSynchronize(domain, CFSTR("mobile"), kCFPreferencesAnyHost);
         CFPreferencesSetAppValue(key, number, domain);
         CFPreferencesAppSynchronize(domain);
         CFRelease(number);
     }
-    B5CAnimWriteManagedPlist(desired);
-    b5cAnimLastWritten = desired;
+    B5CAnimWriteManaged(NO, coeff);
+    CFPreferencesSetAppValue(markKey, kCFBooleanTrue, CFSTR("com.systembox"));
+    CFPreferencesAppSynchronize(CFSTR("com.systembox"));
+    b5cAnimLastWritten = coeff;
     b5cAnimHasWritten = YES;
-    B5CSpawn(@"/usr/bin/killall", @[@"killall", @"cfprefsd"]);
 }
 
 #pragma mark - 4. CCRespring + MenuSleep(SpringBoard)
@@ -1252,18 +1266,8 @@ static void B5CPerformPowerAction(B5CPowerAction action) {
             break;
         case B5CPowerSleep: {
             if (!MMOnDefaultOff(kB5CMenuSleep)) return;
+            // 原版:直接发 Reverie 通知,无确认、无额外锁屏调用。
             notify_post("lilliana.reverie.external");
-            id app = [UIApplication sharedApplication];
-            SEL lockOpts = NSSelectorFromString(@"lockUIFromSource:withOptions:");
-            SEL lockPlain = NSSelectorFromString(@"lockUIFromSource:");
-            @try {
-                if ([app respondsToSelector:lockOpts])
-                    ((void (*)(id, SEL, NSInteger, id))objc_msgSend)(
-                        app, lockOpts, 0, nil);
-                else if ([app respondsToSelector:lockPlain])
-                    ((void (*)(id, SEL, NSInteger))objc_msgSend)(
-                        app, lockPlain, 0);
-            } @catch (__unused NSException *e) {}
             break;
         }
         case B5CPowerReboot:
@@ -1355,6 +1359,10 @@ static void B5CPresentPowerMenu(UIViewController *presenter,
             actionWithTitle:B5CPowerTitle(action)
             style:UIAlertActionStyleDefault
             handler:^(__unused UIAlertAction *a) {
+                if (action == B5CPowerSleep) {
+                    B5CPerformPowerAction(action);
+                    return;
+                }
                 // 菜单消失动画后再弹确认,避免叠弹失败。
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  (int64_t)(0.3 * NSEC_PER_SEC)),

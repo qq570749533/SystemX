@@ -510,9 +510,16 @@ static id MM5BNavTransitionInit(id self, SEL _cmd, id viewController,
     if ([viewController isKindOfClass:[UIViewController class]])
         targetView = ((UIViewController *)viewController).view;
     if (!targetView) return result;
+    // pan 关联到 view 复用(一 view 一个),防 transition 短命堆积无主手势
     UIPanGestureRecognizer *pan =
-        objc_getAssociatedObject(result, &kMM5BOurPan);
-    if (pan && pan.view == targetView) return result; // 已加过,幂等
+        objc_getAssociatedObject(targetView, &kMM5BOurPan);
+    if (pan && pan.view == targetView) {
+        pan.delegate = (id<UIGestureRecognizerDelegate>)result;
+        [pan removeTarget:nil action:NULL];
+        [pan addTarget:result action:NSSelectorFromString(@"handleNavigationTransition:")];
+        objc_setAssociatedObject(result, &kMM5BOurPan, pan, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return result;
+    }
     [pan.view removeGestureRecognizer:pan];
     pan = [[UIPanGestureRecognizer alloc]
         initWithTarget:result
@@ -524,6 +531,8 @@ static id MM5BNavTransitionInit(id self, SEL _cmd, id viewController,
     objc_setAssociatedObject(pan, &kMM5BPanMode, @(MM5BPanModeNone),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [targetView addGestureRecognizer:pan];
+    objc_setAssociatedObject(targetView, &kMM5BOurPan, pan,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(result, &kMM5BOurPan, pan,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return result;
@@ -777,13 +786,20 @@ static NSSet<NSString *> *MM5BChoicyConfiguredIDs(BOOL daemon) {
     for (NSString *identifier in settings) {
         NSDictionary *entry = settings[identifier];
         if (![entry isKindOfClass:[NSDictionary class]]) continue;
+        // 原版 Choicy 判定:任一非零 boolValue;overwriteGlobal 且
+        // globalDeniedTweaks 非空也算已设置(Shared.h/CHPListController)。
         id disabled = entry[@"tweakInjectionDisabled"];
         id custom = entry[@"customTweakConfigurationEnabled"];
+        id overwrite = entry[@"overwriteGlobalTweakConfiguration"];
+        id denied = entry[@"globalDeniedTweaks"];
         BOOL isConfigured =
             ([disabled isKindOfClass:[NSNumber class]] &&
-             [disabled intValue] == 1) ||
+             [disabled boolValue]) ||
             ([custom isKindOfClass:[NSNumber class]] &&
-             [custom intValue] == 1);
+             [custom boolValue]) ||
+            ([overwrite isKindOfClass:[NSNumber class]] &&
+             [overwrite boolValue] &&
+             [denied isKindOfClass:[NSArray class]] && [denied count] > 0);
         if (isConfigured && [identifier isKindOfClass:[NSString class]])
             [configured addObject:identifier];
     }
@@ -800,12 +816,18 @@ static BOOL MM5BSpecifierIsConfigured(id specifier,
         [candidates addObject:identifier];
     id properties = MM5BMsg(specifier, @selector(properties));
     if ([properties isKindOfClass:[NSDictionary class]]) {
-        for (NSString *key in @[@"bundleIdentifier", @"appIdentifier",
+        // 原版 Choicy 实际用的键优先:applicationIdentifier/
+        // pluginIdentifier/executablePath(daemon 取 lastPathComponent)。
+        for (NSString *key in @[@"applicationIdentifier",
+                                @"pluginIdentifier", @"executablePath",
+                                @"bundleIdentifier", @"appIdentifier",
                                 @"daemonIdentifier", @"identifier",
                                 @"label", @"plistName"]) {
             id value = properties[key];
-            if ([value isKindOfClass:[NSString class]])
+            if ([value isKindOfClass:[NSString class]]) {
                 [candidates addObject:value];
+                [candidates addObject:[value lastPathComponent]];
+            }
         }
     }
     id name = MM5BMsg(specifier, @selector(name));

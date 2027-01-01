@@ -175,6 +175,15 @@ static BOOL MMGateLookup(NSString *key, BOOL defaultOn) {
 void MMGateReload(void) { MMReloadGates(); }
 BOOL MMOn(NSString *key) { return MMGateLookup(key, YES); }
 BOOL MMOnDefaultOff(NSString *key) { return MMGateLookup(key, NO); }
+double MMNumberOr(NSString *key, double fallback) {
+    if (!mmGateLock) MMReloadGates();
+    [mmGateLock lock];
+    id v = mmPrefsDict ? mmPrefsDict[key] : nil;
+    double r = ([v isKindOfClass:[NSNumber class]] ||
+                [v isKindOfClass:[NSString class]]) ? [v doubleValue] : fallback;
+    [mmGateLock unlock];
+    return r;
+}
 double MMNumber(NSString *key) {
     if (!mmGateLock) MMReloadGates();
     [mmGateLock lock];
@@ -224,8 +233,17 @@ void MMGateInit(void) {
 
 BOOL MMSwizzle(Class cls, SEL sel, IMP imp, IMP *origOut) {
     if (!cls || !sel || !imp) return NO;
+    // 只装一次:重装会把后加载插件的 hook 从链上摘掉(斩链)
+    static NSMutableSet<NSString *> *installed;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ installed = [NSMutableSet set]; });
+    NSString *regKey = [NSString stringWithFormat:@"%p:%s:%p", cls, sel_getName(sel), imp];
+    @synchronized (installed) {
+        if ([installed containsObject:regKey]) return YES;
+        [installed addObject:regKey];
+    }
     Method m = class_getInstanceMethod(cls, sel);
-    if (!m) return NO;
+    if (!m) { @synchronized (installed) { [installed removeObject:regKey]; } return NO; }
     IMP orig = method_getImplementation(m);
     if (orig == imp) return YES;
     if (origOut && !*origOut) *origOut = orig;
@@ -1574,7 +1592,7 @@ __attribute__((constructor)) static void MMInit(void) {
         for (NSNumber *delay in @[@0.5, @2.0, @5.0]) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                 (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
-                dispatch_get_main_queue(), ^{ MMInstallAll(); });
+                dispatch_get_main_queue(), ^{ MMInstallAll(); MMCallOptionalInstalls(); });
         }
     }
 }

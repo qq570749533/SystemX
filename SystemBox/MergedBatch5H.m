@@ -101,8 +101,7 @@ static BOOL HIndicatorsOn(void) { return MMOnDefaultOff(kHIndicators); }
 static BOOL HCowbellOn(void) { return MMOnDefaultOff(kHCowbell); }
 // 数值子项:MMNumber 缺键与显式 0 不可区分,0 时用固化值。
 static double HNum(NSString *key, double solidified) {
-    double v = MMNumber(key);
-    return v == 0 ? solidified : v;
+    return MMNumberOr(key, solidified); // 显式 0 不当缺键
 }
 static id HMsg(id obj, SEL sel) {
     return (obj && [obj respondsToSelector:sel])
@@ -281,15 +280,13 @@ static void HIndApplyDot(UIView *dot, double alpha, double constant) {
 static UIViewPropertyAnimator *HIndAnimator(UIView *dot,
                                             const void *key,
                                             NSTimeInterval duration) {
-    UIViewPropertyAnimator *anim = objc_getAssociatedObject(dot, key);
-    if (!anim) {
-        anim = [[UIViewPropertyAnimator alloc]
-            initWithDuration:duration
-                       curve:UIViewAnimationCurveLinear
-                  animations:nil];
-        objc_setAssociatedObject(dot, key, anim,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
+    // 每次新建:复用会累积 addAnimations block 且 dot<->animator 循环泄漏
+    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc]
+        initWithDuration:duration
+                   curve:UIViewAnimationCurveEaseInOut
+              animations:nil];
+    objc_setAssociatedObject(dot, key, anim,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return anim;
 }
 static void HIndShowDot(NSInteger type) {
@@ -417,6 +414,8 @@ static void HIndQueryDND(void) {
 @interface MM5HIndicatorHandler : NSObject
 @end
 @implementation MM5HIndicatorHandler
+// DND 监听协议 required 方法,缺失服务可能拒绝回调(原源码)
+- (NSString *)clientIdentifier { return @"com.lacertosusrepo.indicators"; }
 - (void)hFlashlight:(NSNotification *)note {
     if (!HIndShow(HIndFlashlight)) return;
     id v = note.userInfo[@"FlashlightValue"];
@@ -959,8 +958,7 @@ static NSHashTable<UIView *> *hCowViews; // 见过的 package view(弱)
 // 判定照原版:packageName 含 LowPower/Battery 直接命中;否则
 // responder 链类名含 Brightness/Display 否、含 LowPower 是。
 static BOOL HCowIsTarget(UIView *view) {
-    NSNumber *cached = objc_getAssociatedObject(view, kHCowTarget);
-    if (cached) return cached.boolValue;
+    // 原源码每次 layout 重判,不缓存(view 复用/packageName 变化防误判)
     NSString *packageName = @"";
     if ([view respondsToSelector:@selector(packageName)]) {
         id name = HMsg(view, @selector(packageName));
@@ -987,8 +985,6 @@ static BOOL HCowIsTarget(UIView *view) {
             responder = responder.nextResponder;
         }
     }
-    objc_setAssociatedObject(view, kHCowTarget, @(target),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return target;
 }
 static MM5HCowbellView *HCowCustomView(UIView *view) {

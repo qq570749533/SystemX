@@ -279,7 +279,12 @@ static void FPopScheduleHide(NSInteger idx) {
 static void FPopVibrate(void) {
     NSInteger style = (NSInteger)MMNumber(@"popOutHapticsStyle");
     if (style <= 0) { gPopHaptics = nil; gPopHapticsStyle = -1; return; }
-    NSInteger mapped = MIN(4, style - 1);
+    // 原源码映射 1=Soft 2=Light 3=Medium 4=Heavy 5=Rigid
+    NSInteger mapped = style == 1 ? UIImpactFeedbackStyleSoft
+        : style == 2 ? UIImpactFeedbackStyleLight
+        : style == 3 ? UIImpactFeedbackStyleMedium
+        : style == 4 ? UIImpactFeedbackStyleHeavy
+        : UIImpactFeedbackStyleRigid;
     if (!gPopHaptics || gPopHapticsStyle != mapped) {
         gPopHaptics = [[UIImpactFeedbackGenerator alloc]
             initWithStyle:(UIImpactFeedbackStyle)mapped];
@@ -358,8 +363,9 @@ static void FPopEnsureWindow(void) {
         SEL roleSel = NSSelectorFromString(
             @"initWithWindowScene:role:debugName:");
         if (scene && [windowClass instancesRespondToSelector:roleSel]) {
-            window = ((id (*)(id, SEL, id, NSInteger, id))objc_msgSend)
-                ([windowClass alloc], roleSel, scene, 2, @"MM5FPopWindow");
+            // 原源码 role 是 id 传 nil,勿传整数当指针
+            window = ((id (*)(id, SEL, id, id, id))objc_msgSend)
+                ([windowClass alloc], roleSel, scene, nil, @"MM5FPopWindow");
         } else if (scene) {
             window = [[windowClass alloc] initWithWindowScene:scene];
         } else {
@@ -378,12 +384,14 @@ static void FPopEnsureWindow(void) {
         gPopWindow = window;
         for (NSInteger i = 0; i < 3; i++) {
             CAShapeLayer *layer = [CAShapeLayer layer];
+            // 原源码 invisibleToScreenCaptures 默认开:截图/录屏不可见
+            @try { [layer setValue:@((1 << 1) | (1 << 4))
+                            forKey:@"disableUpdateMask"]; } @catch (__unused NSException *e) {}
             gPopLayers[i] = layer;
             [rootVC.view.layer addSublayer:layer];
         }
     }
-    gPopWindow.hidden = NO;
-    [gPopWindow makeKeyAndVisible];
+    gPopWindow.hidden = NO; // 展示窗不抢 key window
     FPopLayoutLayers();
 }
 static void FPopApplicationDidFinishLaunching(id self, SEL _cmd, id app) {
@@ -406,17 +414,19 @@ static void FPopLockButtonDown(id self, SEL _cmd, id arg) {
     }
 }
 // 返回类型未实锤:原版把原 IMP 的 x0 原样返回,故 void* 透传。
-static void *FPopHandlePhysicalButtonEvent(id self, SEL _cmd, id event) {
-    void *result = gPopOrigPhysical
-        ? ((void * (*)(id, SEL, id))gPopOrigPhysical)(self, _cmd, event)
-        : NULL;
+static BOOL FPopHandlePhysicalButtonEvent(id self, SEL _cmd, id event) {
+    BOOL result = gPopOrigPhysical
+        ? ((BOOL (*)(id, SEL, id))gPopOrigPhysical)(self, _cmd, event)
+        : NO;
     if (!FOn(kFPopOut) || !event) return result;
     // press 提取:_lastPreparedPress->_triggeringPhysicalButton,
     // 兜底 allPresses 任一 press 的 type/force。
+    // 原源码:iOS17 event._lastPreparedPress / iOS<=16
+    // event._triggeringPhysicalButton,type/force 同一 press
     id press = FMsg(event, NSSelectorFromString(@"_lastPreparedPress"));
-    id button = FMsg(press,
+    if (!press) press = FMsg(event,
         NSSelectorFromString(@"_triggeringPhysicalButton"));
-    NSInteger type = FMsgInt(button, @selector(type));
+    NSInteger type = FMsgInt(press, @selector(type));
     double force = FMsgDouble(press, @selector(force));
     if (type == 0) {
         id presses = FMsg(event, NSSelectorFromString(@"allPresses"));
@@ -436,7 +446,7 @@ static void *FPopHandlePhysicalButtonEvent(id self, SEL _cmd, id event) {
         orientation == UIInterfaceOrientationLandscapeRight)
         idx = 1 - idx;
     FPopEnsureWindow();
-    BOOL down = force > 0.5;
+    BOOL down = force == 1; // 原源码判定
     gPopHideGen[idx]++;
     FPopSetShowing(idx, down, YES);
     FPopSetHUDShift(down);

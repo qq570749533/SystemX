@@ -121,7 +121,7 @@ static void MM5GSetStringArrayPref(NSString *key, NSArray<NSString *> *value) {
 static Class mm5gBoardHandlerClass;
 static id mm5gBoardHandler;
 static void MM5GBoardHaptic(void) {
-    if (!MMOnDefaultOff(kBoardHaptic)) return;
+    if (!MMOn(kBoardHaptic)) return;
     UIImpactFeedbackGenerator *gen =
         [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
     [gen prepare];
@@ -349,6 +349,18 @@ static void MM5GInstallPassBy(void) {
     if (cls)
         MMSwizzle(cls, @selector(_clearAuthenticationLockAssertion),
                   (IMP)MM5GClearAuthAssertion, &mm5gOrigClearAuthAssertion);
+    // 只在开->关转换时主动清除一次,ctor/重试/任意偏好变更不清
+    static BOOL mm5gPassByWasOn = NO;
+    BOOL passByOn = MMOnDefaultOff(kPassBy);
+    BOOL passByTurnedOff = mm5gPassByWasOn && !passByOn;
+    mm5gPassByWasOn = passByOn;
+    if (passByTurnedOff && mm5gOrigClearAuthAssertion && cls) {
+        SEL shared = NSSelectorFromString(@"sharedInstance");
+        id mgr = [cls respondsToSelector:shared]
+            ? ((id (*)(id, SEL))objc_msgSend)(cls, shared) : nil;
+        if (mgr) ((void (*)(id, SEL))mm5gOrigClearAuthAssertion)(
+            mgr, @selector(_clearAuthenticationLockAssertion));
+    }
 }
 
 #pragma mark - 3. AppLock(SpringBoard,默认关/失败放行)
@@ -396,14 +408,17 @@ static void MM5GAppLockAuthenticate(NSString *reason,
     }
     if (!can) { completion(YES); return; }
     __block BOOL replied = NO;
+    __block id retainedCtx = ctx; // 强持有到回调,防 ARC 提前释放取消认证
     void (^reply)(BOOL, NSError *) = ^(BOOL success, NSError *error) {
+        retainedCtx = nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (replied) return;
             replied = YES;
             // 生物识别锁定/未录入/不可用等系统性失败放行;
             // 仅用户取消(-2)/认证失败(-1)保持拦截。
+            // 仅框架不可用类(-6/-7/-8)放行防锁死;取消/失败/锁定保持拦截
             BOOL failOpen = !success && error &&
-                error.code != -1 && error.code != -2;
+                (error.code == -6 || error.code == -7);
             completion(success || failOpen);
         });
     };
@@ -414,7 +429,8 @@ static void MM5GAppLockAuthenticate(NSString *reason,
                    dispatch_get_main_queue(), ^{
         if (replied) return;
         replied = YES;
-        completion(YES);
+        retainedCtx = nil;
+        completion(NO); // 超时保持拦截,不记已解锁
     });
 }
 static void MM5GAppLockSuspendFrontmost(void) {
@@ -525,9 +541,10 @@ static IMP mm5gOrigSetCurrentTransaction;
 static void MM5GSetCurrentTransaction(id self, SEL _cmd, id transaction) {
     NSString *bundleID = MMOnDefaultOff(kAppLock)
         ? MM5GAppLockBundleIDFromTransaction(transaction) : nil;
+    if (bundleID && [mm5gAppLockPending isEqualToString:bundleID])
+        return; // 认证中同 App 再来:丢弃,绝不放行
     if (!bundleID || !MM5GAppLockIsProtected(bundleID) ||
-        [MM5GAppLockUnlocked() containsObject:bundleID] ||
-        [mm5gAppLockPending isEqualToString:bundleID]) {
+        [MM5GAppLockUnlocked() containsObject:bundleID]) {
         if (mm5gOrigSetCurrentTransaction)
             ((void (*)(id, SEL, id))mm5gOrigSetCurrentTransaction)(self, _cmd, transaction);
         return;
@@ -541,7 +558,7 @@ static void MM5GSetCurrentTransaction(id self, SEL _cmd, id transaction) {
     MM5GAppLockAuthenticate(reason, ^(BOOL success) {
         BOOL wasPending = [mm5gAppLockPending isEqualToString:bundleID];
         if (wasPending) mm5gAppLockPending = nil;
-        if (!success) return;
+        if (!success || !wasPending || !MMOnDefaultOff(kAppLock)) return;
         [MM5GAppLockUnlocked() addObject:bundleID];
         if (transaction && mm5gOrigSetCurrentTransaction) {
             ((void (*)(id, SEL, id))mm5gOrigSetCurrentTransaction)(

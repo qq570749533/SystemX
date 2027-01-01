@@ -877,7 +877,7 @@ static UIView *MM5EDXElementLeadingView(id self, SEL _cmd) {
             initWithFrame:CGRectMake(0, 0, 20, 20)];
         view.contentMode = UIViewContentModeScaleAspectFit;
         view.tintColor = [UIColor whiteColor];
-        if (ivar) object_setIvar(self, ivar, view);
+        if (ivar) { object_setIvar(self, ivar, view); objc_setAssociatedObject(self, "_mm5eLeading", view, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     }
     return view;
 }
@@ -890,7 +890,7 @@ static UIView *MM5EDXElementTrailingView(id self, SEL _cmd) {
                                        weight:UIFontWeightSemibold];
         label.textColor = [UIColor whiteColor];
         label.lineBreakMode = NSLineBreakByTruncatingTail;
-        if (ivar) object_setIvar(self, ivar, label);
+        if (ivar) { object_setIvar(self, ivar, label); objc_setAssociatedObject(self, "_mm5eTrailing", label, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     }
     return label;
 }

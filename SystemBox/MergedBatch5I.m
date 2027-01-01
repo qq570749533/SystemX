@@ -127,7 +127,7 @@ static NSString *const kF18BeamTrial = @"flashlight18BeamTrialEnabled";
 
 static BOOL MM5IOn(void) { return MMOnDefaultOff(kF18Enabled); }
 static BOOL MM5IAutoExpand(void) {
-    return MM5IOn() && MMOnDefaultOff(kF18AutoExpand);
+    return MM5IOn() && MMOn(kF18AutoExpand);
 }
 static BOOL MM5IBeamTrial(void) {
     return MM5IOn() && MMOnDefaultOff(kF18BeamTrial);
