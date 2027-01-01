@@ -239,8 +239,14 @@ static SBRingerControl *RVRingerControl(void) {
     if (rc) return rc;
     rc = RVCachedRinger;
     if (rc) return rc;
+    // 解析失败退避:每帧 layout 重跑完整解析链是热路径浪费,
+    // 失败后 2 秒内不再重试(注释原意只试两次,代码此前无上限)。
+    static NSTimeInterval rvNextResolveAt = 0;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now < rvNextResolveAt) return nil;
     rc = RVRingerControlResolve();
     if (rc) RVCachedRinger = rc;
+    else rvNextResolveAt = now + 2.0;
     return rc;
 }
 

@@ -17,6 +17,7 @@ static int gFailCount = 0;
 static long long gAttemptTarget = -2;
 static NSTimeInterval gNextRetryAt = 0;
 static id gConn = nil;
+static BOOL gForceCheck = YES; // 偏好变化/启动时强制查,平时关时降频
 static NSString *gSetting = nil;
 
 static void Check(void);
@@ -207,8 +208,49 @@ static long long CurrentTarget(void) {
 }
 
 static void Check(void) {
+    // 关时降频:偏好变化会强制 Check,平时 30 秒才同步一次偏好,
+    // 不再每 5 秒唤醒读域(定时器本身保留,到点切换精度不变)。
+    static NSTimeInterval lastDisabledCheck = 0;
+    if (!gForceCheck && !PrefBool(@"autoLockEnabled", NO)) {
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (now - lastDisabledCheck < 30) return;
+        lastDisabledCheck = now;
+    }
+    gForceCheck = NO;
     long long target = CurrentTarget();
-    if (target < 0) { gLastApplied = -2; return; }
+    if (target < 0) {
+        // 关开关恢复启用前的系统自动锁定值,不残留永不/短时段
+        // (等效 SBDontLockEver 残留,审计实锤)。恢复成功后清记录。
+        long long prev = PrefInt(@"autoLockPrevMaxInactivity", -1);
+        if (prev >= 0) {
+            NSString *setting = nil;
+            id conn = MCConnection(&setting);
+            if (EffectiveSeconds(conn, setting) == prev) {
+                CFPreferencesSetAppValue(
+                    CFSTR("autoLockPrevMaxInactivity"), NULL,
+                    (__bridge CFStringRef)kDomain);
+                CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+                gLastApplied = -2;
+            } else {
+                Apply(prev);
+            }
+        } else {
+            gLastApplied = -2;
+        }
+        return;
+    }
+    // 首次应用前记录系统原值,关开关时恢复。
+    if (PrefInt(@"autoLockPrevMaxInactivity", -1) < 0) {
+        NSString *setting = nil;
+        id conn = MCConnection(&setting);
+        long long eff = EffectiveSeconds(conn, setting);
+        if (eff >= 0 && eff != target) {
+            CFPreferencesSetAppValue(CFSTR("autoLockPrevMaxInactivity"),
+                (__bridge CFNumberRef)@(eff),
+                (__bridge CFStringRef)kDomain);
+            CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+        }
+    }
     Apply(target);
 }
 
@@ -219,6 +261,7 @@ static void PrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n, cons
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         if (my != seq) return;
+        gForceCheck = YES;
         gLastApplied = -2;
         gFailCount = 0;
         gAttemptTarget = -2;

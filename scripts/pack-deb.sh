@@ -12,6 +12,7 @@ if any(not l.strip() for l in lines):
 if not lines:
     raise SystemExit("control is empty")
 size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(root) for f in fs) // 1024 + 1
+lines = [l for l in lines if not l.startswith("Installed-Size:")]
 ctrl = ("\n".join(lines) + f"\nInstalled-Size: {size}\n").encode()
 
 def tar_xz(build):
@@ -41,11 +42,15 @@ def add_control(tf):
     tf.addfile(info, io.BytesIO(ctrl))
     for name in ("postinst", "prerm"):
         path = os.path.join("debian", name)
-        if os.path.isfile(path):
-            data = open(path, "rb").read()
-            info = tarfile.TarInfo("./" + name)
-            info.size = len(data); info.mode = 0o755; info.mtime = 0
-            tf.addfile(info, io.BytesIO(data))
+        # 缺失即失败:静默漏打包会让卸载清理失效且无报错
+        if not os.path.isfile(path):
+            raise SystemExit(f"missing debian/{name}")
+        data = open(path, "rb").read()
+        if b"\r\n" in data:
+            raise SystemExit(f"CRLF in debian/{name}")
+        info = tarfile.TarInfo("./" + name)
+        info.size = len(data); info.mode = 0o755; info.mtime = 0
+        tf.addfile(info, io.BytesIO(data))
 
 def add_data(tf):
     for dirpath, dirnames, filenames in os.walk(root):

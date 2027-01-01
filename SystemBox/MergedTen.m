@@ -47,7 +47,8 @@ static void MTReloadGates(void) {
             cache[key] = @([v boolValue]);
             continue;
         }
-        if (dict) { cache[key] = @YES; continue; } // 文件可读缺键=原版常开
+        // 文件可读但缺键时也不能直接默认开:残留旧 plist 缺键会吞
+        // 设置页显式关,须先查单键 notify gate(同 MergedMore 修法)。
         static NSMutableDictionary<NSString *, NSNumber *> *tokens;
         if (!tokens) tokens = [NSMutableDictionary dictionary];
         int token = tokens[key] ? tokens[key].intValue : -1;
@@ -55,7 +56,7 @@ static void MTReloadGates(void) {
             NSString *name = [@"com.wkk.systembox.gate." stringByAppendingString:key];
             if (notify_register_check(name.UTF8String, &token) != NOTIFY_STATUS_OK)
                 token = -1;
-            tokens[key] = @(token);
+            if (token != -1) tokens[key] = @(token); // 注册失败不缓存,下次重试
         }
         uint64_t state = 0;
         BOOL explicitOff = token != -1 &&
@@ -82,7 +83,7 @@ static BOOL MTInstall(Class cls, SEL sel, IMP imp, IMP *origOut) {
     Method m = class_getInstanceMethod(cls, sel);
     if (!m) return NO;
     IMP orig = method_getImplementation(m);
-    if (orig == imp) { if (origOut && !*origOut) *origOut = orig; return YES; }
+    if (orig == imp) return YES; // 已装:orig 不能写成 replacement 自身,会自递归
     if (origOut && !*origOut) *origOut = orig;
     if (class_addMethod(cls, sel, imp, method_getTypeEncoding(m))) return YES;
     method_setImplementation(m, imp);
@@ -270,6 +271,24 @@ static BOOL MTHookDelegateClass(Class cls) {
                          NSStringFromClass(owner), NSStringFromSelector(hooks[i].sel)];
         [mtDelegateLock lock];
         BOOL already = mtDelegateOrigs[key] != nil;
+        // 父子类同装同 selector 会 orig 链递归爆栈:已装类的祖先/
+        // 子类不再装,子类实例沿链找 orig 已覆盖。
+        if (!already) {
+            for (NSString *existingKey in mtDelegateOrigs) {
+                NSArray<NSString *> *parts =
+                    [existingKey componentsSeparatedByString:@"|"];
+                if (parts.count != 2 ||
+                    ![parts[1] isEqualToString:
+                        NSStringFromSelector(hooks[i].sel)]) continue;
+                Class existing = NSClassFromString(parts[0]);
+                if (existing &&
+                    ([existing isSubclassOfClass:owner] ||
+                     [owner isSubclassOfClass:existing])) {
+                    already = YES;
+                    break;
+                }
+            }
+        }
         [mtDelegateLock unlock];
         if (already) { any = YES; continue; }
         IMP orig = NULL;

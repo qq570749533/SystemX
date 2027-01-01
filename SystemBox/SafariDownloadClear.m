@@ -76,22 +76,21 @@ static id SDCCall(id obj, SEL sel) {
 }
 
 static NSURL *SDCDownloadFileURL(id download) {
-    static SEL urlSels[4], pathSels[3];
+    static SEL urlSels[3], pathSels[2];
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         urlSels[0] = NSSelectorFromString(@"completedFileURL");
         urlSels[1] = NSSelectorFromString(@"fileURL");
         urlSels[2] = NSSelectorFromString(@"destinationURL");
-        urlSels[3] = NSSelectorFromString(@"url");
+        // 不用通用 url/path:猜错对象会删错文件(审计实锤)
         pathSels[0] = NSSelectorFromString(@"fileDownloadPath");
         pathSels[1] = NSSelectorFromString(@"downloadPath");
-        pathSels[2] = NSSelectorFromString(@"path");
     });
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 3; i++) {
         id url = SDCCall(download, urlSels[i]);
         if ([url isKindOfClass:[NSURL class]] && [(NSURL *)url isFileURL]) return url;
     }
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 2; i++) {
         id path = SDCCall(download, pathSels[i]);
         if ([path isKindOfClass:[NSString class]] && [(NSString *)path length])
             return [NSURL fileURLWithPath:path];
@@ -125,21 +124,23 @@ static NSArray *SDCDownloads(id vc) {
             if (!type || type[0] != '@') continue;
             id val = object_getIvar(vc, ivars[i]);
             if (![val isKindOfClass:[NSArray class]] || ![val count]) continue;
+            // 只认元素能给出确证文件 URL 的数组;猜第一个非空数组
+            // 会把别的列表当下载列表删错文件。
             if (SDCDownloadFileURL([val firstObject])) { best = [val copy]; break; }
-            if (!best) best = [val copy];
         }
         if (ivars) free(ivars);
         if (best) return best;
-        static SEL listSels[3];
+        static SEL listSels[2];
         static dispatch_once_t once;
         dispatch_once(&once, ^{
             listSels[0] = NSSelectorFromString(@"downloads");
             listSels[1] = NSSelectorFromString(@"downloadItems");
-            listSels[2] = NSSelectorFromString(@"items");
         });
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 2; i++) {
             id arr = SDCCall(vc, listSels[i]);
-            if ([arr isKindOfClass:[NSArray class]]) return [arr copy];
+            if ([arr isKindOfClass:[NSArray class]] && [arr count] &&
+                SDCDownloadFileURL([arr firstObject]))
+                return [arr copy];
         }
     } @catch (__unused NSException *e) {}
     return @[];

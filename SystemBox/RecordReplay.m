@@ -35,9 +35,22 @@ static void RRSessionLockedWarning(id self, SEL _cmd) {
     if (!RROn() && rrOrigSessionLockedWarning)
         ((void (*)(id, SEL))rrOrigSessionLockedWarning)(self, _cmd);
 }
+static __weak id rrManager;
 static void RRSetupLockNotifications(id self, SEL _cmd) {
+    rrManager = self;
     if (!RROn() && rrOrigSetupLockNotifications)
         ((void (*)(id, SEL))rrOrigSetupLockNotifications)(self, _cmd);
+}
+// 关开关时补跑锁屏通知注册:开启期间 setUp 被吞,关后同一 manager
+// 否则永不收到锁屏通知、关了仍不拦录屏(审计实锤)。
+static void RRPrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n,
+                           const void *obj, CFDictionaryRef u) {
+    static BOOL wasOn = YES;
+    BOOL on = RROn();
+    if (wasOn && !on && rrManager && rrOrigSetupLockNotifications)
+        ((void (*)(id, SEL))rrOrigSetupLockNotifications)(
+            rrManager, NSSelectorFromString(@"setUpDeviceLockNotifications"));
+    wasOn = on;
 }
 static void RRManagerLockedWarning(id self, SEL _cmd) {
     if (!RROn() && rrOrigManagerLockedWarning)
@@ -58,6 +71,10 @@ static BOOL RRDeviceLocked(id self, SEL _cmd) {
 }
 __attribute__((constructor)) static void RRInit(void) {
     @autoreleasepool {
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+            RRPrefsChanged, CFSTR("com.wkk.systembox.prefschanged"), NULL,
+            CFNotificationSuspensionBehaviorDeliverImmediately);
         Class session = objc_getClass("RPSystemRecordSession");
         if (session)
             RRInstall(session, NSSelectorFromString(@"handleDeviceLockedWarning"),

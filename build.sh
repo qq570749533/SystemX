@@ -47,10 +47,18 @@ clang $CFLAGS -bundle SystemBoxPrefs/SystemBoxPrefs.m $LDFLAGS \
   -o build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs
 codesign -f -s - build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs
 cp SystemBoxPrefs/Resources/* build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/
-for f in Root General Desktop Folder Photos Disable Hide Info Features; do
+for f in Root General Desktop Folder Photos Disable Hide Info Features FeaturesCC FeaturesLock FeaturesDesktop FeaturesCamera FeaturesKeyboard FeaturesApps FeaturesSystem FeaturesRecord; do
   test -s "build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/$f.plist" || { echo "missing $f.plist"; exit 1; }
 done
 test -s build/root/Library/PreferenceLoader/Preferences/SystemBoxPrefs.plist
+test -s build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/entry.plist || { echo "missing entry.plist"; exit 1; }
+ls build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/icon*.png >/dev/null 2>&1 || { echo "missing icon png"; exit 1; }
+# 安装/卸载脚本必须存在且语法正确,缺失静默漏打包会残留清理逻辑
+for script in debian/postinst debian/prerm; do
+  test -s "$script" || { echo "missing $script"; exit 1; }
+  sh -n "$script" || { echo "syntax error in $script"; exit 1; }
+  if grep -q "$(printf '\r')" "$script"; then echo "CRLF in $script"; exit 1; fi
+done
 
 find build/root -type d -exec chmod 755 {} +
 find build/root -type f -exec chmod 644 {} +
@@ -63,6 +71,7 @@ grep -qx 'Package: com.wkk.systembox' control
 grep -qx 'Name: 系统军刀' control
 grep -qx 'Author: wkk' control
 grep -qx 'Maintainer: wkk' control
+grep -qx 'Architecture: iphoneos-arm64e' control
 VER=$(awk '/^Version:/{print $2; exit}' control)
 test -n "$VER" || { echo "empty Version in control"; exit 1; }
 if find build/root \( -name '*.dSYM' -o -name '*.dwarf' \) | grep -q .; then
@@ -72,6 +81,7 @@ python3 - <<'PYEOF'
 import glob, struct
 expect = {
     'build/root/Library/MobileSubstrate/DynamicLibraries/SystemBox.dylib': 6,
+    'build/root/Library/MobileSubstrate/DynamicLibraries/SystemBoxRecord.dylib': 6,
     'build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs': 8,
 }
 paths = sorted(glob.glob('build/root/**/*.dylib', recursive=True)) + \
@@ -133,6 +143,10 @@ for tar_name in ('control.tar.xz', 'data.tar.xz'):
         off += 512 + ((member_size + 511) // 512) * 512
 with tarfile.open(fileobj=io.BytesIO(members['control.tar.xz']), mode='r:xz') as tf:
     ctrl = tf.extractfile('./control').read().decode()
+    ctrl_members = {m.name: m for m in tf.getmembers()}
+for script in ('./postinst', './prerm'):
+    assert script in ctrl_members, f'missing {script} in control.tar'
+    assert ctrl_members[script].mode & 0o777 == 0o755, f'{script} not 755'
 assert '\n\n' not in ctrl, 'blank line in packaged control'
 fields = dict(line.split(': ', 1) for line in ctrl.strip().splitlines() if ': ' in line)
 assert fields.get('Package') == 'com.wkk.systembox', fields
@@ -146,6 +160,11 @@ for required in ('./Library/MobileSubstrate/DynamicLibraries/SystemBox.dylib',
                  './Library/MobileSubstrate/DynamicLibraries/SystemBox.plist',
                  './Library/MobileSubstrate/DynamicLibraries/SystemBoxRecord.dylib',
                  './Library/MobileSubstrate/DynamicLibraries/SystemBoxRecord.plist'):
+    assert required in names, f'missing {required} in deb'
+for page in ('Features', 'FeaturesCC', 'FeaturesLock', 'FeaturesDesktop',
+             'FeaturesCamera', 'FeaturesKeyboard', 'FeaturesApps',
+             'FeaturesSystem', 'FeaturesRecord'):
+    required = f'./Library/PreferenceBundles/SystemBoxPrefs.bundle/{page}.plist'
     assert required in names, f'missing {required} in deb'
 for banned in ('KBDefault', 'OledKeyboard', 'InternalStorageSettings_CN'):
     assert not any(banned in n for n in names), f'{banned} still in deb'

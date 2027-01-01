@@ -291,6 +291,7 @@ static BOOL okBusy = NO;     // 防重入：改底色会触发新一轮 layout
 
 static void OKApply(UIView *v) {
     if (!v || okBusy) return;
+    if (!SBXFeatureEnabled) return; // 关时先早退,不查键名(热路径)
     if (!OKIsSpaceKey(v)) return;
     if (!OKIsDark(v)) return;
     if (!OKNeedsPaint(v)) return;

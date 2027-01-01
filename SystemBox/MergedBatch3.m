@@ -538,13 +538,20 @@ static void B3AlarmPostNotification(id self, SEL _cmd) {
                       object:nil];
 }
 static id B3AlarmInit(id self, SEL _cmd, NSInteger style, id reuse) {
-    // 原版先起 timer/加监听再调 orig;timer target=self 强引用,
-    // cell 靠 dealloc 移除监听(原版 dealloc 不调 orig,见下)。
-    [NSTimer scheduledTimerWithTimeInterval:1.0
-                                     target:self
-                                   selector:B3Sel(@"postNotification")
-                                   userInfo:nil
-                                    repeats:YES];
+    // 原版每个 cell init 都起一个 1 秒 repeating timer 且 target=self
+    // 强引用永不 invalidate:cell 永不 dealloc、监听永不移除,时钟
+    // App 里 timer 与 cell 随滚动无限累积,每秒 N 次广播。改为全进程
+    // 单个共享 timer 广播同一通知,cell 照常监听/dealloc 移除,
+    // 显示效果不变。
+    static NSTimer *b3AlarmTimer;
+    if (!b3AlarmTimer)
+        b3AlarmTimer = [NSTimer scheduledTimerWithTimeInterval:1.0
+                                                       repeats:YES
+                                                         block:^(NSTimer *t) {
+            [[NSNotificationCenter defaultCenter]
+                postNotificationName:@"NappyTimeUpdateCountdownNotification"
+                              object:nil];
+        }];
     [[NSNotificationCenter defaultCenter]
         addObserver:self
            selector:B3Sel(@"updateCountdown")
@@ -571,6 +578,9 @@ static void B3SleepDidMoveToWindow(id self, SEL _cmd) {
     IMP orig = B3Orig(self, _cmd, (IMP)B3SleepDidMoveToWindow);
     if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
     if (!MMOn(@"exactTimeAlarmsEnabled")) return;
+    // 多次 didMove 只保留一条 1 秒链,防多链叠加重复刷新
+    [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                             selector:_cmd object:nil];
     [self performSelector:_cmd withObject:nil afterDelay:1.0];
     NSDate *fire = B3AlarmFireDate(self, YES);
     if (fire) B3AlarmApplyEta(self, fire);

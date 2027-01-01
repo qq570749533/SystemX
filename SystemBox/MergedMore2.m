@@ -1,5 +1,5 @@
 // 系统军刀并入更多之二:老电视关屏动画(tvLockEnabled,SpringBoard)/
-// 相机增强(psCameraEnabled + psCameraTapConfigEnabled,com.apple.camera)/
+// 相机增强(psCameraEnabled,含点按选视频配置,com.apple.camera)/
 // 录像翻转续录合成(resumeRecEnabled,com.apple.camera)。
 // 干净自写,机制照逆向规格。iOS 16.5 arm64e ARC -undefined dynamic_lookup。
 // 私有类一律 objc_getClass 动态查找,禁止直接引用私有类符号;
@@ -345,6 +345,12 @@ static void MM2InstallTVLock(void) {
 // 本就无实际效果,此处不实现)。全部 hook 内判 psCameraEnabled,关走 orig。
 
 static IMP camOrigAspectRatio;      // -_aspectRatioForMode:(NSInteger) -> NSInteger
+static IMP camOrigAspectRatioDev;   // -_aspectRatioForMode:devicePosition: -> NSInteger
+static IMP camOrigShowControlsCfg;  // -_showControlsForGraphConfiguration:animated:
+static IMP camOrigShowControlsMode; // -_showControlsForMode:device:animated:
+static IMP camOrigHideControlsCfg;  // -_hideControlsForGraphConfiguration:animated:
+static IMP camOrigHideControlsMode; // -_hideControlsForMode:device:animated:
+static IMP camOrigDynLayout;        // CAMDynamicShutterControl -layoutSubviews
 static IMP camOrigViewDidAppear;    // -viewDidAppear:(BOOL)
 static IMP camOrigShutterSound;     // AVCapturePhotoSettings -shutterSound -> BOOL(假设)
 static IMP camOrigElapsedUpdate;    // CAMElapsedTimeView -_updateText
@@ -413,7 +419,17 @@ static NSInteger MM2AspectRatio(id self, SEL _cmd, NSInteger mode) {
     if (camOrigAspectRatio)
         return ((NSInteger (*)(id, SEL, NSInteger))camOrigAspectRatio)
             (self, _cmd, mode);
-    NSLog(@"[MergedMore2] aspect orig missing, fallback 4");
+    return 4;
+}
+// iOS 16.5 实际选择器是两参版 _aspectRatioForMode:devicePosition:
+// (iOS 17 头文件实锤);只钩一参版等于没钩,是 16:9 无效根因。
+// 两参都钩,哪版系统有哪个生效哪个。
+static NSInteger MM2AspectRatioDev(id self, SEL _cmd, NSInteger mode,
+                                   NSInteger devicePosition) {
+    if (MM2CamOn()) return 4;
+    if (camOrigAspectRatioDev)
+        return ((NSInteger (*)(id, SEL, NSInteger, NSInteger))
+                    camOrigAspectRatioDev)(self, _cmd, mode, devicePosition);
     return 4;
 }
 
@@ -599,9 +615,20 @@ static void MM2FlashFlagExit(void) {
     }
 }
 
+static void MM2EnsurePauseButton(id self, SEL _cmd);
+static void MM2SyncPauseButton(id vc);
 static void MM2StartCapturing(id self, SEL _cmd, id request) {
     if (camOrigStartCapturing)
         ((void (*)(id, SEL, id))camOrigStartCapturing)(self, _cmd, request);
+    if (MM2CamOn()) {
+        MM2EnsurePauseButton(self, _cmd);
+        // 录制刚开始 isCapturingVideo 可能还没翻转,延迟再同步一次。
+        __weak id weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+            (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (weakSelf) MM2SyncPauseButton(weakSelf);
+            });
+    }
     if (!MM2CamOn() || !MM2FlashPredicate(self, nil)) return;
     @try {
         id flashButton = MM2KVC(self, @[@"flashButton", @"_flashButton"]);
@@ -713,117 +740,218 @@ static id MM2ElapsedView(id vc) {
 }
 
 static char mm2KeyPauseButton;
+// 原版机制(逆向 com.sini921.pscamera 0.0.1-6):暂停按钮是
+// CUShutterButton smallShutterButton,嵌进 CAMDynamicShutterControl,
+// 由 _createVideoControlsIfNecessary 创建、updateControlVisibility/
+// _showControls/_hideControls 同步显隐,点按走
+// handlePauseResumeDuringVideoButtonPressed: -> _captureController
+// -> _captureEngine -> movieFileOutput pause/resumeRecording +
+// _elapsedTimeView pause/resumeTimer。自绘 UIButton 挂 VC view +
+// 猜输出对象是旧版暂停无效根因,此处照原版重写。
+static id MM2PauseButtonOf(id obj) {
+    return objc_getAssociatedObject(obj, &mm2KeyPauseButton);
+}
+static void MM2SetPauseButtonOf(id obj, id button) {
+    objc_setAssociatedObject(obj, &mm2KeyPauseButton, button,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static id MM2DynamicShutterControl(id vc) {
+    id control = MM2KVC(vc, @[@"_dynamicShutterControl",
+                              @"dynamicShutterControl"]);
+    if (control) return control;
+    id bottomBar = MM2KVC(vc, @[@"bottomBar", @"_bottomBar"]);
+    if (bottomBar)
+        return MM2KVC(bottomBar, @[@"dynamicShutterControl",
+                                   @"_dynamicShutterControl"]);
+    return nil;
+}
+static void MM2LayoutPauseButton(id control) {
+    UIButton *button = MM2PauseButtonOf(control);
+    if (![button isKindOfClass:[UIView class]]) return;
+    UIView *host = (UIView *)control;
+    CGRect hb = host.bounds;
+    if (hb.size.width <= 0) return;
+    // 原版竖排:47x47,水平居中,快门上方 126pt;找不到快门时贴底居中。
+    UIView *shutter = MM2KVCView(control, @[@"shutterButton",
+                                            @"_shutterButton"]);
+    CGFloat y = shutter ? CGRectGetMinY(shutter.frame) - 126.0
+                        : hb.size.height - 47.0;
+    if (y < 0) y = 0;
+    button.frame = CGRectMake(hb.size.width / 2.0 - 23.5, y, 47.0, 47.0);
+}
 static void MM2SyncPauseButton(id vc); // 前置声明
-
-// 新增 VC 方法:创建暂停按钮。布局近似:44x44 圆钮放在快门按钮旁
-// (smallShutterButton 左侧,放不下放右侧),叠 pause.fill 图标 tag 2024。
-// 精确位置/样式待真机对照原包微调。_innerShapeColor 结构体返回不碰。
 static void MM2EnsurePauseButton(id self, SEL _cmd) {
     if (!MM2CamOn()) return;
     if (![self isKindOfClass:[UIViewController class]]) return;
-    UIButton *button = objc_getAssociatedObject(self, &mm2KeyPauseButton);
-    UIView *shutter = MM2KVCView(self, @[@"smallShutterButton",
-                                         @"_smallShutterButton",
-                                         @"shutterButton", @"_shutterButton"]);
-    if (!button) {
-        button = [UIButton buttonWithType:UIButtonTypeCustom];
-        button.tag = 2024;
-        button.backgroundColor = [[UIColor blackColor]
-            colorWithAlphaComponent:0.35];
-        button.layer.cornerRadius = 22.0;
-        button.tintColor = [UIColor whiteColor];
-        [button setImage:[UIImage systemImageNamed:@"pause.fill"]
-                forState:UIControlStateNormal];
-        [button addTarget:self
-                   action:NSSelectorFromString(@"mm2PauseButtonTapped:")
-         forControlEvents:UIControlEventTouchUpInside];
-        objc_setAssociatedObject(self, &mm2KeyPauseButton, button,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    UIView *host = shutter.superview ?: [(UIViewController *)self view];
-    if (!host) return;
-    if (button.superview != host) [host addSubview:button];
-    if (shutter && shutter.superview == host) {
-        CGRect sf = shutter.frame;
-        CGFloat x = CGRectGetMinX(sf) - 56.0;
-        if (x < 0) x = CGRectGetMaxX(sf) + 12.0;
-        button.frame = CGRectMake(x, CGRectGetMidY(sf) - 22.0, 44.0, 44.0);
-    } else {
-        // 找不到快门按钮:近似放底部中央偏左,待真机确认 ivar 名。
-        CGRect hb = host.bounds;
-        button.frame = CGRectMake(hb.size.width / 2.0 - 90.0,
-                                  hb.size.height - 110.0, 44.0, 44.0);
-    }
-    MM2SyncPauseButton(self);
+    @try {
+        UIButton *button = MM2PauseButtonOf(self);
+        if (!button) {
+            Class shutterClass = objc_getClass("CUShutterButton");
+            SEL smallSel = NSSelectorFromString(@"smallShutterButton");
+            if (shutterClass &&
+                [shutterClass respondsToSelector:smallSel])
+                button = ((id (*)(id, SEL))objc_msgSend)(shutterClass,
+                                                          smallSel);
+            if (![button isKindOfClass:[UIButton class]]) {
+                button = [UIButton buttonWithType:UIButtonTypeCustom];
+                button.backgroundColor = [[UIColor blackColor]
+                    colorWithAlphaComponent:0.35];
+                button.layer.cornerRadius = 23.5;
+            }
+            button.tag = 2024;
+            UIImageSymbolConfiguration *cfg =
+                [UIImageSymbolConfiguration
+                    configurationWithPointSize:24.0];
+            [button setImage:[UIImage systemImageNamed:@"pause.fill"
+                                     withConfiguration:cfg]
+                    forState:UIControlStateNormal];
+            button.tintColor = [UIColor whiteColor];
+            button.imageView.contentMode = UIViewContentModeCenter;
+            [button addTarget:self
+                       action:NSSelectorFromString(
+                           @"handlePauseResumeDuringVideoButtonPressed:")
+             forControlEvents:UIControlEventTouchUpInside];
+            MM2SetPauseButtonOf(self, button);
+        }
+        id control = MM2DynamicShutterControl(self);
+        UIView *host = [control isKindOfClass:[UIView class]]
+            ? (UIView *)control : [(UIViewController *)self view];
+        if (host && button.superview != host) [host addSubview:button];
+        if (control) {
+            MM2SetPauseButtonOf(control, button);
+            MM2LayoutPauseButton(control);
+        } else if (host) {
+            CGRect hb = host.bounds;
+            button.frame = CGRectMake(hb.size.width / 2.0 - 23.5,
+                                      hb.size.height - 160.0, 47.0, 47.0);
+        }
+        MM2SyncPauseButton(self);
+    } @catch (__unused NSException *e) {}
 }
-// 新增 VC 方法:同步显隐与图标。录制中(或探不到录制态但在视频模式)显示。
+// 同步显隐与图标:录制中显示;暂停时 play.fill,否则 pause.fill。
 static void MM2SyncPauseButton(id vc) {
-    UIButton *button = objc_getAssociatedObject(vc, &mm2KeyPauseButton);
+    UIButton *button = MM2PauseButtonOf(vc);
     if (!button) return;
     if (!MM2CamOn()) { button.hidden = YES; return; }
     BOOL recFound = NO;
     BOOL recording = MM2IsRecording(vc, &recFound);
     BOOL pausedFound = NO;
     BOOL paused = MM2RecordingPaused(vc, &pausedFound);
-    BOOL show;
-    if (recFound) show = recording || paused;
-    else {
-        // 探不到录制态:视频模式(mode 1/2/5 或取不到)先显示,点按再判。
-        BOOL modeFound = NO;
-        NSInteger mode = MM2KVCInt(vc, @[@"_currentMode", @"currentMode",
-                                         @"_mode", @"mode"], &modeFound);
-        show = !modeFound || mode == 1 || mode == 2 || mode == 5;
-    }
+    BOOL show = recFound ? (recording || paused) : paused;
     button.hidden = !show;
+    button.alpha = show ? 1.0 : 0.0;
+    UIImageSymbolConfiguration *cfg =
+        [UIImageSymbolConfiguration configurationWithPointSize:24.0];
     [button setImage:[UIImage systemImageNamed:
-        (paused ? @"play.fill" : @"pause.fill")]
+        (paused ? @"play.fill" : @"pause.fill") withConfiguration:cfg]
             forState:UIControlStateNormal];
+    id control = MM2DynamicShutterControl(vc);
+    if (control) MM2LayoutPauseButton(control);
 }
 static void MM2SyncPauseButtonIMP(id self, SEL _cmd) {
     MM2SyncPauseButton(self);
 }
-// 新增 VC 方法:点按按 isRecordingPaused 调 resume/pauseRecording,
-// 并联动计时 pauseTimer/resumeTimer。
+// 原版点按:_captureController -> _captureEngine -> movieFileOutput。
 static void MM2PauseButtonTapped(id self, SEL _cmd, id sender) {
     if (!MM2CamOn()) return;
     @try {
-        id out = MM2MovieFileOutput(self);
+        id controller = MM2KVC(self, @[@"_captureController",
+                                       @"captureController"]);
+        BOOL ctmFound = NO;
+        if (controller &&
+            MM2CallBool(controller,
+                        NSSelectorFromString(@"isCapturingCTMVideo"),
+                        &ctmFound) && ctmFound)
+            return;
+        id engine = controller
+            ? MM2KVC(controller, @[@"_captureEngine", @"captureEngine"])
+            : nil;
+        id out = engine ? MM2KVC(engine, @[@"movieFileOutput",
+                                           @"_movieFileOutput"]) : nil;
+        if (!out) out = MM2MovieFileOutput(self);
         if (!out) return;
         BOOL pausedFound = NO;
-        BOOL paused = MM2RecordingPaused(self, &pausedFound);
+        BOOL paused = MM2CallBool(out,
+            NSSelectorFromString(@"isRecordingPaused"), &pausedFound);
+        if (!pausedFound) {
+            BOOL f = NO;
+            paused = MM2RecordingPaused(self, &f);
+        }
         id elapsed = MM2ElapsedView(self);
         if (paused) {
-            SEL sel = NSSelectorFromString(@"resumeRecording");
-            if ([out respondsToSelector:sel])
-                ((void (*)(id, SEL))objc_msgSend)(out, sel);
             SEL tSel = NSSelectorFromString(@"resumeTimer");
             if (elapsed && [elapsed respondsToSelector:tSel])
                 ((void (*)(id, SEL))objc_msgSend)(elapsed, tSel);
+            SEL sel = NSSelectorFromString(@"resumeRecording");
+            if ([out respondsToSelector:sel])
+                ((void (*)(id, SEL))objc_msgSend)(out, sel);
         } else {
-            // 未录制时 pauseRecording 无意义,先探 isRecording。
             BOOL recFound = NO;
             BOOL recording = MM2CallBool(out,
                 NSSelectorFromString(@"isRecording"), &recFound);
             if (recFound && !recording) return;
-            SEL sel = NSSelectorFromString(@"pauseRecording");
-            if ([out respondsToSelector:sel])
-                ((void (*)(id, SEL))objc_msgSend)(out, sel);
             SEL tSel = NSSelectorFromString(@"pauseTimer");
             if (elapsed && [elapsed respondsToSelector:tSel])
                 ((void (*)(id, SEL))objc_msgSend)(elapsed, tSel);
+            SEL sel = NSSelectorFromString(@"pauseRecording");
+            if ([out respondsToSelector:sel])
+                ((void (*)(id, SEL))objc_msgSend)(out, sel);
         }
-        MM2SyncPauseButton(self);
+        // 图标立即翻转,不等系统回调。
+        UIButton *button = MM2PauseButtonOf(self);
+        if (button) {
+            UIImageSymbolConfiguration *cfg =
+                [UIImageSymbolConfiguration configurationWithPointSize:24.0];
+            [button setImage:[UIImage systemImageNamed:
+                (paused ? @"pause.fill" : @"play.fill")
+                withConfiguration:cfg] forState:UIControlStateNormal];
+            button.hidden = NO;
+            button.alpha = 1.0;
+        }
     } @catch (__unused NSException *e) {}
 }
+// CAMDynamicShutterControl layoutSubviews:原版在此布局暂停按钮。
+static void MM2DynLayoutSubviews(id self, SEL _cmd) {
+    if (camOrigDynLayout)
+        ((void (*)(id, SEL))camOrigDynLayout)(self, _cmd);
+    if (MM2CamOn()) MM2LayoutPauseButton(self);
+}
+// _showControls/_hideControls:orig 后同步暂停按钮显隐(原版挂载点)。
+static void MM2ShowControlsCfg(id self, SEL _cmd, id config, BOOL animated) {
+    if (camOrigShowControlsCfg)
+        ((void (*)(id, SEL, id, BOOL))camOrigShowControlsCfg)
+            (self, _cmd, config, animated);
+    if (MM2CamOn()) { MM2EnsurePauseButton(self, _cmd); }
+}
+static void MM2ShowControlsMode(id self, SEL _cmd, NSInteger mode,
+                                NSInteger device, BOOL animated) {
+    if (camOrigShowControlsMode)
+        ((void (*)(id, SEL, NSInteger, NSInteger, BOOL))
+            camOrigShowControlsMode)(self, _cmd, mode, device, animated);
+    if (MM2CamOn()) { MM2EnsurePauseButton(self, _cmd); }
+}
+static void MM2HideControlsCfg(id self, SEL _cmd, id config, BOOL animated) {
+    if (camOrigHideControlsCfg)
+        ((void (*)(id, SEL, id, BOOL))camOrigHideControlsCfg)
+            (self, _cmd, config, animated);
+    if (MM2CamOn()) MM2SyncPauseButton(self);
+}
+static void MM2HideControlsMode(id self, SEL _cmd, NSInteger mode,
+                                NSInteger device, BOOL animated) {
+    if (camOrigHideControlsMode)
+        ((void (*)(id, SEL, NSInteger, NSInteger, BOOL))
+            camOrigHideControlsMode)(self, _cmd, mode, device, animated);
+    if (MM2CamOn()) MM2SyncPauseButton(self);
+}
 
-#pragma mark 点按帧率选配置(psCameraTapConfigEnabled,默认关)
+#pragma mark 点按帧率选配置(随相机增强开关)
 
 static BOOL MM2TapConfigOn(void) {
-    return MM2CamOn() && MMOnDefaultOff(@"psCameraTapConfigEnabled");
+    return MM2CamOn(); // 已与相机增强合并为一个开关
 }
 static BOOL MM2InteractiveFmt(id self, SEL _cmd) {
     if (MM2CamOn())
-        return MMOnDefaultOff(@"psCameraTapConfigEnabled");
+        return YES;
     if (camOrigInteractiveFmt)
         return ((BOOL (*)(id, SEL))camOrigInteractiveFmt)(self, _cmd);
     return NO;
@@ -976,6 +1104,10 @@ static void MM2ViewDidAppear(id self, SEL _cmd, BOOL animated) {
     MM2EnsureDoubleTap(self);
     MM2EnsurePauseButton(self, _cmd);
     MM2EnsureTapConfigGesture(self);
+    // 16:9 立即生效:强制取景器重新布局,不等切模式。
+    UIView *view = [(UIViewController *)self view];
+    [view setNeedsLayout];
+    [view layoutIfNeeded];
 }
 static void MM2CreateControls(id self, SEL _cmd) {
     if (camOrigCreateControls)
@@ -1021,11 +1153,35 @@ static void MM2InstallCamera(void) {
                 (IMP)MM2SyncPauseButtonIMP, "v@:");
     MMAddMethod(vc, NSSelectorFromString(@"mm2PauseButtonTapped:"),
                 (IMP)MM2PauseButtonTapped, "v@:@");
+    MMAddMethod(vc, NSSelectorFromString(
+                    @"handlePauseResumeDuringVideoButtonPressed:"),
+                (IMP)MM2PauseButtonTapped, "v@:@");
+    MMAddMethod(vc, NSSelectorFromString(
+                    @"_createPauseResumeDuringVideoButtonIfNecessary"),
+                (IMP)MM2EnsurePauseButton, "v@:");
+    MMAddMethod(vc, NSSelectorFromString(@"_updatePauseResumeDuringVideoButton:"),
+                (IMP)MM2SyncPauseButtonIMP, "v@:B");
     MMAddMethod(vc, NSSelectorFromString(@"mm2TapConfig:"),
                 (IMP)MM2TapConfig, "v@:@");
 
     MMSwizzle(vc, NSSelectorFromString(@"_aspectRatioForMode:"),
               (IMP)MM2AspectRatio, &camOrigAspectRatio);
+    MMSwizzle(vc, NSSelectorFromString(@"_aspectRatioForMode:devicePosition:"),
+              (IMP)MM2AspectRatioDev, &camOrigAspectRatioDev);
+    MMSwizzle(vc, NSSelectorFromString(
+                  @"_showControlsForGraphConfiguration:animated:"),
+              (IMP)MM2ShowControlsCfg, &camOrigShowControlsCfg);
+    MMSwizzle(vc, NSSelectorFromString(@"_showControlsForMode:device:animated:"),
+              (IMP)MM2ShowControlsMode, &camOrigShowControlsMode);
+    MMSwizzle(vc, NSSelectorFromString(
+                  @"_hideControlsForGraphConfiguration:animated:"),
+              (IMP)MM2HideControlsCfg, &camOrigHideControlsCfg);
+    MMSwizzle(vc, NSSelectorFromString(@"_hideControlsForMode:device:animated:"),
+              (IMP)MM2HideControlsMode, &camOrigHideControlsMode);
+    Class dynControl = objc_getClass("CAMDynamicShutterControl");
+    if (dynControl)
+        MMSwizzle(dynControl, @selector(layoutSubviews),
+                  (IMP)MM2DynLayoutSubviews, &camOrigDynLayout);
     MMSwizzle(vc, @selector(viewDidAppear:),
               (IMP)MM2ViewDidAppear, &camOrigViewDidAppear);
     MMSwizzle(vc, NSSelectorFromString(@"_startCapturingVideoWithRequest:"),

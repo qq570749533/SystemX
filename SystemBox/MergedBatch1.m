@@ -51,6 +51,27 @@ static BOOL B1Hook(NSString *clsName, NSString *selName, IMP imp) {
         b1Origs[key] = [NSValue valueWithPointer:(void *)orig];
     return YES;
 }
+// STUI 分支专用:方法须 own、返回 void、参数个数与预期一致才装,
+// 防标量/对象返回误写 void(id,SEL)(同原生分支守卫)。
+static BOOL B1HookVoid(NSString *clsName, NSString *selName, IMP imp,
+                       unsigned argCount) {
+    Class cls = NSClassFromString(clsName);
+    SEL sel = NSSelectorFromString(selName);
+    if (!cls || !sel) return NO;
+    unsigned count = 0;
+    Method *methods = class_copyMethodList(cls, &count);
+    BOOL ok = NO;
+    for (unsigned i = 0; i < count; i++) {
+        if (method_getName(methods[i]) != sel) continue;
+        if (method_getNumberOfArguments(methods[i]) != argCount) break;
+        char *ret = method_copyReturnType(methods[i]);
+        ok = ret && ret[0] == 'v' && ret[1] == '\0';
+        if (ret) free(ret);
+        break;
+    }
+    if (methods) free(methods);
+    return ok && B1Hook(clsName, selName, imp);
+}
 static IMP B1Orig(NSString *clsName, NSString *selName) {
     NSValue *v = b1Origs[B1Key(clsName, selName)];
     return v ? (IMP)[v pointerValue] : NULL;
@@ -1225,40 +1246,39 @@ static void B1InstallStatusBar(void) {
     }
     // STUI(SpringBoard 状态栏,iOS16 上也可能存在,同原版无条件尝试)
     if (B1Cls("STUIStatusBarSignalView")) {
-        B1Hook(@"STUIStatusBarSignalView", @"_updateBars",
-               (IMP)B1NativeSTSignal);
-        B1Hook(@"STUIStatusBarSignalView", @"_updateActiveBars",
-               (IMP)B1NativeSTSignal);
-        B1Hook(@"STUIStatusBarSignalView", @"layoutSubviews",
-               (IMP)B1STLayout);
-        B1Hook(@"STUIStatusBarSignalView", @"setActiveColor:",
-               (IMP)B1STActiveColor);
-        B1Hook(@"STUIStatusBarCellularSignalView", @"_updateBars",
-               (IMP)B1NativeSTCellular);
-        B1Hook(@"STUIStatusBarCellularSignalView", @"_updateActiveBars",
-               (IMP)B1NativeSTCellular);
-        B1Hook(@"STUIStatusBarCellularSignalView", @"layoutSubviews",
-               (IMP)B1STCellLayout);
-        B1Hook(@"STUIStatusBarCellularSmallSignalView", @"layoutSubviews",
-               (IMP)B1STSmallLayout);
-        B1Hook(@"STUIStatusBarCellularFlatSignalView", @"layoutSubviews",
-               (IMP)B1STFlatLayout);
-        B1Hook(@"STUIStatusBarWifiSignalView", @"setActiveColor:",
-               (IMP)B1STWifiActiveColor);
-        B1Hook(@"STUIStatusBarWifiSignalView", @"applyStyleAttributes:",
-               (IMP)B1STWifiStyle);
-        B1Hook(@"STUIStatusBarWifiSignalView", @"_updateBars",
-               (IMP)B1NativeSTWifi);
-        B1Hook(@"STUIStatusBarWifiSignalView", @"_updateActiveBars",
-               (IMP)B1NativeSTWifi);
-        B1Hook(@"STUIStatusBarWifiSignalView",
-               @"_updateCycleAnimationIfNeeded", (IMP)B1NativeSTWifi);
-        B1Hook(@"STUIStatusBarWifiSignalView", @"_updateCycleAnimationNow",
-               (IMP)B1NativeSTWifi);
-        B1Hook(@"STUIStatusBarWifiSignalView", @"layoutSubviews",
-               (IMP)B1STWifiLayout);
-        B1Hook(@"STUIStatusBarDualCellularSignalView", @"layoutSubviews",
-               (IMP)B1STDualLayout);
+        B1HookVoid(@"STUIStatusBarSignalView", @"_updateBars",
+               (IMP)B1NativeSTSignal, 2);
+        B1HookVoid(@"STUIStatusBarSignalView", @"_updateActiveBars",
+               (IMP)B1NativeSTSignal, 2);
+        B1HookVoid(@"STUIStatusBarSignalView", @"layoutSubviews",
+               (IMP)B1STLayout, 2);
+        B1HookVoid(@"STUIStatusBarSignalView", @"setActiveColor:",
+               (IMP)B1STActiveColor, 3);
+        B1HookVoid(@"STUIStatusBarCellularSignalView", @"_updateBars",
+               (IMP)B1NativeSTCellular, 2);
+        B1HookVoid(@"STUIStatusBarCellularSignalView", @"_updateActiveBars",
+               (IMP)B1NativeSTCellular, 2);
+        B1HookVoid(@"STUIStatusBarCellularSignalView", @"layoutSubviews",
+               (IMP)B1STCellLayout, 2);
+        B1HookVoid(@"STUIStatusBarCellularSmallSignalView", @"layoutSubviews",
+               (IMP)B1STSmallLayout, 2);
+        B1HookVoid(@"STUIStatusBarCellularFlatSignalView", @"layoutSubviews",
+               (IMP)B1STFlatLayout, 2);
+        B1HookVoid(@"STUIStatusBarWifiSignalView", @"setActiveColor:",
+               (IMP)B1STWifiActiveColor, 3);
+        B1HookVoid(@"STUIStatusBarWifiSignalView", @"applyStyleAttributes:",
+               (IMP)B1STWifiStyle, 3);
+        B1HookVoid(@"STUIStatusBarWifiSignalView", @"_updateBars",
+               (IMP)B1NativeSTWifi, 2);
+        B1HookVoid(@"STUIStatusBarWifiSignalView", @"_updateActiveBars",
+               (IMP)B1NativeSTWifi, 2);
+        B1HookVoid(@"STUIStatusBarWifiSignalView", @"_updateCycleAnimationIfNeeded", (IMP)B1NativeSTWifi, 2);
+        B1HookVoid(@"STUIStatusBarWifiSignalView", @"_updateCycleAnimationNow",
+               (IMP)B1NativeSTWifi, 2);
+        B1HookVoid(@"STUIStatusBarWifiSignalView", @"layoutSubviews",
+               (IMP)B1STWifiLayout, 2);
+        B1HookVoid(@"STUIStatusBarDualCellularSignalView", @"layoutSubviews",
+               (IMP)B1STDualLayout, 2);
     }
     // 开关切换后扫一遍现有窗口立即生效/还原(同原版 ctor 扫描)
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -1636,7 +1656,9 @@ void MMInstallBatch1(void) {
 }
 void MMInstallBatch1Ctor(void) {
     MMGateInit();
-    MMInstallBatch1();
+    // ctor 内不碰 UIKit/渲染(触摸轨迹 scale=0 渲染曾卡注销):
+    // 安装移主队列异步,延迟重试兜底晚加载类。
+    dispatch_async(dispatch_get_main_queue(), ^{ MMInstallBatch1(); });
     // 私有类可能晚加载:同宿主节奏延迟重试,安装本身幂等
     for (NSNumber *delay in @[@0.5, @2.0, @5.0]) {
         dispatch_after(

@@ -38,7 +38,8 @@ static void MT2ReloadGates(void) {
         if ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]]) {
             cache[key] = @([v boolValue]); continue;
         }
-        if (dict) { cache[key] = @YES; continue; }
+        // 文件可读但缺键时也不能直接默认开:残留旧 plist 缺键会吞
+        // 设置页显式关,须先查单键 notify gate(同 MergedMore 修法)。
         static NSMutableDictionary<NSString *, NSNumber *> *tokens;
         if (!tokens) tokens = [NSMutableDictionary dictionary];
         int token = tokens[key] ? tokens[key].intValue : -1;
@@ -46,7 +47,7 @@ static void MT2ReloadGates(void) {
             NSString *name = [@"com.wkk.systembox.gate." stringByAppendingString:key];
             if (notify_register_check(name.UTF8String, &token) != NOTIFY_STATUS_OK)
                 token = -1;
-            tokens[key] = @(token);
+            if (token != -1) tokens[key] = @(token); // 注册失败不缓存,下次重试
         }
         uint64_t state = 0;
         BOOL explicitOff = token != -1 &&
@@ -797,14 +798,16 @@ static void MT2SetFallback(id self, SEL _cmd, NSArray *devices) {
     if (mt2OrigSetFallback)
         ((void (*)(id, SEL, NSArray *))mt2OrigSetFallback)(self, _cmd, actual);
 }
-static id MT2SetFallbackPrivate(id self, SEL _cmd, NSArray *devices) {
+// 私有版返回 int 状态码(iOS 17 头文件实锤),误写 id 会让 ARC
+// retain 小整数崩溃(与 FreePIP stash 同型)。
+static int MT2SetFallbackPrivate(id self, SEL _cmd, NSArray *devices) {
     objc_setAssociatedObject(self, &mt2KeySavedFallback, devices,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSArray *actual = !MT2LensEnabled() ? devices
         : (mt2LensLocked ? @[] : MT2FilterUltraWide(devices));
     return mt2OrigSetFallbackPrivate
-        ? ((id (*)(id, SEL, NSArray *))mt2OrigSetFallbackPrivate)(self, _cmd, actual)
-        : nil;
+        ? ((int (*)(id, SEL, NSArray *))mt2OrigSetFallbackPrivate)(self, _cmd, actual)
+        : 0;
 }
 static void MT2SetSwitching(id self, SEL _cmd, NSInteger behavior, NSUInteger conditions) {
     objc_setAssociatedObject(self, &mt2KeySavedSwitching,

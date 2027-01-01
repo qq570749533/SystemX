@@ -1732,17 +1732,34 @@ static BOOL MM3SwipeMoveOnce(id delegate, NSInteger direction, BOOL word,
     }
 }
 
+// shiftState 私有类型未核实(可能是 int 枚举而非 NSNumber):
+// 按 method type encoding 分发,标量绝不按 id 接收 retain。
+static BOOL MM3ShiftStateActive(id obj) {
+    if (!obj) return NO;
+    SEL sel = NSSelectorFromString(@"shiftState");
+    Method m = class_getInstanceMethod([obj class], sel);
+    if (!m) return NO;
+    const char *types = method_getTypeEncoding(m);
+    if (!types) return NO;
+    @try {
+        if (types[0] == '@') {
+            id state = ((id (*)(id, SEL))objc_msgSend)(obj, sel);
+            return [state isKindOfClass:[NSNumber class]] &&
+                   [state integerValue] != 0;
+        }
+        if (types[0] == 'B' || types[0] == 'c')
+            return ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel);
+        return ((NSInteger (*)(id, SEL))objc_msgSend)(obj, sel) != 0;
+    } @catch (__unused NSException *e) { return NO; }
+}
 static BOOL MM3SwipeShiftActive(id keyboard) {
     if (MM3BoolProp(keyboard, @"isShifted") ||
         MM3BoolProp(keyboard, @"_isShifted"))
         return YES;
-    id state = MM3Prop(keyboard, @"shiftState");
-    if ([state isKindOfClass:[NSNumber class]] && [state integerValue] != 0)
-        return YES;
+    if (MM3ShiftStateActive(keyboard)) return YES;
     id layout = MM3Prop(keyboard, @"_layout") ?: MM3Prop(keyboard, @"layout");
     if (MM3BoolProp(layout, @"isShifted")) return YES;
-    state = MM3Prop(layout, @"shiftState");
-    return [state isKindOfClass:[NSNumber class]] && [state integerValue] != 0;
+    return MM3ShiftStateActive(layout);
 }
 
 static BOOL MM3SwipeBlocked(id keyboard) {
@@ -2059,7 +2076,9 @@ static void MM3PrefsChanged(CFNotificationCenterRef center, void *observer,
 __attribute__((constructor)) static void MM3Init(void) {
     @autoreleasepool {
         MMGateInit();
-        MMInstallMore3();
+        // ctor 内不碰 UIKit/窗口扫描(相册进度条曾同步启动
+        // displayLink+扫窗口):安装移主队列异步。
+        dispatch_async(dispatch_get_main_queue(), ^{ MMInstallMore3(); });
         CFNotificationCenterAddObserver(
             CFNotificationCenterGetDarwinNotifyCenter(), NULL,
             MM3PrefsChanged, CFSTR("com.wkk.systembox.prefschanged"), NULL,

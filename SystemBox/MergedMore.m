@@ -42,8 +42,7 @@ static NSArray<NSString *> *MMDefaultOnKeys(void) {
 }
 static NSArray<NSString *> *MMDefaultOffKeys(void) {
     return @[@"removeWidgetBGMaterialEnabled",
-             @"removeWidgetBGDarkEnabled",
-             @"psCameraTapConfigEnabled"];
+             @"removeWidgetBGDarkEnabled"];
 }
 
 // 最近一次 reload 的偏好文件快照(nil=文件读不到,走 notify gate)。
@@ -63,7 +62,7 @@ static BOOL MMComputeGate(NSString *key, BOOL defaultOn) {
         NSString *name = [@"com.wkk.systembox.gate." stringByAppendingString:key];
         if (notify_register_check(name.UTF8String, &token) != NOTIFY_STATUS_OK)
             token = -1;
-        tokens[key] = @(token);
+        if (token != -1) tokens[key] = @(token); // 注册失败不缓存,下次重试
     }
     uint64_t state = 0;
     BOOL got = token != -1 &&

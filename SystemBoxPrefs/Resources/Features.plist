@@ -14,9 +14,9 @@
 			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>label</key>
-			<string>一键开启本页全部开关</string>
+			<string>一键开启扩展全部开关</string>
 			<key>sbxAllScope</key>
-			<string>page</string>
+			<string>features</string>
 			<key>systemImage</key>
 			<string>checkmark.circle.fill</string>
 		</dict>
@@ -30,1143 +30,155 @@
 			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>label</key>
-			<string>一键关闭本页全部开关</string>
+			<string>一键关闭扩展全部开关</string>
 			<key>sbxAllScope</key>
-			<string>page</string>
+			<string>features</string>
 			<key>systemImage</key>
 			<string>xmark.circle.fill</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>有线或普通无线充电时也显示原生 MagSafe 圆环充电动画。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>magSafeChargingAnimation</string>
-			<key>label</key>
-			<string>MagSafe 充电动画</string>
-			<key>systemImage</key>
-			<string>bolt.circle.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>长按控制中心亮度模块展开三滑条：左侧降低白点强度、中间亮度、右侧夜览强度，左右带对应开关按钮。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>brightnessEnhanceEnabled</string>
-			<key>label</key>
-			<string>亮度增强</string>
-			<key>systemImage</key>
-			<string>sun.max.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>隐藏系统画中画窗口的背景/阴影层，只保留视频内容；开关后重新打开画中画生效。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>pipHookEnabled</string>
-			<key>label</key>
-			<string>隐藏画中画背景</string>
-			<key>systemImage</key>
-			<string>pip.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>启用隐藏的内部存储设置（设置 → 通用 → iPhone 储存空间 显示内部调试详情并汉化）；开关后需重开设置生效。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>internalStorageEnabled</string>
-			<key>label</key>
-			<string>内部存储设置</string>
-			<key>systemImage</key>
-			<string>internaldrive.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>状态栏蜂窝网络标识 5G 显示为 5Gᴀ，其它标识保持原样。开关后状态栏下次刷新时生效。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>fiveGAEnabled</string>
-			<key>label</key>
-			<string>5Gᴀ 标识</string>
-			<key>systemImage</key>
-			<string>antenna.radiowaves.left.and.right</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>键盘收起后预置第三方输入法，下次唤起直接使用；密码框不干预，地球键切换照旧。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>kbDefaultEnabled</string>
-			<key>label</key>
-			<string>第三方输入法优先</string>
-			<key>systemImage</key>
-			<string>keyboard.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>深色模式下系统键盘背景显示为纯黑。开关后需重开键盘生效。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>oledKeyboardEnabled</string>
-			<key>label</key>
-			<string>OLED 纯黑键盘</string>
-			<key>systemImage</key>
-			<string>keyboard</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>控制中心音量长按增加铃声滑条、百分比与静音切换；开关后需重开控制中心生效。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>ringVolumeEnabled</string>
-			<key>label</key>
-			<string>铃声音量</string>
-			<key>systemImage</key>
-			<string>bell.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>Safari 下载面板点清除删全部下载文件，左滑删除删对应文件；下载文件夹保留。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>safariDownloadClearEnabled</string>
-			<key>label</key>
-			<string>Safari 下载清除</string>
-			<key>systemImage</key>
-			<string>arrow.down.circle.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>每天循环，到达开始时间后切换为该时段的自动锁定；点白天开始/夜晚开始可改小时、分钟与自动锁定。手动锁屏不受影响。关闭开关不会自动改回系统自动锁定时间，请在系统设置中确认。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>autoLockEnabled</string>
-			<key>label</key>
-			<string>定时自动锁定</string>
-			<key>systemImage</key>
-			<string>timer</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSLinkCell</string>
-			<key>cellClass</key>
-			<string>SBXAutoLockTimeCell</string>
+			<key>detail</key>
+			<string>SystemBoxFeaturesCCListController</string>
+			<key>isController</key>
+			<true/>
 			<key>label</key>
-			<string>白天开始</string>
-			<key>sbxPicker</key>
-			<string>timeTimeout</string>
-			<key>sbxPrefix</key>
-			<string>autoLockDay</string>
+			<string>控制中心与状态栏</string>
+			<key>subtitle</key>
+			<string>5 个开关</string>
 			<key>systemImage</key>
-			<string>sunrise.fill</string>
-			<key>value</key>
-			<string>07:00 · 永不</string>
+			<string>switch.2</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSLinkCell</string>
-			<key>cellClass</key>
-			<string>SBXAutoLockTimeCell</string>
-			<key>label</key>
-			<string>夜晚开始</string>
-			<key>sbxPicker</key>
-			<string>timeTimeout</string>
-			<key>sbxPrefix</key>
-			<string>autoLockNight</string>
-			<key>systemImage</key>
-			<string>sunset.fill</string>
-			<key>value</key>
-			<string>23:00 · 5分钟</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>搜索结果去广告并阻断推广内容，开关后重开 App Store 生效。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
+			<key>detail</key>
+			<string>SystemBoxFeaturesLockListController</string>
+			<key>isController</key>
 			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>appStoreAdEnabled</string>
 			<key>label</key>
-			<string>App Store 去广告</string>
-			<key>systemImage</key>
-			<string>magnifyingglass</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>移除分享菜单顶部投送与联系人行，编辑页收藏/建议可删可拖。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>noCShareEnabled</string>
-			<key>label</key>
-			<string>分享菜单去投送</string>
-			<key>systemImage</key>
-			<string>square.and.arrow.up</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>设置电池页显示内部详细用量并汉化标签，开关后重进电池页生效。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>batmanEnabled</string>
-			<key>label</key>
-			<string>电池详细统计</string>
-			<key>systemImage</key>
-			<string>battery.100</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>文件 App 默认打开浏览页并隐藏底栏，开关后杀掉文件 App 重开生效。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>filesBrowsingOnlyEnabled</string>
-			<key>label</key>
-			<string>文件仅浏览页</string>
-			<key>systemImage</key>
-			<string>folder.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>桌面双指展开图标波纹并清除全部角标，保持清除直到角标数值变化。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>rippleEnabled</string>
-			<key>label</key>
-			<string>双指展开清角标</string>
-			<key>systemImage</key>
-			<string>hand.tap.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>文本光标滑动更丝滑，开关后重开应用生效。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>silkCursorEnabled</string>
-			<key>label</key>
-			<string>光标丝滑滑动</string>
-			<key>systemImage</key>
-			<string>cursorarrow</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>锁定当前物理镜头、禁用自动微距，过近失焦时提示；变焦条上推可临时解锁。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>lensLockEnabled</string>
-			<key>label</key>
-			<string>相机镜头锁定</string>
-			<key>systemImage</key>
-			<string>camera.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>时钟闹钟列表顶部加搜索栏，可按标题过滤闹钟。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>alarmSearchEnabled</string>
-			<key>label</key>
-			<string>闹钟搜索</string>
-			<key>systemImage</key>
-			<string>alarm.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>隐藏设置里的软件更新与抹掉所有内容和设置入口，关开关后重开设置恢复。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>hideUpdateEraseEnabled</string>
-			<key>label</key>
-			<string>隐藏更新与抹掉入口</string>
-			<key>systemImage</key>
-			<string>eye.slash.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>锁屏也能开始并持续屏幕录制，开关后注销生效。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>recordAnywhereEnabled</string>
-			<key>label</key>
-			<string>锁屏录屏</string>
-			<key>systemImage</key>
-			<string>record.circle.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>锁屏时老电视关屏动画（低电量时不播），真实锁屏延迟约0.5秒。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>tvLockEnabled</string>
-			<key>label</key>
-			<string>老电视关屏动画</string>
-			<key>systemImage</key>
-			<string>tv</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>相册播放视频底部加可拖动进度条，开关后重开相册生效。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>slideshowProgressEnabled</string>
-			<key>label</key>
-			<string>相册视频进度条</string>
-			<key>systemImage</key>
-			<string>play.rectangle</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>相册视频工具栏加画中画按钮，开关后重开相册生效。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>avPhotosPiPEnabled</string>
-			<key>label</key>
-			<string>相册视频画中画</string>
-			<key>systemImage</key>
-			<string>pip</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>相机录像中翻转镜头被打断后自动续录，停止后分段合成写入相册。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>resumeRecEnabled</string>
-			<key>label</key>
-			<string>录像翻转续录合成</string>
-			<key>systemImage</key>
-			<string>arrow.triangle.2.circlepath</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>锁屏与通知中心通知最多显示80行。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>moreLinesNotificationsEnabled</string>
-			<key>label</key>
-			<string>通知显示更多行</string>
-			<key>systemImage</key>
-			<string>text.alignleft</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>删除主屏幕小组件背景与标签，开关后注销生效。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>removeWidgetBGEnabled</string>
-			<key>label</key>
-			<string>透明小组件</string>
-			<key>systemImage</key>
-			<string>square.dashed</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>透明小组件的材质层一并透明。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>removeWidgetBGMaterialEnabled</string>
-			<key>label</key>
-			<string>透明小组件材质</string>
-			<key>systemImage</key>
-			<string>square.stack.3d.up</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>小组件强制深色配色。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>removeWidgetBGDarkEnabled</string>
-			<key>label</key>
-			<string>透明小组件强制深色</string>
-			<key>systemImage</key>
-			<string>moon.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>自动关闭「关闭无线数据」弹窗并允许使用网络。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>allowNetworkEnabled</string>
-			<key>label</key>
-			<string>国行网络弹窗自动允许</string>
-			<key>systemImage</key>
-			<string>wifi</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>后台界面显示可用/全部内存。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>quickAppsKillEnabled</string>
-			<key>label</key>
-			<string>后台可用内存显示</string>
-			<key>systemImage</key>
-			<string>memorychip</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>备忘录右上角加只读锁定按钮（锁定状态在备忘录内切换，默认不锁定）。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>notesReadOnlyEnabled</string>
-			<key>label</key>
-			<string>备忘录只读锁定</string>
+			<string>锁屏与通知</string>
+			<key>subtitle</key>
+			<string>9 个开关</string>
 			<key>systemImage</key>
 			<string>lock.fill</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>沿键盘滑动移动光标，Shift或删除键滑动选字。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>SystemBoxFeaturesDesktopListController</string>
+			<key>isController</key>
 			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>swipeSelectionEnabled</string>
 			<key>label</key>
-			<string>键盘滑动移光标</string>
+			<string>桌面与外观</string>
+			<key>subtitle</key>
+			<string>8 个开关</string>
 			<key>systemImage</key>
-			<string>keyboard</string>
+			<string>square.grid.2x2.fill</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>设置存储页右上角显示已安装应用数量。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>SystemBoxFeaturesCameraListController</string>
+			<key>isController</key>
 			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>storageAppCountEnabled</string>
 			<key>label</key>
-			<string>存储页显示应用数量</string>
-			<key>systemImage</key>
-			<string>internaldrive</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>定位请求弹窗自动选择「允许一次」。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>allowLocationOnceEnabled</string>
-			<key>label</key>
-			<string>位置自动允许一次</string>
-			<key>systemImage</key>
-			<string>location.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>开=安装原生控制中心静音模块，关=卸载；开关后注销生效，卸载军刀会自动清理。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>ccMuteModuleEnabled</string>
-			<key>label</key>
-			<string>控制中心静音模块</string>
-			<key>systemImage</key>
-			<string>speaker.slash.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>深色模式背景纯黑，开关后重开应用生效。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>oledDarkModeEnabled</string>
-			<key>label</key>
-			<string>OLED纯黑深色模式</string>
-			<key>systemImage</key>
-			<string>circle.lefthalf.filled</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>相机16:9全屏、双击切镜头、禁用快门声、录制暂停/快速手电、计时毫秒；开关后重开相机生效。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>psCameraEnabled</string>
-			<key>label</key>
-			<string>相机增强</string>
+			<string>相机与相册</string>
+			<key>subtitle</key>
+			<string>5 个开关</string>
 			<key>systemImage</key>
 			<string>camera.fill</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>点按帧率指示器选择视频配置。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>psCameraTapConfigEnabled</string>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>SystemBoxFeaturesKeyboardListController</string>
+			<key>isController</key>
+			<true/>
 			<key>label</key>
-			<string>相机点按选视频配置</string>
+			<string>键盘与输入</string>
+			<key>subtitle</key>
+			<string>5 个开关</string>
 			<key>systemImage</key>
-			<string>video.fill</string>
+			<string>keyboard.fill</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>手指滑动后页面自动持续滚动，再次触摸停止。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>SystemBoxFeaturesAppsListController</string>
+			<key>isController</key>
 			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>autoScrollEnabled</string>
 			<key>label</key>
-			<string>滑动自动滚动</string>
+			<string>应用增强</string>
+			<key>subtitle</key>
+			<string>8 个开关</string>
 			<key>systemImage</key>
-			<string>arrow.up.and.down</string>
+			<string>puzzlepiece.extension.fill</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>录屏时显示花瓣悬浮球，点按停止录屏，可拖拽；停止录屏或关闭开关后自动隐藏。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>SystemBoxFeaturesSystemListController</string>
+			<key>isController</key>
 			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>recorderBubbleEnabled</string>
 			<key>label</key>
-			<string>录屏悬浮球</string>
+			<string>设置与系统</string>
+			<key>subtitle</key>
+			<string>8 个开关</string>
 			<key>systemImage</key>
-			<string>record.circle</string>
+			<string>gearshape.fill</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>显示屏幕触摸轨迹，默认仅录屏时显示。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>SystemBoxFeaturesRecordListController</string>
+			<key>isController</key>
 			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>touchIndicatorEnabled</string>
 			<key>label</key>
-			<string>触摸轨迹</string>
+			<string>录屏与画中画</string>
+			<key>subtitle</key>
+			<string>6 个开关</string>
 			<key>systemImage</key>
-			<string>hand.tap.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>模仿 iOS 27 系统状态栏信号、Wi-Fi 与电池样式。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>ios27StatusBarEnabled</string>
-			<key>label</key>
-			<string>iOS27状态栏</string>
-			<key>systemImage</key>
-			<string>antenna.radiowaves.left.and.right</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>锁屏通知堆栈组内多条时在图标右上角显示数量角标。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>notificationGroupCountEnabled</string>
-			<key>label</key>
-			<string>通知组计数</string>
-			<key>systemImage</key>
-			<string>bell.badge.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>主屏幕空闲 30 秒后淡出图标与 Dock，触摸恢复。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>evanescoEnabled</string>
-			<key>label</key>
-			<string>不活动后清除主屏幕</string>
-			<key>systemImage</key>
-			<string>moon.zzz.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>重新锁定后保持锁屏通知可见，下拉可清除全部。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>oneNotificationListEnabled</string>
-			<key>label</key>
-			<string>锁屏通知保持可见</string>
-			<key>systemImage</key>
-			<string>bell.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>横屏时通知以弹幕形式滑过，点按打开、长按关闭。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>notiflyxEnabled</string>
-			<key>label</key>
-			<string>横屏弹幕通知</string>
-			<key>systemImage</key>
-			<string>text.bubble.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>刘海或灵动岛下显示应用图标、名称与版本胶囊。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>appBadgeEnabled</string>
-			<key>label</key>
-			<string>AppBadge 应用胶囊</string>
-			<key>systemImage</key>
-			<string>capsule.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>通知显示相对时间，超过 10 分钟追加准确时间。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>exactTimeNotificationsEnabled</string>
-			<key>label</key>
-			<string>ExactTime 通知时间</string>
-			<key>systemImage</key>
-			<string>clock.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>闹钟列表显示距离响铃的剩余时间。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>exactTimeAlarmsEnabled</string>
-			<key>label</key>
-			<string>ExactTime 闹钟倒计时</string>
-			<key>systemImage</key>
-			<string>alarm.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>锁屏正在播放卡片左滑清除并暂停，恢复播放时恢复。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>swipeAwayNowPlayingEnabled</string>
-			<key>label</key>
-			<string>滑动关闭正在播放</string>
-			<key>systemImage</key>
-			<string>music.note</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>设置右上角加电源菜单：注销、安全模式、重启、关机。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>powerSettingsEnabled</string>
-			<key>label</key>
-			<string>设置电源菜单</string>
-			<key>systemImage</key>
-			<string>power</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>Sileo 首页导航栏头像持续旋转。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>sileoAvatarSpinEnabled</string>
-			<key>label</key>
-			<string>Sileo 头像旋转</string>
-			<key>systemImage</key>
-			<string>arrow.triangle.2.circlepath</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>长按画中画切换锁定，未锁定时可任意拖动缩放。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>freePIPEnabled</string>
-			<key>label</key>
-			<string>自由画中画</string>
-			<key>systemImage</key>
-			<string>pip.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>禁用画中画自动收纳到边缘。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>freePIPDisablePIPStashEnabled</string>
-			<key>label</key>
-			<string>禁用画中画收纳</string>
-			<key>systemImage</key>
-			<string>pip.exit</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>卸载应用图标时播放粒子爆炸动画。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>explosiveIconsEnabled</string>
-			<key>label</key>
-			<string>图标卸载爆炸动画</string>
-			<key>systemImage</key>
-			<string>sparkles</string>
+			<string>record.circle.fill</string>
 		</dict>
 	</array>
 	<key>title</key>

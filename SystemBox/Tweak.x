@@ -379,7 +379,7 @@ static NSArray<NSString *> *SBXGateKeys(void) {
             @"folderMultiItemDrag", @"widgetMultiItemDrag",
             @"hideFolderTitleBackground",
             @"appStoreAdEnabled", @"noCShareEnabled", @"batmanEnabled", @"filesBrowsingOnlyEnabled", @"rippleEnabled", @"silkCursorEnabled", @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled", @"recordAnywhereEnabled",
-            @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"psCameraTapConfigEnabled", @"autoScrollEnabled", @"recorderBubbleEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled"];
+            @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"autoScrollEnabled", @"recorderBubbleEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled"];
     });
     return keys;
 }
@@ -413,14 +413,14 @@ static void SBXPublishGateMask(NSDictionary *d) {
                                       @"lensLockEnabled", @"alarmSearchEnabled",
                                       @"hideUpdateEraseEnabled",
                                       @"recordAnywhereEnabled",
-                                      @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"psCameraTapConfigEnabled", @"autoScrollEnabled", @"recorderBubbleEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled"];
+                                      @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"autoScrollEnabled", @"recorderBubbleEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled"];
     for (NSUInteger i = 0; i < gateKeys.count; i++) {
         NSString *name = [@"com.wkk.systembox.gate." stringByAppendingString:gateKeys[i]];
         if (gateTokens[i] == -1 &&
             notify_register_check(name.UTF8String, &gateTokens[i]) != NOTIFY_STATUS_OK)
             gateTokens[i] = -1;
         if (gateTokens[i] != -1) {
-            BOOL mmDefaultOff = (i == 3) || [@[@"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"psCameraTapConfigEnabled"] containsObject:gateKeys[i]];
+            BOOL mmDefaultOff = (i == 3) || [@[@"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled"] containsObject:gateKeys[i]];
             // 缺键默认开不发布:旧版缺键发 2 会覆盖设置页刚发布的显式关
             // (state=1),关开关后功能仍生效。未发布 state=0 读者默认开。
             if (!d[gateKeys[i]] && !mmDefaultOff) continue;
@@ -463,7 +463,7 @@ static NSSet<NSString *> *SBXPrefWhitelist(void) {
     dispatch_once(&once, ^{
         keys = [NSSet setWithArray:@[
             @"allowSelectAll", @"autoLockDayHour", @"autoLockDayMinute",
-            @"autoLockDayTimeout", @"autoLockEnabled", @"autoLockNightHour",
+            @"autoLockDayTimeout", @"autoLockEnabled", @"autoLockPrevMaxInactivity", @"autoLockNightHour",
             @"autoLockNightMinute", @"autoLockNightTimeout",
             @"brightnessEnhanceEnabled", @"controlCenterPercentEnabled",
             @"disableLockScreenChargingWake", @"disableLockScreenTodayView",
@@ -487,7 +487,7 @@ static NSSet<NSString *> *SBXPrefWhitelist(void) {
             @"widgetMultiItemDrag",
             @"hideFolderTitleBackground",
             @"appStoreAdEnabled", @"noCShareEnabled", @"batmanEnabled", @"filesBrowsingOnlyEnabled", @"rippleEnabled", @"silkCursorEnabled", @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled", @"recordAnywhereEnabled", @"recorderBubbleEnabled",
-            @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"psCameraTapConfigEnabled", @"autoScrollEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled"]];
+            @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"autoScrollEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled"]];
     });
     return keys;
 }
@@ -520,26 +520,11 @@ static void SBMirrorPrefsToDomain(NSDictionary *d) {
     }
 }
 static void SBLoadPrefs(void) {
-    // kb/oled 原版常开、设置默认开:缺键种子 @YES 再镜像/发布,
-    // 否则发布端缺键误发显式关 gate=1,读者默认开永不触发(双双失效根因)
-    NSMutableDictionary *d = [SBLoadPrefsDict() mutableCopy];
-    if (!d[@"kbDefaultEnabled"]) d[@"kbDefaultEnabled"] = @YES;
-    if (!d[@"oledKeyboardEnabled"]) d[@"oledKeyboardEnabled"] = @YES;
-    // 原版常开五项同款:缺键种子开,显式关才关,防发布端误发显式关
-    if (!d[@"brightnessEnhanceEnabled"]) d[@"brightnessEnhanceEnabled"] = @YES;
-    if (!d[@"pipHookEnabled"]) d[@"pipHookEnabled"] = @YES;
-    if (!d[@"photoHideEnabled"]) d[@"photoHideEnabled"] = @YES;
-    if (!d[@"safariDownloadClearEnabled"]) d[@"safariDownloadClearEnabled"] = @YES;
-    if (!d[@"appStoreAdEnabled"]) d[@"appStoreAdEnabled"] = @YES;
-    if (!d[@"noCShareEnabled"]) d[@"noCShareEnabled"] = @YES;
-    if (!d[@"batmanEnabled"]) d[@"batmanEnabled"] = @YES;
-    if (!d[@"filesBrowsingOnlyEnabled"]) d[@"filesBrowsingOnlyEnabled"] = @YES;
-    if (!d[@"rippleEnabled"]) d[@"rippleEnabled"] = @YES;
-    if (!d[@"silkCursorEnabled"]) d[@"silkCursorEnabled"] = @YES;
-    if (!d[@"lensLockEnabled"]) d[@"lensLockEnabled"] = @YES;
-    if (!d[@"alarmSearchEnabled"]) d[@"alarmSearchEnabled"] = @YES;
-    if (!d[@"hideUpdateEraseEnabled"]) d[@"hideUpdateEraseEnabled"] = @YES;
-    if (!d[@"recordAnywhereEnabled"]) d[@"recordAnywhereEnabled"] = @YES;
+    // 全部默认开开关(48 个,与 plist default=true 一一对应)缺键种子
+    // @YES 再镜像/发布:统一文件/域/mask/single gate 口径,防发布端
+    // 缺键误发显式关;显式关不覆盖。
+    for (NSString *seedKey in @[@"alarmSearchEnabled", @"allowLocationOnceEnabled", @"allowNetworkEnabled", @"appBadgeEnabled", @"appStoreAdEnabled", @"autoScrollEnabled", @"avPhotosPiPEnabled", @"batmanEnabled", @"brightnessEnhanceEnabled", @"ccMuteModuleEnabled", @"evanescoEnabled", @"exactTimeAlarmsEnabled", @"exactTimeNotificationsEnabled", @"explosiveIconsEnabled", @"filesBrowsingOnlyEnabled", @"freePIPDisablePIPStashEnabled", @"freePIPEnabled", @"hideUpdateEraseEnabled", @"ios27StatusBarEnabled", @"kbDefaultEnabled", @"lensLockEnabled", @"moreLinesNotificationsEnabled", @"noCShareEnabled", @"notesReadOnlyEnabled", @"notificationGroupCountEnabled", @"notiflyxEnabled", @"oledDarkModeEnabled", @"oledKeyboardEnabled", @"oneNotificationListEnabled", @"photoHideEnabled", @"pipHookEnabled", @"powerSettingsEnabled", @"psCameraEnabled", @"quickAppsKillEnabled", @"recordAnywhereEnabled", @"recorderBubbleEnabled", @"removeWidgetBGEnabled", @"resumeRecEnabled", @"rippleEnabled", @"safariDownloadClearEnabled", @"sileoAvatarSpinEnabled", @"silkCursorEnabled", @"slideshowProgressEnabled", @"storageAppCountEnabled", @"swipeAwayNowPlayingEnabled", @"swipeSelectionEnabled", @"touchIndicatorEnabled", @"tvLockEnabled"])
+        if (!d[seedKey]) d[seedKey] = @YES;
     SBMirrorPrefsToDomain(d);
     sb_allowSelectAll = SBBool(d, @"allowSelectAll");
     sb_controlCenterPercentEnabled = SBBool(d, @"controlCenterPercentEnabled");
@@ -1671,7 +1656,12 @@ static void SBHelper_0x3855c(id batteryView) {
     if (!batteryView) return;
     Ivar ivar = class_getInstanceVariable([batteryView class],
                                          "_percentString");
-    if (ivar) object_setIvar(batteryView, ivar, nil);
+    if (ivar) {
+        // 裸写 nil 不释放旧字符串,每次刷新泄漏一份:先释放再清
+        id old = object_getIvar(batteryView, ivar);
+        object_setIvar(batteryView, ivar, nil);
+        if (old) CFRelease((__bridge CFTypeRef)old);
+    }
     SBXMsgVoid(batteryView, NSSelectorFromString(@"_updatePercentString"));
     if ([batteryView isKindOfClass:[UIView class]]) {
         [(UIView *)batteryView setNeedsDisplay];
@@ -4482,6 +4472,12 @@ static BOOL SBXSearchPillSuppressed(void) {
 // 等钩子的嵌套进入。
 static IMP sbx_origAccessoryApplyMode;
 static BOOL sbx_accessoryApplying = NO;
+// orig _applyCurrentMode 内部会经 selector 自调用/改 mode 属性再进
+// 钩子:只守 SBXApplyAccessoryVisibility 挡不住钩子->orig->钩子
+// 循环(14:02 一键全关日志实锤,恢复分支强制可见与 orig 按 mode
+// 隐藏互相翻转,无限递归爆栈)。钩子入口与恢复分支直调 orig 时
+// 都置此旗,嵌套进入直接返回,orig 只跑一遍。
+static BOOL sbx_inAccessoryApplyMode = NO;
 static void SBXApplyAccessoryVisibility(UIView *accessory) {
     if (![accessory isKindOfClass:[UIView class]] ||
         SBXObjectIsDeallocating(accessory) || sbx_accessoryApplying) return;
@@ -4508,12 +4504,16 @@ static void SBXApplyAccessoryVisibility(UIView *accessory) {
             if ([tap isKindOfClass:[UIGestureRecognizer class]])
                 [(UIGestureRecognizer *)tap setEnabled:YES];
         }
-        [accessory setNeedsLayout];
+        // 不 setNeedsLayout:layoutSubviews 钩子会再进本函数,
+        // 无条件排 layout 形成持续重排自激(功能关时也跑)。
         // 直调原 IMP,不经已 swizzle 的 selector,防钩子重入递归;
         // 系统按当前 mode 决定椭圆/页码点最终显隐与按钮模式
-        if (sbx_origAccessoryApplyMode)
+        if (sbx_origAccessoryApplyMode && !sbx_inAccessoryApplyMode) {
+            sbx_inAccessoryApplyMode = YES;
             ((void (*)(id, SEL))sbx_origAccessoryApplyMode)(
                 accessory, NSSelectorFromString(@"_applyCurrentMode"));
+            sbx_inAccessoryApplyMode = NO;
+        }
         sbx_accessoryApplying = NO;
         return;
     }
@@ -4653,7 +4653,10 @@ static void sbx_accessorySetBg(id self, SEL _cmd, id v) {
     SBXApplyAccessoryVisibility(self);
 }
 static void sbx_accessoryApplyMode(id self, SEL _cmd) {
+    if (sbx_inAccessoryApplyMode) return; // orig 自调用嵌套进入,防递归
+    sbx_inAccessoryApplyMode = YES;
     if (sbx_origAccessoryApplyMode) ((void (*)(id, SEL))sbx_origAccessoryApplyMode)(self, _cmd);
+    sbx_inAccessoryApplyMode = NO;
     SBXApplyAccessoryVisibility(self);
 }
 static void sbx_accessoryModeChanged(id self, SEL _cmd) {
@@ -5299,14 +5302,27 @@ BOOL SBXIsBrandingBadge_45b80(id view) {
            SBXClassNameContains(view, @"BrandingBadge");
 }
 // SBXHideBrandingBadges_4595c(548B)：近似。
+static char sbxKeyBadgeHiddenByUs;
 void SBXHideBrandingBadges_4595c(id badgedIconView) {
     if (![badgedIconView isKindOfClass:[UIView class]]) return;
+    // 开关关时不藏(旧版无条件藏、关开关不恢复、每轮 layout 全树遍历);
+    // 只恢复被我们藏过的视图,不动系统本应隐藏的。
+    BOOL hide = sb_hideBannerNotificationBadges;
     SBXWalkSubviews(badgedIconView, ^(UIView *sub) {
-        if (SBXIsBrandingBadge_45b80(sub)) {
+        if (!SBXIsBrandingBadge_45b80(sub)) return;
+        if (hide) {
+            objc_setAssociatedObject(sub, &sbxKeyBadgeHiddenByUs, @YES,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [sub setHidden:YES];
             [sub setAlpha:0];
+        } else if (objc_getAssociatedObject(sub, &sbxKeyBadgeHiddenByUs)) {
+            objc_setAssociatedObject(sub, &sbxKeyBadgeHiddenByUs, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [sub setHidden:NO];
+            [sub setAlpha:1];
         }
     });
+    if (!hide) return;
     id badgeViews = SBXMsg(badgedIconView, NSSelectorFromString(@"badgeViews"));
     if ([badgeViews isKindOfClass:[NSArray class]]) {
         for (id badgeView in badgeViews) {
