@@ -138,6 +138,7 @@ static void MM2ProbeRelaySend(NSString *full) {
     dispatch_once(&once, ^{ lock = [[NSLock alloc] init]; });
     NSData *data = [full dataUsingEncoding:NSUTF8StringEncoding];
     if (data.length > 360) data = [data subdataWithRange:NSMakeRange(0, 360)];
+    uint8_t pidByte = (uint8_t)(getpid() & 0xFF);
     const uint8_t *bytes = data.bytes;
     [lock lock];
     int token = 0;
@@ -146,12 +147,17 @@ static void MM2ProbeRelaySend(NSString *full) {
         static uint8_t seq;
         NSUInteger off = 0;
         do {
-            NSUInteger chunk = MIN((NSUInteger)6, data.length - off);
+            // CI168:每片 5 字节+pid 字节,接收端按进程分缓冲。
+            // 旧版多进程(相机/微信/SpringBoard/Spotlight)分片在
+            // 单缓冲交错,overcapture/default169 行整行丢失/串行,
+            // 日志证明不了强制执行没执行。
+            NSUInteger chunk = MIN((NSUInteger)5, data.length - off);
             BOOL last = (off + chunk >= data.length);
             uint64_t state = ((uint64_t)(seq++) << 56) |
-                ((uint64_t)(chunk | (last ? 0x80 : 0)) << 48);
+                ((uint64_t)(chunk | (last ? 0x80 : 0)) << 48) |
+                ((uint64_t)pidByte << 40);
             for (NSUInteger i = 0; i < chunk; i++)
-                state |= (uint64_t)bytes[off + i] << (40 - 8 * i);
+                state |= (uint64_t)bytes[off + i] << (32 - 8 * i);
             notify_set_state(token, state);
             notify_post("com.systembox.probelog");
             off += chunk;
@@ -165,8 +171,8 @@ static void MM2ProbeInstallRelayReceiver(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         static int token;
-        static NSMutableData *buffer;
-        buffer = [NSMutableData data];
+        static NSMutableDictionary<NSNumber *, NSMutableData *> *buffers;
+        buffers = [NSMutableDictionary dictionary];
         dispatch_queue_t queue = dispatch_queue_create(
             "com.systembox.probelog", DISPATCH_QUEUE_SERIAL);
         notify_register_dispatch("com.systembox.probelog", &token, queue,
@@ -175,9 +181,15 @@ static void MM2ProbeInstallRelayReceiver(void) {
                 if (notify_get_state(t, &state) != NOTIFY_STATUS_OK) return;
                 NSUInteger chunk = (NSUInteger)((state >> 48) & 0x7F);
                 BOOL last = (state >> 55) & 1;
-                if (chunk > 6) { [buffer setLength:0]; return; }
+                NSNumber *pidKey = @((uint8_t)(state >> 40));
+                NSMutableData *buffer = buffers[pidKey];
+                if (!buffer) {
+                    buffer = [NSMutableData data];
+                    buffers[pidKey] = buffer;
+                }
+                if (chunk > 5) { [buffer setLength:0]; return; }
                 for (NSUInteger i = 0; i < chunk; i++) {
-                    uint8_t b = (uint8_t)(state >> (40 - 8 * i));
+                    uint8_t b = (uint8_t)(state >> (32 - 8 * i));
                     [buffer appendBytes:&b length:1];
                 }
                 if (last) {
@@ -246,7 +258,7 @@ static void MM2ProbeEnsureWindow(void) {
             mm2ProbeWindow.rootViewController = root;
             CGFloat w = CGRectGetWidth([UIScreen mainScreen].bounds);
             mm2ProbeLabel = [[UILabel alloc] initWithFrame:CGRectMake(
-                6, 52, MAX(w - 12, 200), 170)];
+                6, 52, MAX(w - 12, 200), 205)];
             mm2ProbeLabel.numberOfLines = 0;
             mm2ProbeLabel.font = [UIFont monospacedSystemFontOfSize:11
                 weight:UIFontWeightRegular];
@@ -647,6 +659,8 @@ static void MM2SyncCaptureMode(void) {
         }
     }
 }
+static IMP MM2PrimaryOrig(id self, NSString *key);
+static void MM2ApplyAspectFillRecursively(id obj);
 static BOOL MM2ShouldFullscreen(void) {
     // camerafullscreen 原版谓词:现查 mode,0 照片开关/1 录像开关,
     // 其他 mode 与取不到都 NO(探针显示 mode 值供核对)。
@@ -688,6 +702,11 @@ static void MM2ProbeCamera(NSString *where) {
         id layer = videoPreview
             ? MM2KVC(videoPreview, @[@"videoPreviewLayer", @"_videoPreviewLayer"])
             : nil;
+        // CI168:探针时刻(didAppear+0.6/changeMode+0.85,系统布局
+        // 已定型)从 VC 根视图递归再强制一次 gravity/OverCapture。
+        // 旧版只在取景器子树递归,视频预览若不在取景器子树内或
+        // 系统在扩容器后重置 primary,强制整段漏掉、内容恒黑边。
+        if (view) MM2ApplyAspectFillRecursively(view);
         NSString *gravity = @"-";
         if (layer && [layer respondsToSelector:NSSelectorFromString(@"videoGravity")])
             gravity = ((id (*)(id, SEL))objc_msgSend)(
@@ -720,6 +739,37 @@ static void MM2ProbeCamera(NSString *where) {
             [layer isKindOfClass:[CALayer class]]
                 ? MM2ProbeRect([(CALayer *)layer frame]) : @"-",
             gravity];
+        // 回读行直接上浮层(截图可证,不靠易丢的中继日志):
+        // ocOrig=primary/compositing orig 是否装上,comp/dims 当前值
+        // (全屏应为 0/0),cr=contentsRect(全屏应 0,0 1x1),
+        // crop=photoModeAspectRatioCrop(默认16:9 应为 2)。
+        NSInteger cropVal = -99;
+        SEL cropSel = NSSelectorFromString(@"photoModeAspectRatioCrop");
+        if (vc && [vc respondsToSelector:cropSel])
+            cropVal = ((NSInteger (*)(id, SEL))objc_msgSend)(vc, cropSel);
+        int compVal = -1, dimsVal = -1;
+        SEL compSel = NSSelectorFromString(
+            @"isPrimaryAndOverCaptureCompositingEnabled");
+        SEL dimsSel = NSSelectorFromString(
+            @"automaticallyDimsOverCaptureRegion");
+        if (layer && [layer respondsToSelector:compSel])
+            compVal = ((BOOL (*)(id, SEL))objc_msgSend)(layer, compSel);
+        if (layer && [layer respondsToSelector:dimsSel])
+            dimsVal = ((BOOL (*)(id, SEL))objc_msgSend)(layer, dimsSel);
+        CGRect cr = [layer isKindOfClass:[CALayer class]]
+            ? [(CALayer *)layer contentsRect] : CGRectZero;
+        text = [text stringByAppendingFormat:
+            @"\nocOrig=%d/%d comp=%d dims=%d cr=%.2f,%.2f %.2fx%.2f "
+            @"crop=%ld d169=%d respCrop=%d/%d",
+            layer && MM2PrimaryOrig(layer, @"primary") != NULL,
+            layer && MM2PrimaryOrig(layer,
+                @"setPrimaryAndOverCaptureCompositingEnabled:") != NULL,
+            compVal, dimsVal, cr.origin.x, cr.origin.y,
+            cr.size.width, cr.size.height, (long)cropVal,
+            MM2Default169On(),
+            [vc respondsToSelector:NSSelectorFromString(
+                @"_handleUserChangedToAspectRatioCrop:")],
+            [vc respondsToSelector:cropSel]];
         MM2ProbeLog(text);
         if (view) MM2ProbeShow(view, text);
     } @catch (__unused NSException *e) {}
@@ -903,7 +953,7 @@ static IMP MM2PrimaryOrig(id self, NSString *key) {
     return NULL;
 }
 static char mm2KeyOrigPrimaryAspect, mm2KeyOrigPrimaryCenter,
-    mm2KeyOrigCompositing, mm2KeyOrigDims;
+    mm2KeyOrigCompositing, mm2KeyOrigDims, mm2KeyOrigContentsRect;
 static void MM2SetPrimaryCaptureRect(id self, SEL _cmd, double aspect,
                                      CGPoint center) {
     BOOL fs = MM2ShouldFullscreen();
@@ -1012,6 +1062,22 @@ static void MM2ApplyOverCaptureSettings(id layer) {
             // 系统在视频模式可能从不调 setPrimaryCaptureRect,assoc
             // 不存在时旧版永不强制 primary,内容恒 16:9 黑边。探针
             // 帧已 430x932 铺满,全屏时无条件强制 primary 全屏比例。
+            // contentsRect 若被系统锁成 primary 子区,gravity
+            // AspectFill 只在子区内填充,帧铺满内容仍黑边。全屏
+            // 复位全幅(保存原值,关时恢复)。
+            {
+                CGRect cr = [(CALayer *)layer contentsRect];
+                if (!CGRectEqualToRect(cr, CGRectMake(0, 0, 1, 1))) {
+                    if (!objc_getAssociatedObject(layer,
+                            &mm2KeyOrigContentsRect))
+                        objc_setAssociatedObject(layer,
+                            &mm2KeyOrigContentsRect,
+                            [NSValue valueWithCGRect:cr],
+                            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    [(CALayer *)layer setContentsRect:
+                        CGRectMake(0, 0, 1, 1)];
+                }
+            }
             if (YES) {
                 CGRect b = [(CALayer *)layer bounds];
                 CGFloat w = CGRectGetWidth(b), h = CGRectGetHeight(b);
@@ -1043,6 +1109,12 @@ static void MM2ApplyOverCaptureSettings(id layer) {
                     savedAspect.doubleValue,
                     savedCenter ? savedCenter.CGPointValue
                                 : CGPointMake(0.5, 0.5));
+            NSValue *savedCR = objc_getAssociatedObject(layer,
+                &mm2KeyOrigContentsRect);
+            if (savedCR)
+                [(CALayer *)layer setContentsRect:savedCR.CGRectValue];
+            objc_setAssociatedObject(layer, &mm2KeyOrigContentsRect, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(layer, &mm2KeyOrigPrimaryAspect, nil,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(layer, &mm2KeyOrigPrimaryCenter, nil,
@@ -1395,6 +1467,12 @@ static void MM2ExpandViewfinder(id self) {
         if ([reticle isKindOfClass:[UIView class]])
             [(UIView *)reticle setHidden:YES];
         MM2ApplyAspectFillRecursively(v);
+        // 视频预览不保证在取景器子树内:再从 VC 根视图递归一次,
+        // 否则 OverCapture 强制漏掉(日志无 overcapture 行嫌疑之一)。
+        UIView *rootView = [mm2WeakVC isKindOfClass:[UIViewController class]]
+            ? [(UIViewController *)mm2WeakVC view] : nil;
+        if (rootView && rootView != v)
+            MM2ApplyAspectFillRecursively(rootView);
         MM2ApplyControlOffsets(self);
         MM2ProbeCamera(@"expand");
     } @catch (__unused NSException *e) {}
@@ -3171,6 +3249,7 @@ static void MM2ViewDidAppear(id self, SEL _cmd, BOOL animated) {
     if (camOrigViewDidAppear)
         ((void (*)(id, SEL, BOOL))camOrigViewDidAppear)(self, _cmd, animated);
     MM2ApplyDefaultModeDelayed(self, 0.1);
+    MM2ApplyAspect169(self); // 进页立即设,不只靠延迟调度
     MM2ApplyAspect169Delayed(self, 0.15);
     MM2ApplyAspect169Delayed(self, 0.45);
     MM2ApplyAspect169Delayed(self, 0.9);
@@ -4050,8 +4129,13 @@ static void MM2InstallResumeRec(void) {
 // 故开关切换无需重装。
 void MMInstallMore2(void) {
     NSString *bundleID = MMBundleID() ?: [NSBundle mainBundle].bundleIdentifier;
+    // 非目标进程(Spotlight/Photos 等)不打 install 行:多进程分片
+    // 交错会冲掉相机关键行(CI167 日志实锤)。
+    if ([bundleID isEqualToString:@"com.apple.springboard"] ||
+        [bundleID isEqualToString:@"com.apple.camera"] ||
+        [bundleID isEqualToString:@"com.tencent.xin"])
     MM2ProbeLog([NSString stringWithFormat:
-        @"install CI167 bundle=%@ fsP=%d fsV=%d mute=%d wx=%d finder=%d fsFinder=%d "
+        @"install CI168 bundle=%@ fsP=%d fsV=%d mute=%d wx=%d finder=%d fsFinder=%d "
         @"preview=%d videoPreview=%d photoSettings=%d photoOutput=%d",
         bundleID, MM2FullscreenPhotoOn(), MM2FullscreenVideoOn(),
         MM2ShutterMuteOn(), MM2WeChatMuteOn(),
