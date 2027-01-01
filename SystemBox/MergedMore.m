@@ -385,42 +385,58 @@ static void MMInstallStorage(void) {
 static IMP mmOrigPresent;
 static void MMPresent(id self, SEL _cmd, UIViewController *vc,
                       BOOL animated, void (^completion)(void)) {
+    // 先判定再呈现:旧版先动画呈现、0.35s 后才关,弹窗必闪一下。
+    UIAlertAction *allowOnce = nil;
+    if (MMOn(@"allowLocationOnceEnabled") &&
+        [vc isKindOfClass:[UIAlertController class]]) {
+        BOOL hasOther = NO;
+        for (UIAlertAction *action in ((UIAlertController *)vc).actions) {
+            NSString *title = action.title;
+            if (!title.length) continue;
+            if ([title containsString:@"允许一次"] ||
+                [title containsString:@"Allow Once"]) {
+                allowOnce = action;
+            } else if ([title containsString:@"不允许"] ||
+                       [title containsString:@"Don't Allow"] ||
+                       [title containsString:@"使用 App 时允许"] ||
+                       [title containsString:@"Allow While Using App"]) {
+                hasOther = YES;
+            }
+        }
+        if (!hasOther) allowOnce = nil;
+    }
+    if (!allowOnce) {
+        if (mmOrigPresent)
+            ((void (*)(id, SEL, UIViewController *, BOOL, void (^)(void)))mmOrigPresent)
+                (self, _cmd, vc, animated, completion);
+        return;
+    }
+    // 呈现前藏好 + 无动画呈现,下一 runloop 立即选「允许一次」关闭;
+    // 关不掉必须恢复可见,防隐形模态挡屏(fail-open)。
+    vc.view.alpha = 0;
+    vc.view.hidden = YES;
     if (mmOrigPresent)
         ((void (*)(id, SEL, UIViewController *, BOOL, void (^)(void)))mmOrigPresent)
-            (self, _cmd, vc, animated, completion);
-    if (!MMOn(@"allowLocationOnceEnabled")) return;
-    if (![vc isKindOfClass:[UIAlertController class]]) return;
-    UIAlertController *alert = (UIAlertController *)vc;
-    UIAlertAction *allowOnce = nil;
-    BOOL hasOther = NO;
-    for (UIAlertAction *action in alert.actions) {
-        NSString *title = action.title;
-        if (!title.length) continue;
-        if ([title containsString:@"允许一次"] ||
-            [title containsString:@"Allow Once"]) {
-            allowOnce = action;
-        } else if ([title containsString:@"不允许"] ||
-                   [title containsString:@"Don't Allow"] ||
-                   [title containsString:@"使用 App 时允许"] ||
-                   [title containsString:@"Allow While Using App"]) {
-            hasOther = YES;
-        }
-    }
-    if (!allowOnce || !hasOther) return;
-    __weak UIAlertController *weakAlert = alert;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                   (int64_t)(0.35 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
+            (self, _cmd, vc, NO, completion);
+    __weak UIAlertController *weakAlert = (UIAlertController *)vc;
+    dispatch_async(dispatch_get_main_queue(), ^{
         UIAlertController *strongAlert = weakAlert;
+        if (!strongAlert) return;
         SEL sel = NSSelectorFromString(@"_dismissWithAction:");
-        // 用户已手动选择(正在消失/已不在呈现链)就不覆盖其选择
-        if (!strongAlert || strongAlert.isBeingDismissed ||
+        if (strongAlert.isBeingDismissed ||
             !strongAlert.presentingViewController ||
-            ![strongAlert respondsToSelector:sel]) return;
+            ![strongAlert respondsToSelector:sel]) {
+            strongAlert.view.hidden = NO;
+            strongAlert.view.alpha = 1;
+            return;
+        }
         @try {
             ((void (*)(id, SEL, UIAlertAction *))objc_msgSend)
                 (strongAlert, sel, allowOnce);
-        } @catch (__unused NSException *e) {}
+        } @catch (__unused NSException *e) {
+            strongAlert.view.hidden = NO;
+            strongAlert.view.alpha = 1;
+        }
     });
 }
 static BOOL mmLocationOnceInstalled;
@@ -447,16 +463,31 @@ static BOOL MMIsNetworkAlert(id self, UIAlertAction **firstActionOut) {
     return YES;
 }
 static void MMAlertWillAppear(id self, SEL _cmd, BOOL animated) {
+    // 对照原包 ghallownetwork:原版也是 orig 后 _setHidden:YES、
+    // didAppear 才关,呈现动画期间会闪一下。改 orig 前先隐藏 +
+    // 无动画呈现,动画还没跑弹窗已不可见。
+    BOOL hit = MMOn(@"allowNetworkEnabled") && MMIsNetworkAlert(self, NULL) &&
+        [self respondsToSelector:
+            NSSelectorFromString(@"_dismissAnimated:triggeringAction:")];
+    if (hit) {
+        SEL sel = NSSelectorFromString(@"_setHidden:");
+        if ([self respondsToSelector:sel])
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(self, sel, YES);
+        UIView *view = [(UIViewController *)self viewIfLoaded];
+        view.alpha = 0;
+        view.hidden = YES;
+        animated = NO;
+    }
     if (mmOrigAlertWillAppear)
         ((void (*)(id, SEL, BOOL))mmOrigAlertWillAppear)(self, _cmd, animated);
-    if (!MMOn(@"allowNetworkEnabled") || !MMIsNetworkAlert(self, NULL)) return;
-    // 确认能关掉才隐藏:关不掉还隐藏=隐形模态永久挡桌面,必须 fail-open
-    if (![self respondsToSelector:
-            NSSelectorFromString(@"_dismissAnimated:triggeringAction:")])
-        return;
-    SEL sel = NSSelectorFromString(@"_setHidden:");
-    if ([self respondsToSelector:sel])
-        ((void (*)(id, SEL, BOOL))objc_msgSend)(self, sel, YES);
+    if (hit) { // orig 可能把隐藏状态重置,再压一次
+        SEL sel = NSSelectorFromString(@"_setHidden:");
+        if ([self respondsToSelector:sel])
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(self, sel, YES);
+        UIView *view = [(UIViewController *)self viewIfLoaded];
+        view.alpha = 0;
+        view.hidden = YES;
+    }
 }
 static void MMAlertDidAppear(id self, SEL _cmd, BOOL animated) {
     if (mmOrigAlertDidAppear)
@@ -469,6 +500,9 @@ static void MMAlertDidAppear(id self, SEL _cmd, BOOL animated) {
         SEL unhide = NSSelectorFromString(@"_setHidden:");
         if ([self respondsToSelector:unhide])
             ((void (*)(id, SEL, BOOL))objc_msgSend)(self, unhide, NO);
+        UIView *view = [(UIViewController *)self viewIfLoaded];
+        view.hidden = NO;
+        view.alpha = 1;
         return;
     }
     @try {
