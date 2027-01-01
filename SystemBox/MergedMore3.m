@@ -134,19 +134,18 @@ static BOOL mm3IsSpringBoard = NO;
 static BOOL mm3IsRenderer = NO; // chronod / WidgetRenderer-*
 
 static void MM3WidgetRestoreAll(void);
+static void MM3WidgetScheduleRestore(BOOL force);
 static void MM3RefreshCaches(void) {
     BOOL wasOn = mm3CacheWidgetOn;
     mm3CacheWidgetOn = MMOn(@"removeWidgetBGEnabled");
     mm3CacheWidgetMaterialOn = MMOnDefaultOff(@"removeWidgetBGMaterialEnabled");
     mm3CacheWidgetDarkOn = MMOnDefaultOff(@"removeWidgetBGDarkEnabled");
-    // 开->关跳变:已变异的 alpha/backgroundColor/快照不会自己恢复,
-    // 主动还原(原版注销生效型,SystemX 注销不重启 renderer 进程)。
-    if (wasOn && !mm3CacheWidgetOn) {
-        if ([NSThread isMainThread]) MM3WidgetRestoreAll();
-        else dispatch_async(dispatch_get_main_queue(), ^{
-            MM3WidgetRestoreAll();
-        });
-    }
+    // 关时主动还原,不能只认开->关跳变:注销不重启 chronod/
+    // WidgetRenderer,新 SpringBoard 进程 host 注册表为空、ctor 时
+    // 窗口/host 尚未创建,跳变那一次还原扫不到任何东西;已渲染的
+    // 透明快照也不会自己失效。关状态下每次刷新都排一次节流还原,
+    // host 出现(viewWillAppear)时再强制扫一遍。
+    if (!mm3CacheWidgetOn) MM3WidgetScheduleRestore(wasOn);
 }
 
 #pragma mark - 1. 相册视频进度条(slideshowProgressEnabled)
@@ -828,18 +827,55 @@ static void MM3WidgetRestoreAlphaTree(UIView *view) {
     [view setNeedsDisplay];
     for (UIView *sub in view.subviews) MM3WidgetRestoreAlphaTree(sub);
 }
-// 开->关:还原 alpha/背景色/窗口深色,重刷 host 材质与快照,逼重绘。
+static BOOL MM3WidgetIsHostVC(id vc) {
+    NSString *name = NSStringFromClass([vc class]);
+    return [name containsString:@"CHUISAvocadoHostViewController"] ||
+           [name containsString:@"CHUISWidgetHostViewController"] ||
+           [name containsString:@"SBHWidgetViewController"] ||
+           [name containsString:@"SBHWidgetStackViewController"] ||
+           [name containsString:@"WGWidgetListItemViewController"];
+}
+static void MM3WidgetCollectHosts(id vc, NSMutableSet *out, int depth) {
+    if (!vc || depth > 12 || [out containsObject:vc]) return;
+    if (MM3WidgetIsHostVC(vc)) {
+        [out addObject:vc];
+        MM3WidgetRegisterHost(vc);
+    }
+    id children = MM3Prop(vc, @"childViewControllers");
+    if ([children isKindOfClass:[NSArray class]])
+        for (id child in children)
+            MM3WidgetCollectHosts(child, out, depth + 1);
+    MM3WidgetCollectHosts(MM3Prop(vc, @"presentedViewController"), out,
+                          depth + 1);
+}
+// 关:还原 alpha/背景色/窗口深色,重刷 host 材质与持久快照,逼重绘。
+// host 不靠注册表:注销后新进程注册表为空,遍历窗口 VC 树现找;
+// 材质/快照更新在关状态下 hook 直通 orig,不会被自己吞掉。
 static void MM3WidgetRestoreAll(void) {
+    if (mm3CacheWidgetOn) return;
+    NSMutableSet *hosts = [NSMutableSet set];
+    for (id vc in [mm3WidgetHostVCs allObjects]) [hosts addObject:vc];
     for (UIWindow *win in MM3AllWindows()) {
         if ([win respondsToSelector:@selector(setOverrideUserInterfaceStyle:)])
             ((void (*)(id, SEL, NSInteger))objc_msgSend)(
                 win, @selector(setOverrideUserInterfaceStyle:), 0);
         MM3WidgetRestoreAlphaTree(win);
+        MM3WidgetCollectHosts(win.rootViewController, hosts, 0);
     }
-    for (id vc in [mm3WidgetHostVCs allObjects]) {
+    // 快照强制重刷节流:IfNecessary 可能因快照已存在而跳过,
+    // 必须直调 _updatePersistedSnapshotContent 才换掉透明快照;
+    // 但不能每次刷新都重刷,10 秒内只刷一次。
+    static NSTimeInterval lastSnapshot;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    BOOL snapshotDue = (now - lastSnapshot) > 10.0;
+    if (snapshotDue && hosts.count) lastSnapshot = now;
+    for (id vc in hosts) {
         for (NSString *name in @[@"_updateBackgroundMaterialAndColor",
                                  @"_updatePersistedSnapshotContentIfNecessary",
                                  @"_updatePersistedSnapshotContent"]) {
+            if (!snapshotDue &&
+                [name isEqualToString:@"_updatePersistedSnapshotContent"])
+                continue;
             SEL sel = NSSelectorFromString(name);
             if ([vc respondsToSelector:sel])
                 ((void (*)(id, SEL))objc_msgSend)(vc, sel);
@@ -848,28 +884,51 @@ static void MM3WidgetRestoreAll(void) {
         if ([view isKindOfClass:[UIView class]]) {
             MM3WidgetRestoreAlphaTree(view);
             [view setNeedsLayout];
+            [view setNeedsDisplay];
         }
+    }
+}
+// 节流排还原:force(跳变/host 出现)立即排;普通刷新 3 秒内只排一次,
+// 避免 install 重试与 layout 周期刷新反复全树扫描。
+static void MM3WidgetScheduleRestore(BOOL force) {
+    static NSTimeInterval lastScheduled;
+    static BOOL pending;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (pending && (now - lastScheduled) < 1.0) return;
+    if (!force && (now - lastScheduled) < 3.0) return;
+    lastScheduled = now;
+    pending = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        pending = NO;
+        MM3WidgetRestoreAll();
+    });
+    if (force) { // host/窗口可能稍后才建,延迟再扫两遍兜底
+        for (NSNumber *delay in @[@0.5, @2.0])
+            dispatch_after(
+                dispatch_time(DISPATCH_TIME_NOW,
+                              (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                dispatch_get_main_queue(), ^{ MM3WidgetRestoreAll(); });
     }
 }
 
 // _updateBackgroundMaterialAndColor / _updatePersistedSnapshotContent /
 // _updatePersistedSnapshotContentIfNecessary:命中吞掉。
 static void MM3WidgetSwallowVoid(id self, SEL _cmd) {
-    if (mm3CacheWidgetOn && MM3WidgetHit(self)) {
-        MM3WidgetRegisterHost(self);
-        return;
-    }
+    MM3WidgetRegisterHost(self); // 关时也登记,还原扫描才找得到
+    if (mm3CacheWidgetOn && MM3WidgetHit(self)) return;
     IMP orig = MM3Orig(self, _cmd, (IMP)MM3WidgetSwallowVoid);
     if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
 }
 
 static id MM3WidgetScreenshotManager(id self, SEL _cmd) {
+    MM3WidgetRegisterHost(self);
     if (mm3CacheWidgetOn && MM3WidgetHit(self)) return nil;
     IMP orig = MM3Orig(self, _cmd, (IMP)MM3WidgetScreenshotManager);
     return orig ? ((id (*)(id, SEL))orig)(self, _cmd) : nil;
 }
 
 static id MM3WidgetSnapshotImage(id self, SEL _cmd, id url) {
+    MM3WidgetRegisterHost(self);
     if (mm3CacheWidgetOn && MM3WidgetHit(self)) return nil;
     IMP orig = MM3Orig(self, _cmd, (IMP)MM3WidgetSnapshotImage);
     return orig ? ((id (*)(id, SEL, id))orig)(self, _cmd, url) : nil;
@@ -899,8 +958,10 @@ static void MM3WidgetViewWillAppear(id self, SEL _cmd, BOOL animated) {
     if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, animated);
     UIView *view = MM3Prop(self, @"view");
     if (![view isKindOfClass:[UIView class]]) return;
-    if (!mm3CacheWidgetOn) { // 关:还原此前置 0 的 alpha
+    if (!mm3CacheWidgetOn) { // 关:还原 alpha 并强制重刷材质/快照
+        MM3WidgetRegisterHost(self);
         MM3WidgetRestoreAlphaTree(view);
+        MM3WidgetScheduleRestore(YES);
         return;
     }
     MM3WidgetRegisterHost(self);
@@ -996,16 +1057,35 @@ static id MM3WidgetWindowInit(id self, SEL _cmd, id scene) {
     return result;
 }
 
+// renderer 进程注销不重启,prefschanged 未必送达沙盒、notify gate
+// 状态也可能在 SpringBoard 重启时丢失读到默认开:热路径按时间
+// 节流真重读门控(1 秒一次),不能只靠 900 次 layout 计数。
+static void MM3WidgetMaybeReloadGates(void) {
+    static NSTimeInterval lastReload;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if ((now - lastReload) < 1.0) return;
+    lastReload = now;
+    MMGateReload();
+    MM3RefreshCaches();
+}
 static void MM3WidgetLayoutSubviews(id self, SEL _cmd) {
     IMP orig = MM3Orig(self, _cmd, (IMP)MM3WidgetLayoutSubviews);
     if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
-    // 热路径:先查缓存 BOOL;偶尔刷新缓存防 prefs 通知丢失。
     static NSUInteger counter;
-    if ((++counter % 900) == 0) { // 真重读,防通知丢失缓存锁死在开
-        MMGateReload();
-        MM3RefreshCaches();
+    if ((++counter % 60) == 0) MM3WidgetMaybeReloadGates();
+    if (!mm3IsRenderer) return;
+    if (!mm3CacheWidgetOn) { // 关:还原此前被清掉的背景色
+        UIView *view = (UIView *)self;
+        id saved = objc_getAssociatedObject(view, &mm3KeyWidgetSavedBG);
+        if (saved) {
+            view.backgroundColor =
+                [saved isKindOfClass:[UIColor class]] ? saved : nil;
+            objc_setAssociatedObject(view, &mm3KeyWidgetSavedBG, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [view setNeedsDisplay];
+        }
+        return;
     }
-    if (!mm3CacheWidgetOn || !mm3IsRenderer) return;
     Class hosting = MM3Cls("UIHostingView");
     if (hosting && [self isKindOfClass:hosting]) return;
     if (!hosting && MM3NameContains(self, @"UIHostingView")) return;
@@ -1024,6 +1104,7 @@ static void MM3WidgetLayoutSubviews(id self, SEL _cmd) {
 static NSString *const MM3RBCountKey = @"MM3RBBigRectCount";
 
 static void MM3RBLayerDisplay(id self, SEL _cmd) {
+    if (mm3IsRenderer) MM3WidgetMaybeReloadGates();
     NSMutableDictionary *dict = [NSThread currentThread].threadDictionary;
     BOOL active = mm3CacheWidgetOn && mm3IsRenderer;
     if (active) dict[MM3RBCountKey] = @0;
@@ -1900,6 +1981,17 @@ __attribute__((constructor)) static void MM3Init(void) {
             CFNotificationCenterGetDarwinNotifyCenter(), NULL,
             MM3PrefsChanged, CFSTR("com.wkk.systembox.prefschanged"), NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
+        // 单键 gate 发布也监听:注销后 SpringBoard 重发 gate 状态,
+        // renderer 收到即重读,不等下一次 layout/渲染周期。
+        CFStringRef gateNames[] = {
+            CFSTR("com.wkk.systembox.gate.removeWidgetBGEnabled"),
+            CFSTR("com.wkk.systembox.gate.removeWidgetBGMaterialEnabled"),
+            CFSTR("com.wkk.systembox.gate.removeWidgetBGDarkEnabled")};
+        for (int i = 0; i < 3; i++)
+            CFNotificationCenterAddObserver(
+                CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+                MM3PrefsChanged, gateNames[i], NULL,
+                CFNotificationSuspensionBehaviorDeliverImmediately);
         // 私有类可能晚加载(AVFoundation/Notes/键盘/RBLayer):
         // 延迟重试安装,MMInstallMore3 幂等。
         NSString *bundleID = MMBundleID() ?:
