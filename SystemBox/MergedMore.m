@@ -41,7 +41,7 @@ static NSArray<NSString *> *MMDefaultOnKeys(void) {
              @"recorderBubbleEnabled", @"ccMuteModuleEnabled",
              @"tvLockEnabled", @"slideshowProgressEnabled",
              @"removeWidgetBGEnabled", @"quickAppsKillEnabled",
-             @"psCameraEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled"];
+             @"psCameraEnabled", @"cameraFullscreenEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled"];
 }
 static NSArray<NSString *> *MMDefaultOffKeys(void) {
     return @[@"removeWidgetBGMaterialEnabled",
