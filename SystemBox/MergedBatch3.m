@@ -355,10 +355,58 @@ static BOOL B3ExactCompute24Hour(void) {
 static void B3ExactUpdateLabel(id self) {
     if (!MMOn(@"exactTimeNotificationsEnabled")) return;
     NSDate *date = B3IvarId(self, "_date");
+    if (![date isKindOfClass:[NSDate class]]) {
+        id propDate = B3Prop(self, @"date");
+        date = [propDate isKindOfClass:[NSDate class]] ? propDate : nil;
+    }
+    if (!date) return;
+    // 全天通知没有具体时刻,不追加秒。
+    if (B3BoolProp(self, @"isDateAllDay")) return;
     NSInteger style = B3IvarLong(self, "_dateFormatStyle");
-    if (!date || style != 1) return;
     UILabel *label = B3IvarId(self, "_dateLabel");
+    if (!label) label = B3IvarId(self, "_timeStampLabel");
     if (!label) return;
+    // 系统按通知新旧选 dateFormatStyle:较新的走 style 1(相对时间),
+    // 昨天及更早的走其它 style(「昨天 19:30」)。原版只处理 style 1,
+    // 昨天通知永远到不了秒。非 style 1 或非今天的通知保留系统前缀
+    // (昨天/日期/星期),只把分钟时刻升级到秒。
+    BOOL isToday = [[NSCalendar currentCalendar] isDateInToday:date];
+    if (style != 1 || !isToday) {
+        NSString *text = label.text;
+        if (!text.length) return;
+        NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+        NSArray<NSArray<NSString *> *> *pairs = @[
+            @[@"HH:mm", @"HH:mm:ss"],
+            @[@"h:mm a", @"h:mm:ss a"],
+            @[@"ah:mm", @"ah:mm:ss"],
+            @[@"a h:mm", @"a h:mm:ss"],
+            @[@"h:mma", @"h:mm:ssa"],
+            @[@"h:mm", @"h:mm:ss"],
+        ];
+        for (NSArray<NSString *> *pair in pairs) {
+            fmt.dateFormat = pair[1];
+            if ([text rangeOfString:[fmt stringFromDate:date]].location
+                    != NSNotFound)
+                return; // 已精确到秒,防重复追加
+        }
+        for (NSArray<NSString *> *pair in pairs) {
+            fmt.dateFormat = pair[0];
+            NSString *minute = [fmt stringFromDate:date];
+            NSRange range = [text rangeOfString:minute];
+            if (range.location == NSNotFound) continue;
+            fmt.dateFormat = pair[1];
+            label.text = [text stringByReplacingCharactersInRange:range
+                withString:[fmt stringFromDate:date]];
+            [label sizeToFit];
+            return;
+        }
+        // 系统文本里没有时刻(如只有「昨天」):末尾补精确时刻。
+        fmt.dateFormat = B3ExactCompute24Hour() ? @"HH:mm:ss" : @"h:mm:ss a";
+        label.text = [text stringByAppendingFormat:@" %@",
+                      [fmt stringFromDate:date]];
+        [label sizeToFit];
+        return;
+    }
     const BOOL addMinutes = YES, addToCurrent = YES;
     int interval = (int)[date timeIntervalSinceNow];
     int absSec = interval < 0 ? -interval : interval;
@@ -387,7 +435,8 @@ static void B3ExactUpdateLabel(id self) {
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
     fmt.dateFormat = B3ExactCompute24Hour() ? @"HH:mm:ss" : @"h:mm:ss a";
     NSString *exact = [fmt stringFromDate:date];
-    if (addToCurrent && label.text.length && ![label.text isEqualToString:exact]) {
+    if (addToCurrent && label.text.length && ![label.text isEqualToString:exact]
+            && ![label.text hasSuffix:exact]) {
         label.text = [[label.text stringByAppendingString:@" • "]
             stringByAppendingString:exact];
     } else {
@@ -429,6 +478,14 @@ static void B3InstallExactNotifications(void) {
     B3Swizzle(cls, updateSel, (IMP)B3ExactUpdate);
     B3Swizzle(cls, B3Sel(@"dateLabelDidChange:"),
               (IMP)B3ExactDateLabelDidChange);
+    // 分组摘要头的时间戳同样有 date/dateFormatStyle,昨天分组也要到秒。
+    Class summaryCls = B3Cls("NCNotificationSummaryExpandedHeaderView");
+    if (summaryCls) {
+        B3Swizzle(summaryCls, B3Sel(@"_updateTextAttributesForDateLabel"),
+                  (IMP)B3ExactUpdate);
+        B3Swizzle(summaryCls, B3Sel(@"dateLabelDidChange:"),
+                  (IMP)B3ExactDateLabelDidChange);
+    }
 }
 
 #pragma mark - 2b. ExactTime 闹钟倒计时 (exactTimeAlarmsEnabled)
