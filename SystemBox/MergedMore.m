@@ -275,22 +275,28 @@ static NSUInteger MMLineVCGetter(id self, SEL _cmd, id content) {
 }
 static BOOL mmMoreLinesViewInstalled, mmMoreLinesVCInstalled;
 static void MMInstallMoreLines(void) {
+    // 对照原版 morelinesnotifications:13 hook 全 80 行
+    // (view 5 setter + 4 getter,VC 4 getter),filter 为
+    // SpringBoard + UIKit 全进程。installed 只在全部 swizzle
+    // 成功后置位:类/方法晚加载时靠重试补装,不先置位堵死。
     Class viewCls = objc_getClass("NCNotificationShortLookView");
     Class vcCls = objc_getClass("NCNotificationShortLookViewController");
     if (viewCls && !mmMoreLinesViewInstalled) {
-        mmMoreLinesViewInstalled = YES;
+        BOOL ok = YES;
         for (int i = 0; i < 5; i++)
-            MMSwizzle(viewCls, NSSelectorFromString(@(mmLineSetters[i].name)),
-                      (IMP)MMLineSetter, &mmLineSetters[i].orig);
+            ok = MMSwizzle(viewCls, NSSelectorFromString(@(mmLineSetters[i].name)),
+                      (IMP)MMLineSetter, &mmLineSetters[i].orig) && ok;
         for (int i = 0; i < 4; i++)
-            MMSwizzle(viewCls, NSSelectorFromString(@(mmLineGetters[i].name)),
-                      (IMP)MMLineGetter, &mmLineGetters[i].orig);
+            ok = MMSwizzle(viewCls, NSSelectorFromString(@(mmLineGetters[i].name)),
+                      (IMP)MMLineGetter, &mmLineGetters[i].orig) && ok;
+        if (ok) mmMoreLinesViewInstalled = YES;
     }
     if (vcCls && !mmMoreLinesVCInstalled) {
-        mmMoreLinesVCInstalled = YES;
+        BOOL ok = YES;
         for (int i = 0; i < 4; i++)
-            MMSwizzle(vcCls, NSSelectorFromString(@(mmLineVCGetters[i].name)),
-                      (IMP)MMLineVCGetter, &mmLineVCGetters[i].orig);
+            ok = MMSwizzle(vcCls, NSSelectorFromString(@(mmLineVCGetters[i].name)),
+                      (IMP)MMLineVCGetter, &mmLineVCGetters[i].orig) && ok;
+        if (ok) mmMoreLinesVCInstalled = YES;
     }
 }
 
@@ -1415,6 +1421,7 @@ static void MMInstallAll(void) {
     }
     MMInstallAutoScroll(); // 原版 UIKit filter 含 appex/设置
     if (!MMIsAppProcess()) return; // 其余功能 appex/守护进程不装
+    MMInstallMoreLines(); // 原版 filter 含 UIKit 全进程
     MMInstallOLED();
     if ([bundleID isEqualToString:@"com.apple.Preferences"])
         MMInstallStorage();
