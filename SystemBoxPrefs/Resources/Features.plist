@@ -478,20 +478,6 @@
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.wkk.systembox</string>
-			<key>key</key>
-			<string>unseenEnabled</string>
-			<key>label</key>
-			<string>屏蔽截图与录屏检测</string>
-			<key>systemImage</key>
-			<string>eye.slash</string>
-		</dict>
-		<dict>
-			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
 			<string>相册播放视频底部加可拖动进度条，开关后重开相册生效。</string>
@@ -794,7 +780,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>激活原生控制中心静音模块，开关后注销生效。</string>
+			<string>激活原生控制中心静音模块，开关后注销生效；卸载军刀会自动清理。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -874,7 +860,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>手指滑动后页面自动持续滚动，再次触摸停止（所有应用生效）。</string>
+			<string>手指滑动后页面自动持续滚动，到顶/底自动停，再次触摸停止（设置与桌面分页不生效）。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

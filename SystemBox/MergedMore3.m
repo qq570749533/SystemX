@@ -145,6 +145,7 @@ static NSString *MM3FormatTime(double seconds) {
 @property (nonatomic, assign) double duration;
 @property (nonatomic, assign) double lastSeekTarget;
 @property (nonatomic, assign) NSTimeInterval lastScan;
+@property (nonatomic, assign) NSUInteger emptyScans;
 + (instancetype)shared;
 - (void)requestRefresh;
 - (void)hideAndStop;
@@ -241,6 +242,7 @@ static NSString *MM3FormatTime(double seconds) {
         [self hideAndStop];
         return;
     }
+    self.emptyScans = 0;
     if (!self.displayLink) {
         self.displayLink =
             [CADisplayLink displayLinkWithTarget:self
@@ -363,9 +365,13 @@ static NSString *MM3FormatTime(double seconds) {
     id player = best ? MM3Prop(best, @"player") : nil;
     self.player = player;
     if (!best || !player) {
-        self.container.hidden = YES; // 无可见播放器只藏条,轮询继续等出现
+        self.container.hidden = YES;
+        // 连续 20 次(约 10s)无播放器停轮询,不在相册内永久全窗口扫描;
+        // 播放器出现时 setPlayer/requestRefresh 会重新唤醒
+        if (++self.emptyScans >= 20) [self hideAndStop];
         return;
     }
+    self.emptyScans = 0;
     [self buildBarIfNeeded];
     [self layoutBar];
     [self updateUI];
@@ -701,8 +707,9 @@ static id MM3WidgetWindowInit(id self, SEL _cmd, id scene) {
     if (result && mm3CacheWidgetOn && hit) {
         objc_setAssociatedObject(result, &mm3KeyWidgetWindowMark, @YES,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        // 修正原包无条件 setOverrideUserInterfaceStyle:2:仅命中窗口才设。
-        if ([result respondsToSelector:@selector(setOverrideUserInterfaceStyle:)])
+        // 仅命中窗口且强制深色子开关开才设深色,不无条件强改
+        if (mm3CacheWidgetDarkOn &&
+            [result respondsToSelector:@selector(setOverrideUserInterfaceStyle:)])
             ((void (*)(id, SEL, NSInteger))objc_msgSend)(
                 result, @selector(setOverrideUserInterfaceStyle:), 2);
     }
@@ -1288,6 +1295,12 @@ static BOOL MM3SwipeShiftActive(id keyboard) {
 static BOOL MM3SwipeBlocked(id keyboard) {
     if (MM3BoolProp(keyboard, @"isLongPress") ||
         MM3BoolProp(keyboard, @"_isLongPress"))
+        return YES;
+    // 滑行输入(QuickPath)进行中不移光标,防打字与移光标打架
+    if (MM3BoolProp(keyboard, @"isSwipeTyping") ||
+        MM3BoolProp(keyboard, @"_isSwipeTyping") ||
+        MM3BoolProp(keyboard, @"isGlideTyping") ||
+        MM3BoolProp(MM3Prop(keyboard, @"_layout"), @"isSwipeTyping"))
         return YES;
     id layout = MM3Prop(keyboard, @"_layout") ?: MM3Prop(keyboard, @"layout");
     if (MM3NameContains(layout, @"Handwriting") ||

@@ -67,7 +67,8 @@ static BOOL MMComputeGate(NSString *key, BOOL defaultOn) {
 }
 
 static void MMReloadGates(void) {
-    if (!mmGateLock) mmGateLock = [[NSLock alloc] init];
+    static dispatch_once_t gateOnce;
+    dispatch_once(&gateOnce, ^{ mmGateLock = [[NSLock alloc] init]; });
     NSString *plistPath = @"/var/mobile/Library/Preferences/com.wkk.systembox.plist";
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
     [paths addObject:[@"/var/jb" stringByAppendingString:plistPath]];
@@ -249,14 +250,12 @@ static NSUInteger MMLineVCGetter(id self, SEL _cmd, id content) {
     IMP orig = MMOrigFor(mmLineVCGetters, 4, _cmd);
     return orig ? ((NSUInteger (*)(id, SEL, id))orig)(self, _cmd, content) : 0;
 }
-static BOOL mmMoreLinesInstalled;
+static BOOL mmMoreLinesViewInstalled, mmMoreLinesVCInstalled;
 static void MMInstallMoreLines(void) {
-    if (mmMoreLinesInstalled) return;
     Class viewCls = objc_getClass("NCNotificationShortLookView");
     Class vcCls = objc_getClass("NCNotificationShortLookViewController");
-    if (!viewCls && !vcCls) return; // 晚加载,等重试
-    mmMoreLinesInstalled = YES;
-    if (viewCls) {
+    if (viewCls && !mmMoreLinesViewInstalled) {
+        mmMoreLinesViewInstalled = YES;
         for (int i = 0; i < 5; i++)
             MMSwizzle(viewCls, NSSelectorFromString(@(mmLineSetters[i].name)),
                       (IMP)MMLineSetter, &mmLineSetters[i].orig);
@@ -264,7 +263,8 @@ static void MMInstallMoreLines(void) {
             MMSwizzle(viewCls, NSSelectorFromString(@(mmLineGetters[i].name)),
                       (IMP)MMLineGetter, &mmLineGetters[i].orig);
     }
-    if (vcCls) {
+    if (vcCls && !mmMoreLinesVCInstalled) {
+        mmMoreLinesVCInstalled = YES;
         for (int i = 0; i < 4; i++)
             MMSwizzle(vcCls, NSSelectorFromString(@(mmLineVCGetters[i].name)),
                       (IMP)MMLineVCGetter, &mmLineVCGetters[i].orig);
@@ -280,7 +280,16 @@ static id MMStorageCell(id self, SEL _cmd, UITableView *tableView,
     if (MMOn(@"storageAppCountEnabled")) {
         @try {
             id specs = MMCall(self, NSSelectorFromString(@"appSpecs"));
-            if ([specs isKindOfClass:[NSArray class]]) {
+            static __weak id lastSpecs;
+            static NSUInteger lastSpecsCount;
+            if ([specs isKindOfClass:[NSArray class]] &&
+                specs == lastSpecs &&
+                [(NSArray *)specs count] == lastSpecsCount &&
+                mmFilteredAppSpecs) {
+                // 同一份 specs 已过滤过,cell 复用不重扫全部应用
+            } else if ([specs isKindOfClass:[NSArray class]]) {
+                lastSpecs = specs;
+                lastSpecsCount = [(NSArray *)specs count];
                 Class cloudCls = objc_getClass("STStorageCloudDiskDetailController");
                 NSPredicate *predicate = [NSPredicate predicateWithBlock:
                     ^BOOL(id spec, NSDictionary *bindings) {
@@ -381,7 +390,10 @@ static void MMPresent(id self, SEL _cmd, UIViewController *vc,
                    dispatch_get_main_queue(), ^{
         UIAlertController *strongAlert = weakAlert;
         SEL sel = NSSelectorFromString(@"_dismissWithAction:");
-        if (!strongAlert || ![strongAlert respondsToSelector:sel]) return;
+        // 用户已手动选择(正在消失/已不在呈现链)就不覆盖其选择
+        if (!strongAlert || strongAlert.isBeingDismissed ||
+            !strongAlert.presentingViewController ||
+            ![strongAlert respondsToSelector:sel]) return;
         @try {
             ((void (*)(id, SEL, UIAlertAction *))objc_msgSend)
                 (strongAlert, sel, allowOnce);
@@ -391,10 +403,10 @@ static void MMPresent(id self, SEL _cmd, UIViewController *vc,
 static BOOL mmLocationOnceInstalled;
 static void MMInstallLocationOnce(void) {
     if (mmLocationOnceInstalled) return;
-    mmLocationOnceInstalled = YES;
-    MMSwizzle([UIViewController class],
+    if (MMSwizzle([UIViewController class],
               @selector(presentViewController:animated:completion:),
-              (IMP)MMPresent, &mmOrigPresent);
+              (IMP)MMPresent, &mmOrigPresent))
+        mmLocationOnceInstalled = YES;
 }
 
 #pragma mark - 4. 无线数据弹窗自动关 allowNetworkEnabled(SpringBoard)
@@ -415,6 +427,10 @@ static void MMAlertWillAppear(id self, SEL _cmd, BOOL animated) {
     if (mmOrigAlertWillAppear)
         ((void (*)(id, SEL, BOOL))mmOrigAlertWillAppear)(self, _cmd, animated);
     if (!MMOn(@"allowNetworkEnabled") || !MMIsNetworkAlert(self, NULL)) return;
+    // 确认能关掉才隐藏:关不掉还隐藏=隐形模态永久挡桌面,必须 fail-open
+    if (![self respondsToSelector:
+            NSSelectorFromString(@"_dismissAnimated:triggeringAction:")])
+        return;
     SEL sel = NSSelectorFromString(@"_setHidden:");
     if ([self respondsToSelector:sel])
         ((void (*)(id, SEL, BOOL))objc_msgSend)(self, sel, YES);
@@ -426,7 +442,12 @@ static void MMAlertDidAppear(id self, SEL _cmd, BOOL animated) {
     if (!MMOn(@"allowNetworkEnabled") || !MMIsNetworkAlert(self, &first))
         return;
     SEL sel = NSSelectorFromString(@"_dismissAnimated:triggeringAction:");
-    if (![self respondsToSelector:sel]) return;
+    if (![self respondsToSelector:sel]) {
+        SEL unhide = NSSelectorFromString(@"_setHidden:");
+        if ([self respondsToSelector:unhide])
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(self, unhide, NO);
+        return;
+    }
     @try {
         // animated 按 BOOL 传 NO(objc_msgSend 强类型);原包 performSelector
         // 传 @NO 实际是指针非空=YES,此处选无动画,待真机验证。
@@ -439,16 +460,16 @@ static void MMInstallNetworkAlert(void) {
     if (mmNetworkAlertInstalled) return;
     Class cls = objc_getClass("_SBAlertController");
     if (!cls) return;
-    mmNetworkAlertInstalled = YES;
-    MMSwizzle(cls, @selector(viewWillAppear:),
+    BOOL ok = MMSwizzle(cls, @selector(viewWillAppear:),
               (IMP)MMAlertWillAppear, &mmOrigAlertWillAppear);
-    MMSwizzle(cls, @selector(viewDidAppear:),
-              (IMP)MMAlertDidAppear, &mmOrigAlertDidAppear);
+    ok = MMSwizzle(cls, @selector(viewDidAppear:),
+              (IMP)MMAlertDidAppear, &mmOrigAlertDidAppear) && ok;
+    if (ok) mmNetworkAlertInstalled = YES;
 }
 
 #pragma mark - 5. OLED 纯黑 oledDarkModeEnabled(.app + SpringBoard + Preferences)
 
-// kind:0=深色纯黑 1=深色 0.02 灰 2=深色亮度×0.75
+// kind:0=深色纯黑 1=深色 0.06 灰 2=深色亮度×0.75
 static MMOrigEntry mmOledColors[] = {
     {"systemBackgroundColor", NULL},
     {"systemGroupedBackgroundColor", NULL},
@@ -493,7 +514,7 @@ static UIColor *MMOledColor(id self, SEL _cmd, int kind) {
                     return resolved;
                 if (kind == 0) return [UIColor blackColor];
                 if (kind == 1)
-                    return [UIColor colorWithWhite:0.02 alpha:1.0];
+                    return [UIColor colorWithWhite:0.06 alpha:1.0];
                 CGFloat h = 0, s = 0, b = 0, a = 1;
                 if ([resolved getHue:&h saturation:&s brightness:&b alpha:&a])
                     return [UIColor colorWithHue:h saturation:s
@@ -555,47 +576,107 @@ static void MMInstallOLED(void) {
     }
 }
 
-#pragma mark - 6. 滚动惯性 autoScrollEnabled(.app + SpringBoard)
+#pragma mark - 6. 滚动惯性 autoScrollEnabled(仅第三方/系统 App,不含设置与桌面)
 
+// 原版机制是滑一下持续滚动,但无边界处理会把有限列表(设置扩展页)
+// 冲过底部定格空白。修复:不装进 SpringBoard(桌面/文件夹分页)与
+// Preferences(设置列表);分页/缩放 scrollView 跳过;到顶/底恢复原
+// 减速率停住;只写 Y 轴;关开关/拖拽开始恢复原值,不留毒。
 static IMP mmOrigSmoothScroll, mmOrigWillBeginDragging;
 static Ivar mmVelocityIvar, mmDecelerationIvar;
+static char mmKeyOrigDeceleration;
+static double *MMDecelerationPtr(id self) {
+    if (!mmDecelerationIvar) return NULL;
+    return (double *)((char *)(__bridge void *)self +
+                      ivar_getOffset(mmDecelerationIvar));
+}
+static void MMRestoreDeceleration(id self) {
+    double *deceleration = MMDecelerationPtr(self);
+    NSNumber *orig = objc_getAssociatedObject(self,
+                                              &mmKeyOrigDeceleration);
+    if (deceleration && [orig isKindOfClass:[NSNumber class]])
+        deceleration[1] = orig.doubleValue;
+}
+static BOOL MMAutoScrollEligible(UIScrollView *scrollView) {
+    if (![scrollView isKindOfClass:[UIScrollView class]]) return NO;
+    if (scrollView.pagingEnabled) return NO; // 桌面/文件夹/相册分页不碰
+    if (scrollView.zoomScale != 1.0) return NO;
+    if (scrollView.contentSize.height <=
+        scrollView.bounds.size.height + 1.0) return NO; // 内容不满屏不滚
+    return YES;
+}
 static void MMSmoothScroll(id self, SEL _cmd, double updateTime) {
     if (mmOrigSmoothScroll)
         ((void (*)(id, SEL, double))mmOrigSmoothScroll)(self, _cmd, updateTime);
-    if (!mmAutoScrollOn || !mmVelocityIvar || !mmDecelerationIvar) return;
+    if (!mmVelocityIvar || !mmDecelerationIvar) return;
+    UIScrollView *scrollView = self;
+    if (!mmAutoScrollOn || !MMAutoScrollEligible(scrollView)) {
+        MMRestoreDeceleration(self); // 关开关/不适用:恢复原减速率解毒
+        return;
+    }
     double *velocity = (double *)((char *)(__bridge void *)self +
                                   ivar_getOffset(mmVelocityIvar));
-    double *deceleration = (double *)((char *)(__bridge void *)self +
-                                      ivar_getOffset(mmDecelerationIvar));
+    double *deceleration = MMDecelerationPtr(self);
     if (!velocity || !deceleration) return;
+    // 到顶/底立即恢复原减速率,让系统回弹定格,不冲进空白区
+    CGFloat top = -scrollView.adjustedContentInset.top;
+    CGFloat bottom = scrollView.contentSize.height -
+        scrollView.bounds.size.height +
+        scrollView.adjustedContentInset.bottom;
+    CGFloat y = scrollView.contentOffset.y;
+    if (y <= top + 0.5 || y >= bottom - 0.5) {
+        MMRestoreDeceleration(self);
+        return;
+    }
     double v = fabs(*velocity);
     if (v >= 0.1 && v < 1.0) {
+        if (!objc_getAssociatedObject(self, &mmKeyOrigDeceleration))
+            objc_setAssociatedObject(self, &mmKeyOrigDeceleration,
+                @(deceleration[1]), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         float factor = (float)(0.99999940395 + v * 5.364e-07);
-        deceleration[0] = factor;
-        deceleration[1] = factor;
+        deceleration[1] = factor; // 只写 Y,横轴不动
     }
 }
 static void MMWillBeginDragging(id self, SEL _cmd) {
     if (mmOrigWillBeginDragging)
         ((void (*)(id, SEL))mmOrigWillBeginDragging)(self, _cmd);
-    if (!mmAutoScrollOn || !mmDecelerationIvar) return;
-    double *deceleration = (double *)((char *)(__bridge void *)self +
-                                      ivar_getOffset(mmDecelerationIvar));
+    // 拖拽开始先恢复原减速率(点按停滚/关开关后不留 ≈1 的毒),
+    // 开且适用时才写原版的拖拽减速率,且只写 Y。
+    MMRestoreDeceleration(self);
+    if (!mmAutoScrollOn || !MMAutoScrollEligible(self)) return;
+    double *deceleration = MMDecelerationPtr(self);
     if (!deceleration) return;
-    deceleration[0] = 0.99609375;
+    if (!objc_getAssociatedObject(self, &mmKeyOrigDeceleration))
+        objc_setAssociatedObject(self, &mmKeyOrigDeceleration,
+            @(deceleration[1]), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     deceleration[1] = 0.99609375;
 }
 static BOOL mmAutoScrollInstalled;
 static void MMInstallAutoScroll(void) {
     if (mmAutoScrollInstalled) return;
-    mmAutoScrollInstalled = YES;
+    // 设置列表与桌面分页不装:扩展页空白与文件夹翻页手感的根源
+    NSString *bundleID = MMBundleID();
+    if (MMIsSpringBoard() ||
+        [bundleID isEqualToString:@"com.apple.Preferences"]) return;
     Class cls = [UIScrollView class];
     mmVelocityIvar = class_getInstanceVariable(cls, "_verticalVelocity");
     mmDecelerationIvar = class_getInstanceVariable(cls, "_decelerationFactor");
-    MMSwizzle(cls, NSSelectorFromString(@"_smoothScrollWithUpdateTime:"),
+    // ivar 类型校验:布局与假设不符就不装,防写坏相邻 ivar
+    const char *vType = mmVelocityIvar
+        ? ivar_getTypeEncoding(mmVelocityIvar) : NULL;
+    const char *dType = mmDecelerationIvar
+        ? ivar_getTypeEncoding(mmDecelerationIvar) : NULL;
+    if (!vType || vType[0] != 'd' || !dType ||
+        !strstr(dType, "CGSize")) {
+        mmVelocityIvar = NULL;
+        mmDecelerationIvar = NULL;
+        return;
+    }
+    BOOL ok = MMSwizzle(cls, NSSelectorFromString(@"_smoothScrollWithUpdateTime:"),
               (IMP)MMSmoothScroll, &mmOrigSmoothScroll);
-    MMSwizzle(cls, NSSelectorFromString(@"_scrollViewWillBeginDragging"),
-              (IMP)MMWillBeginDragging, &mmOrigWillBeginDragging);
+    ok = MMSwizzle(cls, NSSelectorFromString(@"_scrollViewWillBeginDragging"),
+              (IMP)MMWillBeginDragging, &mmOrigWillBeginDragging) || ok;
+    if (ok) mmAutoScrollInstalled = YES; // 成功才置位,晚加载可重试
 }
 
 #pragma mark - 7. 计算器算式预览 calcLogEnabled(com.apple.calculator)
@@ -745,6 +826,15 @@ static void MMPlayInAVPlayer(id self, SEL _cmd) {
     id bars = mmBarsController;
     if (!bars) return;
     // 暂停原播放
+    NSURL *url = nil;
+    @try {
+        id itemsController = [bars valueForKey:@"_playPauseBarItemsController"];
+        id videoPlayer = [itemsController valueForKey:@"_videoPlayer"];
+        id playerItem = [videoPlayer valueForKey:@"playerItem"];
+        id value = [playerItem valueForKey:@"_URL"];
+        if ([value isKindOfClass:[NSURL class]]) url = value;
+    } @catch (__unused NSException *e) {}
+    if (!url) return;
     SEL pauseSel = NSSelectorFromString(@"_performPlayPauseAction:");
     if ([bars respondsToSelector:pauseSel])
         ((void (*)(id, SEL, id))objc_msgSend)(bars, pauseSel, nil);
@@ -760,15 +850,6 @@ static void MMPlayInAVPlayer(id self, SEL _cmd) {
             ((BOOL (*)(id, SEL, BOOL, NSError **))objc_msgSend)
                 (session, @selector(setActive:error:), YES, NULL);
     }
-    NSURL *url = nil;
-    @try {
-        id itemsController = [bars valueForKey:@"_playPauseBarItemsController"];
-        id videoPlayer = [itemsController valueForKey:@"_videoPlayer"];
-        id playerItem = [videoPlayer valueForKey:@"playerItem"];
-        id value = [playerItem valueForKey:@"_URL"];
-        if ([value isKindOfClass:[NSURL class]]) url = value;
-    } @catch (__unused NSException *e) {}
-    if (!url) return;
     Class itemCls = objc_getClass("AVPlayerItem");
     Class playerCls = objc_getClass("AVPlayer");
     Class playerVCCls = objc_getClass("AVPlayerViewController");
@@ -823,7 +904,17 @@ static void MMSetToolbarItems(id self, SEL _cmd, NSArray *items) {
                 item.target == self &&
                 item.action == @selector(mm_playInAVPlayer))
                 alreadyHasPiP = YES;
-        if (MMOn(@"avPhotosPiPEnabled") && showing && !alreadyHasPiP) {
+        if (!MMOn(@"avPhotosPiPEnabled") && alreadyHasPiP) {
+            NSMutableArray *mutable = [items mutableCopy];
+            [mutable removeObjectsAtIndexes:[mutable
+                indexesOfObjectsPassingTest:^BOOL(id item, NSUInteger idx, BOOL *stop) {
+                    return [item isKindOfClass:[UIBarButtonItem class]] &&
+                        ((UIBarButtonItem *)item).target == self &&
+                        ((UIBarButtonItem *)item).action ==
+                            @selector(mm_playInAVPlayer);
+                }]];
+            result = mutable;
+        } else if (MMOn(@"avPhotosPiPEnabled") && showing && !alreadyHasPiP) {
             NSMutableArray *mutable = [items mutableCopy];
             UIBarButtonItem *pipItem = [[UIBarButtonItem alloc]
                 initWithImage:[UIImage systemImageNamed:@"pip"]
@@ -1145,6 +1236,10 @@ static void MMRefreshRecorderBubbleOnMain(void) {
     window.rootViewController = root;
     CGPoint center = mmBubbleHasSavedCenter ? mmBubbleSavedCenter
                                             : CGPointMake(100, 100);
+    // 旋转/换屏后保存中心可能出界,钳制到当前窗口内
+    CGRect wb = window.bounds;
+    center.x = MAX(22, MIN(center.x, MAX(22, wb.size.width - 22)));
+    center.y = MAX(22, MIN(center.y, MAX(22, wb.size.height - 22)));
     MMRecorderBubbleView *bubble = [[MMRecorderBubbleView alloc]
         initWithFrame:CGRectMake(center.x - 22, center.y - 22, 44, 44)];
     [window addSubview:bubble];
@@ -1157,6 +1252,12 @@ static void MMRefreshRecorderBubbleOnMain(void) {
     [UIView animateWithDuration:0.4 animations:^{
         window.alpha = 1;
     }];
+    // 录屏启动失败时事件已到但 isRecording 为假:5s 后对账拆除残留球
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                   (int64_t)(5.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+                       if (mmBubbleWindow) MMRefreshRecorderBubbleOnMain();
+                   });
 }
 
 static void MMRefreshRecorderBubble(void) {
@@ -1251,22 +1352,35 @@ static void MMSyncCCMute(void) {
                          @"com.apple.control-center.MuteModule.plist";
         NSFileManager *fm = [NSFileManager defaultManager];
         NSError *error = nil;
+        NSMutableDictionary *dict = [[NSDictionary
+            dictionaryWithContentsOfFile:path] mutableCopy]
+            ?: [NSMutableDictionary dictionary];
         if (MMOn(@"ccMuteModuleEnabled")) {
-            NSDictionary *existing =
-                [NSDictionary dictionaryWithContentsOfFile:path];
-            if ([existing[@"SBIconVisibility"] boolValue]) return;
+            if ([dict[@"SBIconVisibility"] boolValue]) return;
+            dict[@"SBIconVisibility"] = @YES; // 合并写,不覆盖他人键
             [fm createDirectoryAtPath:[path stringByDeletingLastPathComponent]
           withIntermediateDirectories:YES attributes:nil error:nil];
             NSData *data = [NSPropertyListSerialization
-                dataWithPropertyList:@{@"SBIconVisibility": @YES}
+                dataWithPropertyList:dict
                               format:NSPropertyListBinaryFormat_v1_0
                              options:0 error:&error];
             if (!data || ![data writeToFile:path options:NSDataWritingAtomic
                                        error:&error])
                 NSLog(@"[MergedMore] ccMute write failed: %@", error);
-        } else if ([fm fileExistsAtPath:path]) {
-            if (![fm removeItemAtPath:path error:&error])
-                NSLog(@"[MergedMore] ccMute remove failed: %@", error);
+        } else if ([fm fileExistsAtPath:path] && dict[@"SBIconVisibility"]) {
+            // 只删自己写的键;文件空了才删文件,不动他人托管偏好
+            [dict removeObjectForKey:@"SBIconVisibility"];
+            if (!dict.count) {
+                if (![fm removeItemAtPath:path error:&error])
+                    NSLog(@"[MergedMore] ccMute remove failed: %@", error);
+            } else {
+                NSData *data = [NSPropertyListSerialization
+                    dataWithPropertyList:dict
+                                  format:NSPropertyListBinaryFormat_v1_0
+                                 options:0 error:&error];
+                if (data) [data writeToFile:path options:NSDataWritingAtomic
+                                       error:nil];
+            }
         }
     });
 }
@@ -1452,7 +1566,23 @@ static void MMSwitcherDidMoveToWindow(id self, SEL _cmd) {
 static void MMSwitcherLayout(id self, SEL _cmd) {
     if (mmOrigSwitcherLayout)
         ((void (*)(id, SEL))mmOrigSwitcherLayout)(self, _cmd);
-    MMEnsureSwitcherViews(self);
+    // layout 内不每帧改层级/bringToFront( relayout 抖动):
+    // 仅视图缺失或宿主变化时 ensure,平时只更新显隐/文本
+    UILabel *existingLabel = objc_getAssociatedObject(self, &mmKeyMemoryLabel);
+    UIButton *existingButton = objc_getAssociatedObject(self, &mmKeyClearButton);
+    UIView *host = [(UIView *)self superview];
+    BOOL needEnsure = (MMOn(@"quickAppsKillEnabled") && !existingLabel) ||
+        (MMOnDefaultOff(@"quickAppsKillButtonEnabled") && !existingButton) ||
+        (existingLabel && existingLabel.superview != host) ||
+        (existingButton && existingButton.superview != host);
+    if (needEnsure) MMEnsureSwitcherViews(self);
+    else {
+        if (existingLabel)
+            existingLabel.hidden = !MMOn(@"quickAppsKillEnabled");
+        if (existingButton)
+            existingButton.hidden =
+                !MMOnDefaultOff(@"quickAppsKillButtonEnabled");
+    }
     UILabel *label = objc_getAssociatedObject(self, &mmKeyMemoryLabel);
     if (label && !label.hidden) {
         NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
@@ -1536,7 +1666,6 @@ static void MMInstallAll(void) {
         MMInstallLocationOnce();
         MMInstallNetworkAlert();
         MMInstallOLED();
-        MMInstallAutoScroll();
         MMEnsureRecorderBubble();
         MMSyncCCMute();
         MMInstallQuickApps();

@@ -172,8 +172,10 @@ static void MM2TVReset(void) {
 // 不排队(避免锁屏被动画反复推迟)。
 static void MM2TVPlay(id self, SEL _cmd, id arg, BOOL hasArg, BOOL playSound,
                       IMP orig) {
+    __block BOOL origCalled = NO;
     void (^callOrig)(void) = ^{
-        if (!orig) return;
+        if (origCalled || !orig) return; // 动画中再来锁屏请求不重复 sleep
+        origCalled = YES;
         if (hasArg) ((void (*)(id, SEL, id))orig)(self, _cmd, arg);
         else ((void (*)(id, SEL))orig)(self, _cmd);
     };
@@ -183,7 +185,7 @@ static void MM2TVPlay(id self, SEL _cmd, id arg, BOOL hasArg, BOOL playSound,
         });
         return;
     }
-    if (tvAnimating) { callOrig(); return; }
+    if (tvAnimating) return; // 已有延迟 orig 在途,不重复调
     UIImage *shot = MM2TVScreenshot();
     if (!shot) { callOrig(); return; } // 截不到图不拖延锁屏
 
@@ -398,7 +400,10 @@ static void MM2DoubleTap(id self, SEL _cmd, UIGestureRecognizer *gesture) {
         ((void (*)(id, SEL, id))objc_msgSend)(self, flipSel, nil);
 }
 static BOOL MM2GestureSimultaneous(id self, SEL _cmd, id gesture, id other) {
-    return YES;
+    // 只为双击切镜头放行同时识别;关开关/其它手势不改相机仲裁
+    if (!MM2CamOn()) return NO;
+    return [gesture isKindOfClass:[UITapGestureRecognizer class]] &&
+           ((UITapGestureRecognizer *)gesture).numberOfTapsRequired == 2;
 }
 
 static char mm2KeyDoubleTapGesture;
@@ -500,7 +505,7 @@ static void MM2ElapsedStartTimer(id self, SEL _cmd) {
         SEL tickSel = NSSelectorFromString(@"_updateForTimer:");
         if (![self respondsToSelector:tickSel])
             tickSel = NSSelectorFromString(@"mm2ElapsedTick:");
-        NSTimer *timer = [NSTimer timerWithTimeInterval:0.001
+        NSTimer *timer = [NSTimer timerWithTimeInterval:0.01
                                                  target:self
                                                selector:tickSel
                                                userInfo:nil
@@ -1094,9 +1099,8 @@ static void MM2RRReset(BOOL deleteFiles) {
 
 #pragma mark 合成导出与相册写入
 
-// 成功写入相册后删 sessionStart 之后全部视频资产(排除 merged 本身)。
-// 警告:与原包一致的激进清理——该时间窗内用户其它视频也会被删,
-// 误删风险与原包一致,勿擅自收窄/放宽。
+// 成功写入相册后删本次分段对应的视频资产。原包删时间窗内全部视频,
+// 会误删其它 App 拍的视频;收窄为最多删分段数个、merged 为 nil 不删。
 static void MM2RRDeleteRecentVideos(NSDate *sessionStart,
                                     NSString *mergedLocalID,
                                     NSArray<NSURL *> *segmentFiles,
@@ -1110,7 +1114,8 @@ static void MM2RRDeleteRecentVideos(NSDate *sessionStart,
     Class optionsCls = objc_getClass("PHFetchOptions");
     Class requestCls = objc_getClass("PHAssetChangeRequest");
     id library = MM2CallId(libraryCls, NSSelectorFromString(@"sharedPhotoLibrary"));
-    if (!library || !assetCls || !optionsCls || !requestCls || !sessionStart) {
+    if (!library || !assetCls || !optionsCls || !requestCls || !sessionStart ||
+        !mergedLocalID) { // 认不出 merged 本身就不删,防把合成视频删掉
         cleanup();
         return;
     }
@@ -1135,9 +1140,11 @@ static void MM2RRDeleteRecentVideos(NSDate *sessionStart,
                 (result, @selector(objectAtIndex:), i);
             NSString *localID = MM2CallId(asset,
                                           NSSelectorFromString(@"localIdentifier"));
-            if (mergedLocalID && [localID isEqualToString:mergedLocalID])
+            if ([localID isEqualToString:mergedLocalID])
                 continue; // 排除 merged 本身
-            if (asset) [toDelete addObject:asset];
+            // 最多删分段数个:时间窗内其它视频不连带删
+            if (asset && toDelete.count < segmentFiles.count)
+                [toDelete addObject:asset];
         }
         NSLog(@"[ResumeRec] delete %lu recent video assets",
               (unsigned long)toDelete.count);
@@ -1439,6 +1446,10 @@ static void MM2RRDidStart(id self, SEL _cmd, id output, NSURL *url,
     if (!MM2ResumeOn()) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!rrSegments) rrSegments = [NSMutableArray array];
+        // 会话过期(>1 小时)清旧分段,防下次录制误合成/误删
+        if (rrSessionStart &&
+            [[NSDate date] timeIntervalSinceDate:rrSessionStart] > 3600)
+            MM2RRReset(YES);
         if (!rrSessionStart)
             rrSessionStart = [NSDate dateWithTimeIntervalSinceNow:-10.0];
         if (rrResuming) {
@@ -1452,7 +1463,9 @@ static void MM2RRDidStart(id self, SEL _cmd, id output, NSURL *url,
 static void MM2RRDidFinish(id self, SEL _cmd, id output, NSURL *url,
                            NSArray *connections, NSError *error) {
     NSURL *copyURL = nil;
-    if (MM2ResumeOn() && url) {
+    // 仅翻转续录会话(armed/已有分段)才复制分段,普通录像不整文件拷贝
+    if (MM2ResumeOn() && url && (rrArmed || rrResuming ||
+        (rrSegments && rrSegments.count))) {
         // orig 前先复制分段:orig 可能把原文件移走/入库。
         @try {
             NSString *name = [NSString stringWithFormat:@"seg-%lld-%lu.MOV",

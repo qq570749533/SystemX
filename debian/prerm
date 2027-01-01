@@ -1,3 +1,15 @@
 #!/bin/sh
 killall -9 replayd 2>/dev/null || true
+# 清理控制中心静音模块托管偏好残留(只删自己写的键,文件空才删)
+MUTE="/var/Managed Preferences/mobile/com.apple.control-center.MuteModule.plist"
+PLUTIL=""
+for p in /var/jb/usr/bin/plutil /usr/bin/plutil; do
+  [ -x "$p" ] && PLUTIL="$p" && break
+done
+if [ -f "$MUTE" ] && [ -n "$PLUTIL" ]; then
+  "$PLUTIL" -remove SBIconVisibility "$MUTE" 2>/dev/null || true
+  if [ "$("$PLUTIL" -p "$MUTE" 2>/dev/null)" = "{}" ]; then
+    rm -f "$MUTE" 2>/dev/null || true
+  fi
+fi
 exit 0

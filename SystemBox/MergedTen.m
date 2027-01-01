@@ -21,9 +21,11 @@ static NSArray<NSString *> *MTKeys(void) {
              @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled",
              @"recordAnywhereEnabled"];
 }
-static NSMutableDictionary<NSString *, NSNumber *> *mtGateCache;
+static NSDictionary<NSString *, NSNumber *> *mtGateCache;
 static void MTReloadGates(void) {
-    if (!mtGateCache) mtGateCache = [NSMutableDictionary dictionary];
+    // 不可变快照整体替换:URLSession 等任意队列读 MTOn 不与写竞态
+    NSMutableDictionary<NSString *, NSNumber *> *cache =
+        [NSMutableDictionary dictionary];
     NSString *plistPath = @"/var/mobile/Library/Preferences/com.wkk.systembox.plist";
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
     [paths addObject:[@"/var/jb" stringByAppendingString:plistPath]];
@@ -42,10 +44,10 @@ static void MTReloadGates(void) {
     for (NSString *key in MTKeys()) {
         id v = dict ? dict[key] : nil;
         if ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]]) {
-            mtGateCache[key] = @([v boolValue]);
+            cache[key] = @([v boolValue]);
             continue;
         }
-        if (dict) { mtGateCache[key] = @YES; continue; } // 文件可读缺键=原版常开
+        if (dict) { cache[key] = @YES; continue; } // 文件可读缺键=原版常开
         static NSMutableDictionary<NSString *, NSNumber *> *tokens;
         if (!tokens) tokens = [NSMutableDictionary dictionary];
         int token = tokens[key] ? tokens[key].intValue : -1;
@@ -58,8 +60,9 @@ static void MTReloadGates(void) {
         uint64_t state = 0;
         BOOL explicitOff = token != -1 &&
             notify_get_state(token, &state) == NOTIFY_STATUS_OK && state == 1;
-        mtGateCache[key] = @(!explicitOff);
+        cache[key] = @(!explicitOff);
     }
+    mtGateCache = [cache copy];
 }
 static BOOL MTOn(NSString *key) {
     NSNumber *v = mtGateCache[key];
@@ -162,10 +165,16 @@ static NSURLRequest *MTRewriteRequest(NSURLRequest *request) {
     return copy;
 }
 static IMP MTDelegateOrig(id object, SEL sel) {
-    NSString *key = [NSString stringWithFormat:@"%@|%@",
-                     NSStringFromClass([object class]), NSStringFromSelector(sel)];
+    // orig 按实现类(owner)存,子类实例须沿父类链找,否则吞数据致商店空白
     [mtDelegateLock lock];
-    IMP imp = mtDelegateOrigs[key].pointerValue;
+    IMP imp = NULL;
+    for (Class cls = [object class];
+         cls && cls != [NSObject class] && !imp;
+         cls = class_getSuperclass(cls)) {
+        NSString *key = [NSString stringWithFormat:@"%@|%@",
+                         NSStringFromClass(cls), NSStringFromSelector(sel)];
+        imp = mtDelegateOrigs[key].pointerValue;
+    }
     [mtDelegateLock unlock];
     return imp;
 }
@@ -205,6 +214,14 @@ static void MTDelegateDidReceiveData(id self, SEL _cmd, NSURLSession *session,
         [buffer appendData:data];
         return;
     }
+    // 请求中途关开关:先回放已缓冲数据再直通,防 JSON 乱序/截断
+    if ([buffer isKindOfClass:[NSMutableData class]] && buffer.length && orig)
+        ((void (*)(id, SEL, NSURLSession *, NSURLSessionDataTask *, NSData *))orig)
+            (self, @selector(URLSession:dataTask:didReceiveData:), session, task, buffer);
+    objc_setAssociatedObject(task, &mtKeyTaskTarget, @NO,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(task, &mtKeyTaskBuffer, nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (orig) ((void (*)(id, SEL, NSURLSession *, NSURLSessionDataTask *, NSData *))orig)
         (self, _cmd, session, task, data);
 }
@@ -267,15 +284,16 @@ static BOOL MTHookDelegateClass(Class cls) {
 }
 static void MTProbeDelegate(id delegate) {
     if (!delegate || !MTOn(@"appStoreAdEnabled")) return;
-    if (!mtDelegateOrigs) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
         mtDelegateOrigs = [NSMutableDictionary dictionary];
         mtDelegateProbed = [NSMutableSet set];
         mtDelegateLock = [[NSLock alloc] init];
-    }
+    });
     NSString *name = NSStringFromClass([delegate class]);
     [mtDelegateLock lock];
     BOOL probed = [mtDelegateProbed containsObject:name];
-    if (!probed && mtDelegateProbed.count < 6) [mtDelegateProbed addObject:name];
+    if (!probed && mtDelegateProbed.count < 24) [mtDelegateProbed addObject:name];
     [mtDelegateLock unlock];
     if (probed) return;
     if (MTHookDelegateClass([delegate class])) return;
@@ -515,7 +533,18 @@ static NSString *MTTranslateBattery(NSString *text) {
                                                 withString:@"的电量"];
     return text;
 }
+static BOOL MTTextMayNeedBatteryL10n(NSString *text) {
+    // 设置列表 cell 复用热路径:无英文字母的文本不可能命中翻译表,
+    // 直接跳过 responder 链/窗口树扫描(扩展页滑动卡顿一因)
+    if (!text.length) return NO;
+    static NSCharacterSet *letters;
+    if (!letters) letters = [NSCharacterSet
+        characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"];
+    return [text rangeOfCharacterFromSet:letters].location != NSNotFound;
+}
 static BOOL MTInBatteryPage(id owner) {
+    if (![NSThread isMainThread]) return NO; // 非主线程不遍历 UIKit
     if (!MTOn(@"batmanEnabled")) return NO;
     static NSTimeInterval cachedAt;
     static BOOL cached;
@@ -575,11 +604,12 @@ static void MTRescanBatteryView(UIView *view, int depth) {
 static IMP mtOrigLabelSetText, mtOrigLabelSetAttr, mtOrigButtonSetTitle;
 static IMP mtOrigBarSetTitle, mtOrigPresent, mtOrigViewDidAppear;
 static void MTLabelSetText(id self, SEL _cmd, NSString *text) {
-    if (MTInBatteryPage(self)) text = MTTranslateBattery(text);
+    if (MTTextMayNeedBatteryL10n(text) && MTInBatteryPage(self))
+        text = MTTranslateBattery(text);
     ((void (*)(id, SEL, NSString *))mtOrigLabelSetText)(self, _cmd, text);
 }
 static void MTLabelSetAttr(id self, SEL _cmd, NSAttributedString *text) {
-    if (text && MTInBatteryPage(self)) {
+    if (text && MTTextMayNeedBatteryL10n(text.string) && MTInBatteryPage(self)) {
         __block BOOL hasAttachment = NO;
         [text enumerateAttribute:NSAttachmentAttributeName
                          inRange:NSMakeRange(0, text.length) options:0
@@ -599,12 +629,14 @@ static void MTLabelSetAttr(id self, SEL _cmd, NSAttributedString *text) {
     ((void (*)(id, SEL, NSAttributedString *))mtOrigLabelSetAttr)(self, _cmd, text);
 }
 static void MTButtonSetTitle(id self, SEL _cmd, NSString *title, NSUInteger state) {
-    if (MTInBatteryPage(self)) title = MTTranslateBattery(title);
+    if (MTTextMayNeedBatteryL10n(title) && MTInBatteryPage(self))
+        title = MTTranslateBattery(title);
     ((void (*)(id, SEL, NSString *, NSUInteger))mtOrigButtonSetTitle)
         (self, _cmd, title, state);
 }
 static void MTBarSetTitle(id self, SEL _cmd, NSString *title) {
-    if (MTInBatteryPage(nil)) title = MTTranslateBattery(title);
+    if (MTTextMayNeedBatteryL10n(title) && MTInBatteryPage(nil))
+        title = MTTranslateBattery(title);
     ((void (*)(id, SEL, NSString *))mtOrigBarSetTitle)(self, _cmd, title);
 }
 static void MTPresent(id self, SEL _cmd, UIViewController *vc, BOOL animated, id completion) {
@@ -635,9 +667,9 @@ static BOOL mtBatmanL10nInstalled;
 static void MTInstallBatman(void) {
     MTInstallBatmanUnlock();
     if (mtBatmanL10nInstalled) return;
-    mtBatmanL10nInstalled = YES;
-    MTInstall([UILabel class], @selector(setText:),
+    BOOL ok = MTInstall([UILabel class], @selector(setText:),
               (IMP)MTLabelSetText, &mtOrigLabelSetText);
+    if (ok) mtBatmanL10nInstalled = YES;
     MTInstall([UILabel class], @selector(setAttributedText:),
               (IMP)MTLabelSetAttr, &mtOrigLabelSetAttr);
     MTInstall([UIButton class], @selector(setTitle:forState:),
@@ -682,20 +714,24 @@ static void MTResetChildWillAppear(id self, SEL _cmd, BOOL animated) {
     ((void (*)(id, SEL, BOOL))mtOrigResetChildWillAppear)(self, _cmd, animated);
     if (MTOn(@"hideUpdateEraseEnabled")) MTRemoveSpecifier(self, @"fullErase");
 }
-static BOOL mtKeepMyJBInstalled;
+static BOOL mtKeepGeneralInstalled, mtKeepResetInstalled, mtKeepResetChildInstalled;
 static void MTInstallKeepMyJB(void) {
-    if (mtKeepMyJBInstalled) return;
+    // 每类独立标志:晚加载的类靠重试补装,不被先到类挡住
     Class general = objc_getClass("PSGGeneralController");
     Class reset = objc_getClass("PSGResetPrefController");
     Class resetChild = objc_getClass("PSGResetPrefChildViewController");
-    if (!general && !reset && !resetChild) return;
-    mtKeepMyJBInstalled = YES;
-    if (general) MTInstall(general, @selector(viewWillAppear:),
-                           (IMP)MTGeneralWillAppear, &mtOrigGeneralWillAppear);
-    if (reset) MTInstall(reset, @selector(viewWillAppear:),
-                         (IMP)MTResetWillAppear, &mtOrigResetWillAppear);
-    if (resetChild) MTInstall(resetChild, @selector(viewWillAppear:),
-                              (IMP)MTResetChildWillAppear, &mtOrigResetChildWillAppear);
+    if (general && !mtKeepGeneralInstalled &&
+        MTInstall(general, @selector(viewWillAppear:),
+                  (IMP)MTGeneralWillAppear, &mtOrigGeneralWillAppear))
+        mtKeepGeneralInstalled = YES;
+    if (reset && !mtKeepResetInstalled &&
+        MTInstall(reset, @selector(viewWillAppear:),
+                  (IMP)MTResetWillAppear, &mtOrigResetWillAppear))
+        mtKeepResetInstalled = YES;
+    if (resetChild && !mtKeepResetChildInstalled &&
+        MTInstall(resetChild, @selector(viewWillAppear:),
+                  (IMP)MTResetChildWillAppear, &mtOrigResetChildWillAppear))
+        mtKeepResetChildInstalled = YES;
 }
 
 #pragma mark - 文件 App 仅浏览页(com.dvntm.fbos 机制)
@@ -757,10 +793,13 @@ static void MTInstallRecordSB(void) {
 
 #pragma mark - 分流安装
 static void MTInstallAll(void) {
+    NSString *bundleID = [NSBundle mainBundle].bundleIdentifier;
+    // chronod/WidgetRenderer 无分享菜单与文本光标,不装本文件模块
+    if ([bundleID containsString:@"chronod"] ||
+        [bundleID containsString:@"WidgetRenderer"]) return;
     // 分享去投送/光标丝滑原版 UIKit 全进程注入,不分进程(相册/文件/设置等也要)
     MTInstallShare();
     MTInstallSilk();
-    NSString *bundleID = [NSBundle mainBundle].bundleIdentifier;
     if ([bundleID isEqualToString:@"com.apple.springboard"]) {
         MTInstallRecordSB();
         return;
@@ -793,6 +832,13 @@ static void MTInstallAll(void) {
 static void MTImageAdded(const struct mach_header *header, intptr_t slide) {
     (void)header; (void)slide;
     if (mtShareInstalled && mtShareEditInstalled && mtSilkInstalled) return;
+    // 先查目标类是否已出现再 dispatch,避免每个镜像加载都排主队列任务
+    BOOL needShare = !mtShareInstalled &&
+        objc_getClass("UIActivityContentViewController");
+    BOOL needEdit = !mtShareEditInstalled &&
+        objc_getClass("_UIActivityUserDefaultsViewController");
+    BOOL needSilk = !mtSilkInstalled && objc_getClass("UITextSelectionView");
+    if (!needShare && !needEdit && !needSilk) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         MTInstallShare();
         MTInstallSilk();

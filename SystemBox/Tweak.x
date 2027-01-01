@@ -483,7 +483,8 @@ static NSSet<NSString *> *SBXPrefWhitelist(void) {
             @"folderExpandedTitleMode", @"folderMultiItemDrag",
             @"widgetMultiItemDrag",
             @"hideFolderTitleBackground",
-            @"appStoreAdEnabled", @"noCShareEnabled", @"batmanEnabled", @"filesBrowsingOnlyEnabled", @"rippleEnabled", @"silkCursorEnabled", @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled", @"recordAnywhereEnabled"]];
+            @"appStoreAdEnabled", @"noCShareEnabled", @"batmanEnabled", @"filesBrowsingOnlyEnabled", @"rippleEnabled", @"silkCursorEnabled", @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled", @"recordAnywhereEnabled", @"recorderBubbleEnabled",
+            @"calcLogEnabled", @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"quickAppsKillButtonEnabled", @"quickAppsKillGestureEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"psCameraTapConfigEnabled", @"autoScrollEnabled"]];
     });
     return keys;
 }
@@ -1599,6 +1600,65 @@ static id SBXMutableIconStateCopy(id state) {
     id copy = [NSPropertyListSerialization propertyListWithData:data
         options:NSPropertyListMutableContainersAndLeaves format:nil error:nil];
     return copy ?: state;
+}
+// 文件夹 4x4 布局恢复:卸载军刀/关 4x4 后注销,系统按 3x3 把文件夹
+// 16 图标拆成 9+7 两页并保存;重装后 rows/cols 变回 4,但模型里已有
+// 两页不会自动合并,满格一页变两页。load/save 时把带 3x3 拆页特征
+// 的文件夹分页合并回 16/页:总数<=16 且每页<=9,或总数>16 且除末页
+// 外每页恰 9。用户故意留的分页(如 10+10)不符合特征,不动。顶层
+// 桌面 iconLists 不合并,只处理带 displayName 的文件夹字典。
+static BOOL SBXMergeFolderListsInNode(id node) {
+    BOOL changed = NO;
+    if ([node isKindOfClass:[NSMutableDictionary class]]) {
+        NSMutableDictionary *dict = node;
+        id lists = dict[@"iconLists"];
+        if ([dict[@"displayName"] isKindOfClass:[NSString class]] &&
+            [lists isKindOfClass:[NSArray class]] &&
+            [lists count] > 1) {
+            NSMutableArray *flat = [NSMutableArray array];
+            BOOL shapeOK = YES, allButLastNine = YES;
+            for (NSUInteger i = 0; i < [lists count]; i++) {
+                id page = lists[i];
+                if (![page isKindOfClass:[NSArray class]]) {
+                    shapeOK = NO; break;
+                }
+                if (i + 1 < [lists count] && [page count] != 9)
+                    allButLastNine = NO;
+                [flat addObjectsFromArray:page];
+            }
+            BOOL splitBy3x3 = shapeOK && flat.count > 0 &&
+                ((flat.count <= 16 && allButLastNine) ||
+                 (flat.count > 16 && allButLastNine));
+            if (splitBy3x3) {
+                NSMutableArray *merged = [NSMutableArray array];
+                for (NSUInteger i = 0; i < flat.count; i += 16) {
+                    NSUInteger len = MIN((NSUInteger)16, flat.count - i);
+                    [merged addObject:[[flat subarrayWithRange:
+                        NSMakeRange(i, len)] mutableCopy]];
+                }
+                dict[@"iconLists"] = merged;
+                changed = YES;
+            }
+        }
+        for (id value in [dict allValues])
+            changed = SBXMergeFolderListsInNode(value) || changed;
+    } else if ([node isKindOfClass:[NSArray class]]) {
+        for (id value in node)
+            changed = SBXMergeFolderListsInNode(value) || changed;
+    }
+    return changed;
+}
+static id SBXIconStateWithMergedFolders(id state) {
+    if (!SBXValidIconState(state)) return state;
+    id copy = SBXMutableIconStateCopy(state);
+    if (copy == state) return state; // 深拷贝失败不改原对象
+    return SBXMergeFolderListsInNode(copy) ? copy : state;
+}
+static BOOL SBXFolder4x4On(void) {
+    if (sb_enableFolder4x4) return YES;
+    // load 图标状态可能早于偏好通知/全局赋值,低频路径直读一次
+    sb_enableFolder4x4 = SBBool(SBLoadPrefsDict(), @"enableFolder4x4");
+    return sb_enableFolder4x4;
 }
 // ---- 电量/文件夹 crossfade ----
 // SBHelper_0x3855c(164B)：精确结构——清 _percentString ivar 后
@@ -4676,7 +4736,10 @@ static void SBXInstallSearchAccessoryHooks(void) {
     // 开关通知可能未送达/偏好晚加载,低频路径直读一次防漏备份
     if (!sb_saveIconLayout)
         sb_saveIconLayout = SBBool(SBLoadPrefsDict(), @"saveIconLayout");
-    if (!sb_saveIconLayout) return state;
+    if (!sb_saveIconLayout)
+        // 没开保存布局也要恢复 4x4 分页:卸载重装后 9+7 合并回满格一页
+        return SBXFolder4x4On() ? SBXIconStateWithMergedFolders(state)
+                                 : state;
     [SBXIconOrderLock() lock];
     NSMutableDictionary *saved = SBHelper_0x4afa8();
     id backup = saved[@"IconOrder"];
@@ -4686,24 +4749,31 @@ static void SBXInstallSearchAccessoryHooks(void) {
         ? [savedAt timeIntervalSince1970] : 0;
     BOOL systemSaveFailed = [saved[@"IconOrderSystemSaveFailed"] boolValue];
     [SBXIconOrderLock() unlock];
-    if (!SBXValidIconState(state))
-        return backupValid ? SBXMutableIconStateCopy(backup) : state;
+    if (!SBXValidIconState(state)) {
+        id result = backupValid ? SBXMutableIconStateCopy(backup) : state;
+        return SBXFolder4x4On() ? SBXIconStateWithMergedFolders(result)
+                                 : result;
+    }
     NSTimeInterval systemTime = SBXSystemIconStateMTime(self);
     // 上次系统保存失败/被打断,或备份明显新于系统文件:备份才是新布局,
     // 不能让系统旧状态把刚挪好的图标打回去
     if (backupValid && (systemSaveFailed ||
         (backupTime > 0 && systemTime > 0 && backupTime > systemTime + 5))) {
         SBXBackupIconState(backup, NO);
-        return SBXMutableIconStateCopy(backup);
+        id result = SBXMutableIconStateCopy(backup);
+        return SBXFolder4x4On() ? SBXIconStateWithMergedFolders(result)
+                                 : result;
     }
     // 系统状态不旧于备份时刷新备份:旧实现从不刷新,功能关闭期间改的
     // 布局没进备份,之后系统状态偶发丢失会复活很久以前的布局
     if (!backupValid || backupTime <= systemTime + 5)
         SBXBackupIconState(state, NO);
-    return state;
+    return SBXFolder4x4On() ? SBXIconStateWithMergedFolders(state)
+                             : state;
 }
 // IMP 0x2c458 (reconstructed, see analysis/reconstruction/)
 - (BOOL)saveCurrentIconState:(id)arg1 error:(NSError **)arg2 { // arg2 为 NSError** 出参(ips: objc_retain 栈地址 x20 崩溃)
+    if (SBXFolder4x4On()) arg1 = SBXIconStateWithMergedFolders(arg1);
     BOOL ok = %orig(arg1, arg2);
     if (!sb_saveIconLayout)
         sb_saveIconLayout = SBBool(SBLoadPrefsDict(), @"saveIconLayout");

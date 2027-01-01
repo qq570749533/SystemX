@@ -14,9 +14,10 @@
 static NSArray<NSString *> *MT2Keys(void) {
     return @[@"rippleEnabled", @"lensLockEnabled", @"alarmSearchEnabled"];
 }
-static NSMutableDictionary<NSString *, NSNumber *> *mt2GateCache;
+static NSDictionary<NSString *, NSNumber *> *mt2GateCache;
 static void MT2ReloadGates(void) {
-    if (!mt2GateCache) mt2GateCache = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSNumber *> *cache =
+        [NSMutableDictionary dictionary];
     NSString *plistPath = @"/var/mobile/Library/Preferences/com.wkk.systembox.plist";
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
     [paths addObject:[@"/var/jb" stringByAppendingString:plistPath]];
@@ -35,9 +36,9 @@ static void MT2ReloadGates(void) {
     for (NSString *key in MT2Keys()) {
         id v = dict ? dict[key] : nil;
         if ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]]) {
-            mt2GateCache[key] = @([v boolValue]); continue;
+            cache[key] = @([v boolValue]); continue;
         }
-        if (dict) { mt2GateCache[key] = @YES; continue; }
+        if (dict) { cache[key] = @YES; continue; }
         static NSMutableDictionary<NSString *, NSNumber *> *tokens;
         if (!tokens) tokens = [NSMutableDictionary dictionary];
         int token = tokens[key] ? tokens[key].intValue : -1;
@@ -50,8 +51,9 @@ static void MT2ReloadGates(void) {
         uint64_t state = 0;
         BOOL explicitOff = token != -1 &&
             notify_get_state(token, &state) == NOTIFY_STATUS_OK && state == 1;
-        mt2GateCache[key] = @(!explicitOff);
+        cache[key] = @(!explicitOff);
     }
+    mt2GateCache = [cache copy]; // 不可变快照,任意线程读安全
 }
 static BOOL MT2On(NSString *key) {
     NSNumber *v = mt2GateCache[key];
@@ -137,8 +139,19 @@ static long long MT2BadgeNumber(id value) {
     return 0;
 }
 static BOOL MT2ShouldSuppress(NSString *bundleID, id newValue) {
-    if (!MT2On(@"rippleEnabled") || mt2InsideClear ||
-        !bundleID.length || !newValue) return NO;
+    if (mt2InsideClear || !bundleID.length) return NO;
+    if (!newValue || MT2BadgeNumber(newValue) <= 0) {
+        // 角标清零:删抑制记录,同数字新角标不再被误压
+        if (!mt2SuppressionLock) mt2SuppressionLock = [[NSLock alloc] init];
+        [mt2SuppressionLock lock];
+        if (MT2SuppressionTable()[bundleID]) {
+            [MT2SuppressionTable() removeObjectForKey:bundleID];
+            MT2PersistSuppression();
+        }
+        [mt2SuppressionLock unlock];
+        return NO;
+    }
+    if (!MT2On(@"rippleEnabled")) return NO;
     if (!mt2SuppressionLock) mt2SuppressionLock = [[NSLock alloc] init];
     [mt2SuppressionLock lock];
     NSNumber *record = MT2SuppressionTable()[bundleID];
@@ -316,8 +329,8 @@ static void MT2CollectViews(UIView *view, int depth, NSMutableArray *icons,
     NSString *name = NSStringFromClass([view class]);
     if ([name isEqualToString:@"SBIconBadgeView"]) {
         if (badges && view.window && !view.hidden) [badges addObject:view];
-    } else if ([name isEqualToString:@"SBIconView"] ||
-               [name containsString:@"IconView"]) {
+    } else if ([name isEqualToString:@"SBIconView"]) {
+        // 只收精确 SBIconView:文件夹小图标/Dock/资源库不参与位移
         if (view.window && !view.hidden && view.alpha >= 0.01) [icons addObject:view];
     }
     for (UIView *sub in view.subviews) MT2CollectViews(sub, depth + 1, icons, badges);
@@ -326,21 +339,23 @@ static NSArray<NSDictionary *> *MT2IconOffsets(UIView *scrollView, BOOL windowCe
                                                NSMutableArray *badgesOut) {
     NSMutableArray *icons = [NSMutableArray array];
     NSMutableArray *badges = [NSMutableArray array];
-    UIView *root = scrollView.window ?: scrollView;
+    // 只在目标桌面 scrollView 内收集,不扫全窗口(文件夹/Dock 不误伤)
+    UIView *root = scrollView;
     MT2CollectViews(root, 0, icons, badges);
     if (badgesOut) [badgesOut addObjectsFromArray:badges];
-    CGPoint reference = windowCenter
-        ? CGPointMake(CGRectGetMidX(root.bounds), CGRectGetMidY(root.bounds))
-        : [scrollView convertPoint:CGPointMake(CGRectGetMidX(scrollView.bounds),
-                                               CGRectGetMidY(scrollView.bounds))
-                            toView:root];
+    (void)windowCenter;
+    CGPoint reference = CGPointMake(CGRectGetMidX(root.bounds) +
+                                    root.contentOffset.x,
+                                    CGRectGetMidY(root.bounds) +
+                                    root.contentOffset.y);
     NSMutableArray<NSDictionary *> *items = [NSMutableArray array];
     CGFloat maxDistance = 1;
     for (UIView *icon in icons) {
-        if (![icon isDescendantOfView:scrollView] &&
-            ![icon isDescendantOfView:root]) continue;
+        if (![icon isDescendantOfView:scrollView]) continue;
         CGRect frame = [icon convertRect:icon.bounds toView:root];
-        if (!CGRectIntersectsRect(frame, root.bounds)) continue;
+        CGRect visible = CGRectMake(root.contentOffset.x, root.contentOffset.y,
+                                    root.bounds.size.width, root.bounds.size.height);
+        if (!CGRectIntersectsRect(frame, visible)) continue;
         CGAffineTransform t = icon.transform;
         if (fabs(t.a - 1) > 0.01 || fabs(t.d - 1) > 0.01 ||
             fabs(t.b) > 0.01 || fabs(t.c) > 0.01) continue;
@@ -348,7 +363,9 @@ static NSArray<NSDictionary *> *MT2IconOffsets(UIView *scrollView, BOOL windowCe
         CGFloat distance = hypot(center.x - reference.x, center.y - reference.y);
         maxDistance = MAX(maxDistance, distance);
         [items addObject:@{@"view": icon, @"center": [NSValue valueWithCGPoint:center],
-                           @"distance": @(distance)}];
+                           @"distance": @(distance),
+                           @"origTransform": [NSValue valueWithCATransform3D:
+                               icon.layer.transform]}];
     }
     NSMutableArray<NSDictionary *> *result = [NSMutableArray array];
     for (NSDictionary *item in items) {
@@ -359,6 +376,7 @@ static NSArray<NSDictionary *> *MT2IconOffsets(UIView *scrollView, BOOL windowCe
         [result addObject:@{@"view": item[@"view"],
                             @"offset": [NSValue valueWithCGPoint:offset],
                             @"distance": item[@"distance"],
+                            @"origTransform": item[@"origTransform"],
                             @"maxDistance": @(maxDistance)}];
     }
     return result;
@@ -367,6 +385,16 @@ static void MT2SetIconTranslation(UIView *icon, CGPoint translation) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     icon.layer.transform = CATransform3DMakeTranslation(translation.x, translation.y, 0);
+    [CATransaction commit];
+}
+static void MT2ApplyFollowItem(NSDictionary *item, CGPoint translation) {
+    UIView *icon = item[@"view"];
+    CATransform3D orig = [item[@"origTransform"] CATransform3DValue];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    // 在原 transform 上叠加位移,恢复时精确还原,不清文件夹/Dock 变换
+    icon.layer.transform = CATransform3DTranslate(orig, translation.x,
+                                                 translation.y, 0);
     [CATransaction commit];
 }
 static void MT2FollowTick(void) {
@@ -381,7 +409,7 @@ static void MT2FollowTick(void) {
     mt2FollowShare = MAX(0, MIN(0.9, mt2FollowShare));
     for (NSDictionary *item in mt2FollowIcons) {
         CGPoint offset = [item[@"offset"] CGPointValue];
-        MT2SetIconTranslation(item[@"view"],
+        MT2ApplyFollowItem(item,
             CGPointMake(offset.x * mt2FollowShare, offset.y * mt2FollowShare));
     }
 }
@@ -417,7 +445,7 @@ static void MT2StopFollow(BOOL springBack) {
             anim.toValue = [NSValue valueWithCGPoint:CGPointZero];
             anim.duration = anim.settlingDuration;
             [icon.layer addAnimation:anim forKey:@"com.wkk.systembox.ripple.back"];
-            MT2SetIconTranslation(icon, CGPointZero);
+            MT2ApplyFollowItem(item, CGPointZero); // 精确还原原 transform
         }
     }
     mt2FollowIcons = nil;
@@ -435,10 +463,35 @@ static void MT2DisableAncestorPans(UIView *view) {
         }
     }
 }
+static NSMutableDictionary<NSValue *, NSNumber *> *mt2PanOrigMaxTouches;
+static void MT2LimitAncestorPans(UIView *view) {
+    if (!mt2PanOrigMaxTouches)
+        mt2PanOrigMaxTouches = [NSMutableDictionary dictionary];
+    UIView *current = view;
+    for (int i = 0; current && i < 12; i++, current = current.superview) {
+        for (UIGestureRecognizer *recognizer in current.gestureRecognizers) {
+            if (![recognizer isKindOfClass:[UIPanGestureRecognizer class]]) continue;
+            UIPanGestureRecognizer *pan = (UIPanGestureRecognizer *)recognizer;
+            if (pan.minimumNumberOfTouches <= 1 &&
+                pan.maximumNumberOfTouches != 1) {
+                mt2PanOrigMaxTouches[[NSValue valueWithNonretainedObject:pan]] =
+                    @(pan.maximumNumberOfTouches);
+                pan.maximumNumberOfTouches = 1;
+            }
+        }
+    }
+}
 static void MT2RestorePans(void) {
     for (UIGestureRecognizer *recognizer in [mt2DisabledPans allObjects])
         recognizer.enabled = YES;
     [mt2DisabledPans removeAllObjects];
+    // 还原 pan 最大触点数,不永久改桌面/文件夹翻页手势
+    for (NSValue *key in mt2PanOrigMaxTouches) {
+        UIPanGestureRecognizer *pan = key.nonretainedObjectValue;
+        if (pan) pan.maximumNumberOfTouches =
+            mt2PanOrigMaxTouches[key].unsignedIntegerValue;
+    }
+    [mt2PanOrigMaxTouches removeAllObjects];
 }
 static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
     NSMutableArray *badges = [NSMutableArray array];
@@ -504,7 +557,7 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
                 ? @"com.wkk.systembox.ripple.follow.x"
                 : @"com.wkk.systembox.ripple.follow.y"];
         }
-        MT2SetIconTranslation(icon, CGPointZero);
+        MT2ApplyFollowItem(item, CGPointZero);
     }
     for (UIView *badge in badges) {
         [mt2PoppingBadges addObject:badge];
@@ -562,6 +615,7 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
 }
 - (void)handlePinch:(SBXRipplePinch *)recognizer {
     if (!MT2On(@"rippleEnabled") || MT2IsEditing()) {
+        MT2StopFollow(YES); // 中途关开关/进编辑:停跟随并还原图标
         MT2RestorePans();
         return;
     }
@@ -571,6 +625,7 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
             recognizer.tracking = YES;
             recognizer.baseSpan = recognizer.lastSpan;
         }
+        MT2LimitAncestorPans(scrollView);
         MT2DisableAncestorPans(scrollView);
         MT2StartFollow(scrollView);
         UIImpactFeedbackGenerator *warm = [[UIImpactFeedbackGenerator alloc]
@@ -609,7 +664,11 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
 @end
 static NSHashTable *mt2AttachedScrollViews;
 static void MT2AttachRipple(UIView *scrollView) {
-    if (!scrollView) return;
+    if (!scrollView || !MT2On(@"rippleEnabled")) return;
+    // 文件夹内分页 scrollView 不装:双指展开只在桌面生效
+    for (UIView *v = scrollView; v; v = v.superview)
+        if ([NSStringFromClass([v class]) containsString:@"Folder"])
+            return;
     if (!mt2AttachedScrollViews)
         mt2AttachedScrollViews = [NSHashTable weakObjectsHashTable];
     if ([mt2AttachedScrollViews containsObject:scrollView]) return;
@@ -621,17 +680,8 @@ static void MT2AttachRipple(UIView *scrollView) {
     pinch.delaysTouchesBegan = NO;
     pinch.delaysTouchesEnded = NO;
     [scrollView addGestureRecognizer:pinch];
-    UIView *current = scrollView;
-    for (int i = 0; current && i < 12; i++, current = current.superview) {
-        for (UIGestureRecognizer *recognizer in current.gestureRecognizers) {
-            if ([recognizer isKindOfClass:[UIPanGestureRecognizer class]]) {
-                UIPanGestureRecognizer *pan = (UIPanGestureRecognizer *)recognizer;
-                if (pan.minimumNumberOfTouches <= 1 &&
-                    pan.maximumNumberOfTouches != 1)
-                    pan.maximumNumberOfTouches = 1;
-            }
-        }
-    }
+    // 不再永久改 ancestor pan 的 maximumNumberOfTouches;
+    // pinch 开始时临时限制、结束还原(MT2LimitAncestorPans)
 }
 static void MT2ScanScrollViews(UIView *view, int depth) {
     if (!view || depth > 10) return;
@@ -813,7 +863,7 @@ static id MT2LensEngine(void) {
     return engine;
 }
 static void MT2ApplyLensState(void) {
-    if (!MT2LensEnabled()) return;
+    // 关开关也走恢复路径:把保存的 fallback/切换模式写回,不留锁定态
     id engine = MT2LensEngine();
     SEL queueSel = NSSelectorFromString(@"_captureSessionQueue");
     if (!engine || ![engine respondsToSelector:queueSel]) return;
@@ -854,7 +904,7 @@ static void MT2ApplyLensState(void) {
                      saved.count == 2 ? [saved[1] unsignedLongValue] : 0);
                 SEL zoomSel = NSSelectorFromString(@"videoZoomFactor");
                 SEL setZoomSel = NSSelectorFromString(@"setVideoZoomFactor:");
-                if (mt2LensLocked &&
+                if (MT2LensEnabled() && mt2LensLocked &&
                     !MT2CallBool(device, NSSelectorFromString(@"isRampingVideoZoom")) &&
                     [device respondsToSelector:zoomSel] &&
                     [device respondsToSelector:setZoomSel]) {
@@ -1044,7 +1094,11 @@ static void MT2CaptureStart(id self, SEL _cmd, id controller) {
 }
 static NSTimer *mt2LensTimer;
 static void MT2LensTick(void) {
-    if (!MT2LensEnabled()) { mt2LensNearFocus = NO; return; }
+    if (!MT2LensEnabled()) {
+        mt2LensNearFocus = NO;
+        [mt2LensTimer invalidate]; mt2LensTimer = nil; // 关开关停 timer
+        return;
+    }
     id engine = MT2LensEngine();
     id device = MT2Call(engine, NSSelectorFromString(@"currentCameraDevice"));
     BOOL raw = NO;
@@ -1089,7 +1143,7 @@ static void MT2CameraViewDidAppear(id self, SEL _cmd, BOOL animated) {
     mt2LensViewfinder = self;
     if (mt2OrigCameraViewDidAppear)
         ((void (*)(id, SEL, BOOL))mt2OrigCameraViewDidAppear)(self, _cmd, animated);
-    if (!mt2LensTimer) {
+    if (!mt2LensTimer && MT2LensEnabled()) {
         if (!mt2LensTimerTarget) mt2LensTimerTarget = [[SBXLensTimerTarget alloc] init];
         mt2LensTimer = [NSTimer timerWithTimeInterval:0.3 target:mt2LensTimerTarget
                                              selector:@selector(tick:)
@@ -1467,7 +1521,7 @@ static void MT2InstallLens(void) {
 - (id)alarmAtRow:(NSUInteger)row { return self.alarm; }
 - (id)forwardingTargetForSelector:(SEL)selector { return self.target; }
 @end
-static char mt2KeySearchController, mt2KeyOriginalIndexPaths;
+static char mt2KeySearchController, mt2KeyOriginalIndexPaths, mt2KeyFilterStamp;
 static UISearchController *MT2SearchController(id vc) {
     return objc_getAssociatedObject(vc, &mt2KeySearchController);
 }
@@ -1492,9 +1546,22 @@ static NSInteger MT2CollectionAlarmSection(id vc) {
     return 0;
 }
 static NSArray<NSIndexPath *> *MT2RebuildFilter(id vc, NSInteger alarmSection) {
-    NSMutableArray<NSIndexPath *> *result = [NSMutableArray array];
     UISearchController *search = MT2SearchController(vc);
     NSString *text = search.searchBar.text;
+    // 过滤缓存:行数查询每 cell 都调,同文本+同闹钟数直接回缓存,
+    // 不再全量重扫(列表卡顿/空白一因)
+    id ds0 = MT2Call(vc, NSSelectorFromString(@"dataSource"));
+    SEL countSel0 = NSSelectorFromString(@"numberOfAlarms");
+    NSUInteger alarmCount = (ds0 && [ds0 respondsToSelector:countSel0])
+        ? ((NSUInteger (*)(id, SEL))objc_msgSend)(ds0, countSel0) : 0;
+    NSString *stamp = [NSString stringWithFormat:@"%@|%lu|%ld",
+                       text ?: @"", (unsigned long)alarmCount,
+                       (long)alarmSection];
+    if ([objc_getAssociatedObject(vc, &mt2KeyFilterStamp) isEqual:stamp])
+        return MT2OriginalIndexPaths(vc);
+    objc_setAssociatedObject(vc, &mt2KeyFilterStamp, stamp,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSMutableArray<NSIndexPath *> *result = [NSMutableArray array];
     id dataSource = MT2Call(vc, NSSelectorFromString(@"dataSource"));
     SEL countSel = NSSelectorFromString(@"numberOfAlarms");
     SEL alarmSel = NSSelectorFromString(@"alarmAtRow:");
@@ -1550,6 +1617,17 @@ static void MT2UpdateSearchResults(id self, SEL _cmd, UISearchController *search
                                          : NSSelectorFromString(@"tableView"));
     if ([view respondsToSelector:@selector(reloadData)])
         ((void (*)(id, SEL))objc_msgSend)(view, @selector(reloadData));
+    // 过滤后内容变短:钳制 contentOffset,防停在空白页
+    if ([view isKindOfClass:[UIScrollView class]]) {
+        UIScrollView *scroll = view;
+        [scroll layoutIfNeeded];
+        CGFloat maxY = MAX(-scroll.adjustedContentInset.top,
+            scroll.contentSize.height - scroll.bounds.size.height +
+            scroll.adjustedContentInset.bottom);
+        if (scroll.contentOffset.y > maxY)
+            [scroll setContentOffset:CGPointMake(scroll.contentOffset.x,
+                -scroll.adjustedContentInset.top) animated:NO];
+    }
 }
 static id MT2WithProxy(id vc, NSIndexPath *displayIndexPath,
                        NSInteger alarmSection, id (^block)(void)) {

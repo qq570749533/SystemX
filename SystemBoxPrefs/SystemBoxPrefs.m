@@ -114,8 +114,13 @@ static NSMutableDictionary *SBLoadMutablePrefs(void) {
     NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:jbroot(kSBPrefsPath)];
     return dict ? [dict mutableCopy] : [NSMutableDictionary dictionary];
 }
+static NSDictionary *sbxPrefsCache;
 static NSDictionary *SBLoadPrefs(void) {
-    return [NSDictionary dictionaryWithContentsOfFile:jbroot(kSBPrefsPath)] ?: @{};
+    // cellForRow 每 cell 都调 readPreferenceValue:全量读 plist 是列表
+    // 滑动空白/掉帧一因。缓存字典,写偏好时失效(见 SBWritePrefsAndNotify)。
+    if (!sbxPrefsCache)
+        sbxPrefsCache = [NSDictionary dictionaryWithContentsOfFile:jbroot(kSBPrefsPath)] ?: @{};
+    return sbxPrefsCache;
 }
 // sub_da88 and inlined elsewhere: write atomically + Darwin notification.
 static NSSet<NSString *> *SBXPrefWhitelist(void) {
@@ -147,11 +152,13 @@ static NSSet<NSString *> *SBXPrefWhitelist(void) {
             @"folderExpandedTitleMode", @"folderMultiItemDrag",
             @"widgetMultiItemDrag",
             @"hideFolderTitleBackground",
-            @"appStoreAdEnabled", @"noCShareEnabled", @"batmanEnabled", @"filesBrowsingOnlyEnabled", @"rippleEnabled", @"silkCursorEnabled", @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled", @"recordAnywhereEnabled", @"recorderBubbleEnabled"]];
+            @"appStoreAdEnabled", @"noCShareEnabled", @"batmanEnabled", @"filesBrowsingOnlyEnabled", @"rippleEnabled", @"silkCursorEnabled", @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled", @"recordAnywhereEnabled", @"recorderBubbleEnabled",
+            @"calcLogEnabled", @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"quickAppsKillButtonEnabled", @"quickAppsKillGestureEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"psCameraTapConfigEnabled", @"autoScrollEnabled"]];
     });
     return keys;
 }
 static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
+    sbxPrefsCache = nil; // 写前失效,后续读拿到新值
     // 白名单 prune:已删功能的旧键不写回文件/域
     NSSet<NSString *> *whitelist = SBXPrefWhitelist();
     NSMutableDictionary *filtered = [NSMutableDictionary dictionary];
@@ -888,20 +895,36 @@ static const NSInteger kSBXLoopRepeat = 8;
     UITableViewCell *cell = [super tableView:tableView cellForRowAtIndexPath:indexPath];
     NSString *systemImage = [specifier propertyForKey:@"systemImage"];
     if (systemImage.length) {
-        UIImageSymbolConfiguration *config =
-            [UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightSemibold]; // 0x5240 原值 6=Semibold（高置信）
-        UIImage *image = [[UIImage systemImageNamed:systemImage withConfiguration:config]
-                          imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        // 图标缓存:每 cell 生成 SF Symbol 是列表滑动主线程开销
+        static NSMutableDictionary<NSString *, UIImage *> *iconCache;
+        static UIColor *iconTint;
+        if (!iconCache) {
+            iconCache = [NSMutableDictionary dictionary];
+            iconTint = [UIColor colorWithRed:0.45 green:0.5 blue:0.74 alpha:1];
+        }
+        UIImage *image = iconCache[systemImage];
+        if (!image) {
+            UIImageSymbolConfiguration *config =
+                [UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightSemibold];
+            image = [[UIImage systemImageNamed:systemImage withConfiguration:config]
+                              imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            if (image) iconCache[systemImage] = image;
+        }
         cell.imageView.image = image;
-        cell.imageView.tintColor = [UIColor colorWithRed:0.45 green:0.5 blue:0.74 alpha:1];
+        cell.imageView.tintColor = iconTint;
     } else {
         cell.imageView.image = nil; // 复用 cell 不能残留上一个图标
     }
     NSString *subtitle = [specifier propertyForKey:@"subtitle"];
-    if (subtitle.length && cell.detailTextLabel) {
-        cell.detailTextLabel.text = subtitle;
-        cell.detailTextLabel.numberOfLines = 0;
-        cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    if (cell.detailTextLabel) {
+        if (subtitle.length) {
+            cell.detailTextLabel.text = subtitle;
+            cell.detailTextLabel.numberOfLines = 0;
+            cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+        } else {
+            cell.detailTextLabel.text = nil; // 复用 cell 清副标题残留
+            cell.detailTextLabel.numberOfLines = 1;
+        }
     }
     cell.textLabel.textColor = [UIColor labelColor];
     cell.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
@@ -1091,6 +1114,7 @@ static const NSInteger kSBXLoopRepeat = 8;
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    sbxPrefsCache = nil; // 进页重读偏好,滚动中走缓存
     [self sbx_refreshAutoLockValues];
     UITableView *table = nil;
     if ([self respondsToSelector:@selector(table)]) {
