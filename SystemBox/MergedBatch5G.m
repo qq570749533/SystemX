@@ -197,7 +197,7 @@ static void MM5GBoardUpdateGestures(UIView *view, BOOL add) {
     id handler = MM5GBoardHandler();
     if (!handler) return;
     for (UIGestureRecognizer *g in [view.gestureRecognizers copy])
-        if (g.target == handler) [view removeGestureRecognizer:g];
+        if ([g valueForKey:@"target"] == handler) [view removeGestureRecognizer:g];
     if (!add) return;
     for (NSNumber *dir in @[@(UISwipeGestureRecognizerDirectionDown),
                             @(UISwipeGestureRecognizerDirectionUp)]) {

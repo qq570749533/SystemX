@@ -492,7 +492,7 @@ static void FInstallPopOut(void) {
 @interface MM5FBundleRow : UIControl
 @property (nonatomic, strong) UILabel *captionLabel;
 @property (nonatomic, strong) UILabel *valueLabel;
-@property (nonatomic, copy) NSString *copyValue;
+@property (nonatomic, copy) NSString *copiedValue;
 @end
 
 static void FStoreShowCopyFeedback(UIView *anchorView);
@@ -542,8 +542,8 @@ static void FStoreShowCopyFeedback(UIView *anchorView);
     [self setNeedsLayout];
 }
 - (void)copyTapped {
-    if (!self.copyValue.length) return;
-    [UIPasteboard generalPasteboard].string = self.copyValue;
+    if (!self.copiedValue.length) return;
+    [UIPasteboard generalPasteboard].string = self.copiedValue;
     FStoreShowCopyFeedback(self);
 }
 @end
@@ -910,7 +910,7 @@ static void FStoreLayoutCell(UIView *cell) {
         y = anchorBottom + 4;
     row.frame = CGRectMake(x, MAX(0, y), width, rowHeight);
     NSString *knownAdam = objc_getAssociatedObject(cell, kFStoreAdamKey);
-    if ([knownAdam isEqualToString:adamID] && row.copyValue.length)
+    if ([knownAdam isEqualToString:adamID] && row.copiedValue.length)
         return;
     objc_setAssociatedObject(cell, kFStoreAdamKey, adamID,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -918,7 +918,7 @@ static void FStoreLayoutCell(UIView *cell) {
         unsignedIntegerValue] + 1;
     objc_setAssociatedObject(cell, kFStoreGenKey, @(gen),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    row.copyValue = @"…";
+    row.copiedValue = @"…";
     row.userInteractionEnabled = NO;
     __weak UIView *weakCell = cell;
     FStoreLookup(adamID, ^(NSString *bundleID) {
@@ -931,7 +931,7 @@ static void FStoreLayoutCell(UIView *cell) {
             objc_getAssociatedObject(strongCell, kFStoreRowKey);
         if (!currentRow) return;
         if (bundleID.length) {
-            currentRow.copyValue = bundleID;
+            currentRow.copiedValue = bundleID;
             currentRow.userInteractionEnabled = YES;
             currentRow.hidden = NO;
         } else {

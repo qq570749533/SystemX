@@ -602,8 +602,6 @@ static UIView *MM5EMakeGlowView(CGRect frame) {
     for (int i = 0; i < 2; i++) {
         CAGradientLayer *gradient = [CAGradientLayer layer];
         gradient.frame = glow.bounds;
-        gradient.autoresizingMask =
-            kCALayerWidthSizable | kCALayerHeightSizable;
         NSMutableArray *cgColors = [NSMutableArray array];
         for (UIColor *color in MM5EGlowColors())
             [cgColors addObject:(id)color.CGColor];
