@@ -1239,6 +1239,7 @@ static void B3InstallSwipeAway(void) {
 #pragma mark - 入口
 
 void MMInstallBatch3(void) {
+    if (SBXIsGuardedFamily()) return;
     // 幂等:各 install 内部 swizzle/observer 均防重;gate 关时 hook
     // 仍装但走原逻辑(AppBadge 移除胶囊/滑动关闭恢复),以便热开关。
     B3InstallAppBadge();
@@ -1248,6 +1249,7 @@ void MMInstallBatch3(void) {
 }
 
 void MMInstallBatch3Ctor(void) {
+    if (SBXIsGuardedFamily()) return;
     MMGateInit();
     MMInstallBatch3();
     // 私有类可能晚加载(MediaRemoteUI/通知类),有限重试补装。

@@ -2,6 +2,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <notify.h>
+extern BOOL SBXIsGuardedFamily(void);
 
 // 第三方输入法优先 1.0.6
 //
@@ -196,10 +197,7 @@ __attribute__((constructor)) static void KBDefaultInit(void) {
     // 合并后主 dylib 也注入 replayd:本模块在守护进程不装,只跑 RecordReplay
     if ([[NSProcessInfo processInfo].processName isEqualToString:@"replayd"]) return;
     // 微信保打开优先:键盘观察/预置在微信内停装(卡住不动排查)。
-    if ([[NSBundle mainBundle].bundleIdentifier
-            isEqualToString:@"com.tencent.xin"] ||
-        [[NSBundle mainBundle].bundleIdentifier
-            isEqualToString:@"com.tencent.mqq"] || [[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
+    if (SBXIsGuardedFamily()) return;
     @autoreleasepool {
         // 弹出时记录安全输入状态，收起时据此跳过
         [[NSNotificationCenter defaultCenter] addObserverForName:UIKeyboardWillShowNotification

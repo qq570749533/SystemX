@@ -201,17 +201,32 @@ double MMNumber(NSString *key) {
     return r;
 }
 
+// 微信主进程只装两项:静音五 C 函数(开才装)+WXNoInterrupt
+// (开才装),各入口内读单键 gate。appex 不装任何一项。
+static void MMInstallWeChatOnly(void) {
+    if (![MMBundleID() isEqualToString:@"com.tencent.xin"]) return;
+    @try { if (MMInstallMore2) MMInstallMore2(); }
+    @catch (__unused NSException *e) {}
+    @try { MMInstallBatch5D(); } @catch (__unused NSException *e) {}
+}
+static void MMWeChatPrefsChanged(CFNotificationCenterRef c, void *o,
+                                 CFStringRef n, const void *obj,
+                                 CFDictionaryRef u) {
+    // 轻回调:只重读两单键 gate 并补装/更新缓存,不全量 reload
+    dispatch_async(dispatch_get_main_queue(), ^{
+        MMInstallWeChatOnly();
+    });
+}
 static void MMCallOptionalInstalls(void) {
-    if ([MMBundleID() isEqualToString:@"com.tencent.mqq"] || [MMBundleID() isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return; // QQ保打开:整批不装
+    if (SBXIsBlockedFamily()) return; // QQ/抖音族(含 appex/musically)整批不装
     // 微信保打开:只装微信静音(More2 分流)+WXNoInterrupt(5D 内分流),
     // 其余批次全跳过(全量 hook 致微信打开卡死,用户实证)。
     // 逐批次异常隔离:一处抛异常不拖死后续全部批次。
     void (^safe)(void (^)(void)) = ^(void (^block)(void)) {
         @try { block(); } @catch (__unused NSException *e) {}
     };
-    if ([MMBundleID() isEqualToString:@"com.tencent.xin"]) {
-        if (MMInstallMore2) safe(^{ MMInstallMore2(); });
-        safe(^{ MMInstallBatch5D(); });
+    if (SBXIsWeChatFamily()) {
+        MMInstallWeChatOnly(); // appex 在其内直接 return
         return;
     }
     if (MMInstallMore2) safe(^{ MMInstallMore2(); });
@@ -238,7 +253,7 @@ static void MMPrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n,
                    });
 }
 void MMGateInit(void) {
-    if ([MMBundleID() isEqualToString:@"com.tencent.mqq"] || [MMBundleID() isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return; // QQ保打开:不注册回调/补装
+    if (SBXIsGuardedFamily()) return; // 微信/QQ/抖音族:不全量 reload/不注册全量回调
     MMReloadGates();
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -284,6 +299,57 @@ BOOL MMAddMethod(Class cls, SEL sel, IMP imp, const char *types) {
 }
 NSString *MMBundleID(void) {
     return [NSBundle mainBundle].bundleIdentifier ?: @"";
+}
+
+static NSString *SBXProcessBundleID(void) {
+    static NSString *bundleID;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        bundleID = [[NSBundle mainBundle].bundleIdentifier copy] ?: @"";
+    });
+    return bundleID;
+}
+static BOOL SBXBundleIDIsFamily(NSString *bundleID, NSString *base) {
+    return [bundleID isEqualToString:base] ||
+        [bundleID hasPrefix:[base stringByAppendingString:@"."]];
+}
+BOOL SBXIsWeChatFamily(void) {
+    return SBXBundleIDIsFamily(SBXProcessBundleID(),
+                               @"com.tencent.xin");
+}
+BOOL SBXIsBlockedFamily(void) {
+    NSString *bundleID = SBXProcessBundleID();
+    return SBXBundleIDIsFamily(bundleID, @"com.tencent.mqq") ||
+        SBXBundleIDIsFamily(bundleID, @"com.ss.iphone.ugc.Aweme") ||
+        SBXBundleIDIsFamily(bundleID, @"com.ss.iphone.ugc.Ame") ||
+        SBXBundleIDIsFamily(bundleID, @"com.zhiliaoapp.musically");
+}
+BOOL SBXIsGuardedFamily(void) {
+    return SBXIsWeChatFamily() || SBXIsBlockedFamily();
+}
+BOOL SBXGateStateOn(NSString *key, BOOL defaultOn) {
+    static NSMutableDictionary<NSString *, NSNumber *> *tokens;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ tokens = [NSMutableDictionary dictionary]; });
+    int token = -1;
+    @synchronized (tokens) {
+        token = tokens[key] ? tokens[key].intValue : -1;
+        if (token == -1) {
+            NSString *name = [@"com.systembox.gate."
+                stringByAppendingString:key];
+            if (notify_register_check(name.UTF8String, &token) !=
+                    NOTIFY_STATUS_OK)
+                token = -1;
+            if (token != -1) tokens[key] = @(token);
+        }
+    }
+    uint64_t state = 0;
+    if (token != -1 &&
+        notify_get_state(token, &state) == NOTIFY_STATUS_OK) {
+        if (state == 1) return NO;
+        if (state == 2) return YES;
+    }
+    return defaultOn;
 }
 static id MMCall(id obj, SEL sel) {
     return (obj && [obj respondsToSelector:sel])
@@ -1795,8 +1861,7 @@ static void MMInstallQuickApps(void) {
 
 static void MMInstallAll(void) {
     NSString *bundleID = MMBundleID();
-    if (([bundleID isEqualToString:@"com.tencent.mqq"] || [bundleID isEqualToString:@"com.ss.iphone.ugc.Aweme"])) return; // QQ保打开
-    if ([bundleID isEqualToString:@"com.tencent.xin"]) return;
+    if (SBXIsGuardedFamily()) return; // 微信/QQ/抖音族整批不装
     if (MMIsSpringBoard()) {
         MMInstallAutoScroll(); // 原版 UIKit filter 含桌面
         MMInstallMoreLines();
@@ -1819,14 +1884,27 @@ static void MMInstallAll(void) {
         MMInstallAVPiP();
 }
 __attribute__((constructor)) static void MMInit(void) {
-    // 合并后主 dylib 也注入 replayd:本模块在守护进程不装,只跑 RecordReplay
-    if (([[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.tencent.mqq"] || [[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.ss.iphone.ugc.Aweme"])) return; // QQ保打开
+    if (SBXIsBlockedFamily()) return; // QQ/抖音族整包不装
     if ([[NSProcessInfo processInfo].processName isEqualToString:@"replayd"]) return;
+    if (SBXIsWeChatFamily()) {
+        // 微信 ctor 轻量化:只读两单键 gate 装两项,零文件扫描/
+        // 零 CFPreferences 同步/零重试/零全量 prefschanged;
+        // appex 不装。开关热切换靠轻回调重读两 gate。
+        if ([MMBundleID() isEqualToString:@"com.tencent.xin"]) {
+            @autoreleasepool {
+                MMInstallWeChatOnly();
+                CFNotificationCenterAddObserver(
+                    CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+                    MMWeChatPrefsChanged,
+                    CFSTR("com.systembox.prefschanged"), NULL,
+                    CFNotificationSuspensionBehaviorDeliverImmediately);
+            }
+        }
+        return;
+    }
     @autoreleasepool {
         MMGateInit();
-        if (![MMBundleID() isEqualToString:@"com.tencent.xin"]) {
-            MMInstallBatch1Ctor(); MMInstallBatch3Ctor();
-        }
+        MMInstallBatch1Ctor(); MMInstallBatch3Ctor();
         MMInstallBatch2Ctor(); MMInstallBatch4Ctor();
         MMInstallAll();
         MMCallOptionalInstalls();

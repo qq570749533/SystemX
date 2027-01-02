@@ -423,7 +423,8 @@ static BOOL MM2PauseOn(void) { return MMOn(@"cameraPauseEnabled"); }
 static BOOL MM2TorchOn(void) { return MMOn(@"cameraTorchEnabled"); }
 static BOOL MM2ElapsedOn(void) { return MMOn(@"cameraElapsedEnabled"); }
 static BOOL MM2ShutterMuteOn(void) { return MMOn(@"cameraShutterMuteEnabled"); }
-static BOOL MM2WeChatMuteOn(void) { return MMOn(@"cameraWeChatMuteEnabled"); }
+static volatile int mm2WeChatMuteCached = 1; // 默认开,install 时按单键 gate 更新
+static BOOL MM2WeChatMuteOn(void) { return mm2WeChatMuteCached != 0; }
 static BOOL MM2FSPhotoOutputOn(void) { return MMOn(@"cameraFullscreenPhotoOutputEnabled"); }
 static BOOL MM2Keep169PhotoOn(void) { return MMOn(@"cameraKeep169PhotoEnabled"); }
 static BOOL MM2Default169On(void) { return MMOn(@"cameraDefaultAspect169Enabled"); }
@@ -1757,6 +1758,9 @@ static BOOL MM2AVPlayerPlayAtTime(id self, SEL _cmd, double time) {
               (self, _cmd, time) : NO;
 }
 static void MM2InstallWeChatMute(void) {
+    mm2WeChatMuteCached =
+        SBXGateStateOn(@"cameraWeChatMuteEnabled", YES) ? 1 : 0;
+    if (!mm2WeChatMuteCached) return; // 开才装五 C 函数,关时钩直通
     // 微信进程只装拍照静音,不装相机增强钩子(原包过滤器漏微信,
     // 此处按原版代码意图补注入,进程判定隔离其他功能)。
     // CI166 微信仍闪退(ips 与旧版同一 preparePhotoSettings 异常):
@@ -3791,6 +3795,9 @@ static void MM2InstallResumeRec(void) {
 // gate 变化回调与 ctor 延迟重试会再进来补装。hook 内实时判开关,
 // 故开关切换无需重装。
 void MMInstallMore2(void) {
+    if (SBXIsBlockedFamily()) return;
+    if (SBXIsWeChatFamily() &&
+        ![MMBundleID() isEqualToString:@"com.tencent.xin"]) return;
     NSString *bundleID = MMBundleID() ?: [NSBundle mainBundle].bundleIdentifier;
     if ([bundleID isEqualToString:@"com.apple.springboard"]) {
         MM2InstallTVLock();
@@ -3804,7 +3811,8 @@ void MMInstallMore2(void) {
 }
 
 __attribute__((constructor)) static void MM2Init(void) {
-    if (([[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.tencent.mqq"] || [[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.ss.iphone.ugc.Aweme"])) return; // QQ保打开
+    // 微信静音由 MMInit 微信轻路径统一装,此处不重复/不重试
+    if (SBXIsGuardedFamily()) return;
     if ([[NSProcessInfo processInfo].processName isEqualToString:@"replayd"]) return;
     @autoreleasepool {
         MMGateInit();

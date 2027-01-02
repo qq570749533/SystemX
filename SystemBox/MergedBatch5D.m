@@ -49,7 +49,13 @@ static NSString *const kB5DWX = @"wxNoInterruptEnabled";
 
 static BOOL B5DGradientOn(void) { return MMOnDefaultOff(kB5DGradient); }
 static BOOL B5DStayPutOn(void) { return MMOnDefaultOff(kB5DStayPut); }
-static BOOL B5DWXOn(void) { return MMOnDefaultOff(kB5DWX); }
+static volatile int b5dWXOnCachedEarly;
+static BOOL B5DWXOn(void) {
+    // 微信内只读缓存(单键 gate 在 install/轻回调时更新),不走全量门控
+    if ([MMBundleID() isEqualToString:@"com.tencent.xin"])
+        return b5dWXOnCachedEarly != 0;
+    return MMOnDefaultOff(kB5DWX);
+}
 
 #pragma mark - 通用工具
 
@@ -1152,9 +1158,6 @@ static void B5DInstallStayPutCore(void) {
     }
     B5DSPLoadConfig(); // 无条件 loadConfig:关时也须读配置供热开
     if (B5DStayPutOn()) {
-        NSLog(@"[StayPut] %@: %lu hooks, %lu blocked",
-              b5dSPProcessLabel, (unsigned long)b5dSPHooks.count,
-              (unsigned long)b5dSPBlocked.count);
         B5DSPWriteStatus(YES);
         b5dSPInitialized = YES;
     }
@@ -2591,7 +2594,8 @@ static void B5DWXRestoreOff(void) {
 static void B5DInstallWXWeChat(void) {
     if (!B5DIsWeChat()) return;
     B5DWXEnsureState();
-    b5dWXOnCached = B5DWXOn() ? 1 : 0;
+    b5dWXOnCached = SBXGateStateOn(kB5DWX, NO) ? 1 : 0;
+    b5dWXOnCachedEarly = b5dWXOnCached;
     // 对齐原版 ctor 同步安装:旧延迟2.5s致主线程顿挫且
     // 2.5s内通话未登记ownUUID被当外部通话封锁。微信内
     // 已隔离只装静音+本批,同步装。
@@ -2770,6 +2774,11 @@ static void B5DInstallWXSpringBoard(void) {
 #pragma mark - 安装入口
 
 void MMInstallBatch5D(void) {
+    if (SBXIsBlockedFamily()) return;
+    if (SBXIsWeChatFamily()) {
+        B5DInstallWXWeChat(); // 微信只装 WX(开才装),appex 内 return
+        return;
+    }
     B5DInstallGradient();
     B5DInstallStayPutCore();
     B5DInstallStayPutUI();

@@ -236,26 +236,6 @@
 			<key>systemImage</key>
 			<string>text.bubble</string>
 		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>键盘圆角与液态玻璃效果（磨砂玻璃背景、高光描边）。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.systembox</string>
-			<key>key</key>
-			<string>kbrcEnabled</string>
-			<key>label</key>
-			<string>键盘增强</string>
-			<key>systemImage</key>
-			<string>keyboard</string>
-		</dict>
 	</array>
 	<key>title</key>
 	<string>键盘与输入</string>

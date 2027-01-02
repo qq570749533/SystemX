@@ -18,6 +18,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <string.h>
+extern BOOL SBXIsGuardedFamily(void);
 
 // 系统军刀开关门控:读 com.systembox 域 oledKeyboardEnabled,通知更新
 static BOOL SBXFeatureEnabled = YES; // 原 OledKeyboard 无开关常开;沙盒读不到门控时默认开,显式关才关
@@ -424,10 +425,7 @@ __attribute__((constructor)) static void OKEntry(void) {
     // 合并后主 dylib 也注入 replayd:本模块在守护进程不装,只跑 RecordReplay
     if ([[NSProcessInfo processInfo].processName isEqualToString:@"replayd"]) return;
     // 微信保打开优先:OLED 键盘扫描/涂黑在微信内停装。
-    if ([[NSBundle mainBundle].bundleIdentifier
-            isEqualToString:@"com.tencent.xin"] ||
-        [[NSBundle mainBundle].bundleIdentifier
-            isEqualToString:@"com.tencent.mqq"] || [[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
+    if (SBXIsGuardedFamily()) return;
     // 已并入主 dylib(注入含 UIKit,同原版范围),其余进程不做门控
     SBXFeatureWatch();
     // 键盘类晚加载:每次键盘将出现时补装(幂等,已装跳过)

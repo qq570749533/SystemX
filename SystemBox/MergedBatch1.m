@@ -1212,12 +1212,14 @@ static void B1InstallNGC(void) {
 // 须把 MMInstallBatch1 加入回调(或在 MMInstallAll 里调用),开关切换
 // 才会即时生效;ctor 单独调用只保证启动时装上。两者都调安全(幂等)。
 void MMInstallBatch1(void) {
+    if (SBXIsGuardedFamily()) return;
     MMGateInit();
     B1InstallTouch();
     B1InstallStatusBar();
     B1InstallNGC();
 }
 void MMInstallBatch1Ctor(void) {
+    if (SBXIsGuardedFamily()) return;
     MMGateInit();
     // ctor 内不碰 UIKit/渲染(触摸轨迹 scale=0 渲染曾卡注销):
     // 安装移主队列异步,延迟重试兜底晚加载类。

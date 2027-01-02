@@ -13,6 +13,7 @@
 #import <string.h>
 #import <mach-o/dyld.h>
 #import <stdint.h>
+extern BOOL SBXIsGuardedFamily(void);
 
 #pragma mark - 门控(文件直读为准,notify gate 兜底)
 static NSArray<NSString *> *MTKeys(void) {
@@ -900,6 +901,7 @@ static void MTInstallRecordSB(void) {
 
 #pragma mark - 分流安装
 static void MTInstallAll(void) {
+    if (SBXIsGuardedFamily()) return;
     NSString *bundleID = [NSBundle mainBundle].bundleIdentifier;
     // chronod/WidgetRenderer 无分享菜单与文本光标,不装本文件模块
     if ([bundleID containsString:@"chronod"] ||
@@ -952,8 +954,7 @@ static void MTImageAdded(const struct mach_header *header, intptr_t slide) {
     });
 }
 __attribute__((constructor)) static void MTInit(void) {
-    if ([[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.tencent.xin"] ||
-        ([[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.tencent.mqq"] || [[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.ss.iphone.ugc.Aweme"])) return; // 微信/QQ保打开
+    if (SBXIsGuardedFamily()) return;
     // 合并后主 dylib 也注入 replayd:本模块在守护进程不装,只跑 RecordReplay
     if ([[NSProcessInfo processInfo].processName isEqualToString:@"replayd"]) return;
     @autoreleasepool {

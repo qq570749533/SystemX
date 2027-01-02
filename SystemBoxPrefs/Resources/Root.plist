@@ -46,7 +46,7 @@
 			<key>label</key>
 			<string>控制中心与状态栏</string>
 			<key>subtitle</key>
-			<string>29 个开关</string>
+			<string>24 个开关</string>
 			<key>systemImage</key>
 			<string>switch.2</string>
 		</dict>
@@ -175,36 +175,6 @@
 			<string>7 个开关</string>
 			<key>systemImage</key>
 			<string>record.circle.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>探针(复现后复制日志发回)</string>
-		</dict>
-		<dict>
-			<key>action</key>
-			<string>sbx_copyProbeLog:</string>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>label</key>
-			<string>复制探针日志</string>
-			<key>systemImage</key>
-			<string>doc.on.clipboard</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-		</dict>
-		<dict>
-			<key>action</key>
-			<string>sbx_clearProbeLog:</string>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>label</key>
-			<string>清空探针日志</string>
-			<key>systemImage</key>
-			<string>trash</string>
 		</dict>
 	</array>
 	<key>title</key>

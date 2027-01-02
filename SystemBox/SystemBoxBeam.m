@@ -21,7 +21,6 @@
 // 守卫:进程名 mediaserverd、机型白名单、dladdr 自身镜像校验、
 // ISP 符号存在才 MSHookFunction(dlsym),析构钩子同原版 D1/D2。
 #import <Foundation/Foundation.h>
-#import "SBXProbe.h"
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
 #import <mach/mach.h>
@@ -189,24 +188,12 @@ static BOOL SBBeamPeerIsClient(const uint8_t token[32]) {
         if (rc == 0) {
             BOOL ok = strcmp(bundle, "com.apple.springboard") == 0 ||
                       strcmp(bundle, "com.apple.Preferences") == 0;
-            SBXProbeLog(@"beam", [NSString stringWithFormat:
-                @"peer pid=%d via=csops-%s bundle=%s ok=%d",
-                (int)pid, via, bundle[0] ? bundle : "(empty)", ok]);
             return ok;
         }
-        SBXProbeLog(@"beam", [NSString stringWithFormat:
-            @"peer pid=%d via=csops-%s rc=%d errno=%d, pid fallback",
-            (int)pid, via, rc, errno]);
-    } else {
-        SBXProbeLog(@"beam", [NSString stringWithFormat:
-            @"peer pid=%d csops unavailable, pid fallback", (int)pid]);
     }
     const char *pidVia = "none";
     char name[64] = {0};
     BOOL ok = SBBeamPeerPidIsClient(pid, &pidVia, name, sizeof(name));
-    SBXProbeLog(@"beam", [NSString stringWithFormat:
-        @"peer pid=%d via=%s name=%s ok=%d",
-        (int)pid, pidVia, name[0] ? name : "(unknown)", ok]);
     return ok;
 }
 static void SBBeamReverseHeader(SBBeamPacket *packet) {
@@ -281,17 +268,7 @@ static int SBApplyBeamLocked(int gen, void *self,
         return origSetIndividual[gen] ?
             origSetIndividual[gen](self, a, b) : 0;
     int result = segmentFn[gen](self, a, 0, 0, count, levels, extra);
-    SBXProbeLog(@"beam", [NSString stringWithFormat:@"apply gen=%d width=%.3f count=%u levels=%u/%u/%u result=%d", gen, sbBeamWidth, count, count>0?levels[0]:0, count>1?levels[1]:0, count>2?levels[2]:0, result]);
     if (result == 0) sbBeamConfirmed = 1;
-    static volatile int logged;
-    if (!logged) {
-        logged = 1;
-        NSLog(@"[Flashlight18Beam] apply gen=%d a=%u b=0x%x "
-              @"width=%.3f count=%u levels=%u/%u/%u result=%d",
-              gen, a, b, sbBeamWidth, count,
-              count > 0 ? levels[0] : 0, count > 1 ? levels[1] : 0,
-              count > 2 ? levels[2] : 0, result);
-    }
     return result;
 }
 // wake 重申:op2 以捕获参数构造 segment;op3 调 orig 还原。
@@ -313,13 +290,6 @@ static int SBHookSetIndividualGen(int gen, void *self,
     sbCaptureB = b;
     sbCaptureGen = gen;
     sbCaptureValid = (self && b) ? 1 : 0;
-    static volatile int logged;
-    if (!logged) {
-        logged = 1;
-        NSLog(@"[Flashlight18Beam] Individual hit gen=%d a=%u "
-              @"b=0x%x active=%d width=%.3f",
-              gen, a, b, sbBeamActive, sbBeamWidth);
-    }
     int r;
     if (!sbBeamActive || (b & 0xff00ff00u) == 0)
         r = origSetIndividual[gen] ?
@@ -349,43 +319,19 @@ SB_GEN_HOOKS(0)
 SB_GEN_HOOKS(1)
 
 static void SBBeamHandleRequest(void) {
-    // handle-recv/reply 限频(前 20 次+每 50 次),拖动 op2
-    // 高频不刷爆 300 行探针;peer 拒绝/坏包/打开失败不限频
-    // (同内容探针自动去重)。
-    static volatile int handleCount;
-    int count = ++handleCount;
-    BOOL logHandle = count <= 20 || count % 50 == 0;
     NSString *path = SBBeamChannelPath();
     int fd = SBBeamOpenChannel();
     if (fd < 0) {
-        SBXProbeLog(@"beam", [NSString stringWithFormat:
-            @"handle open-failed path=%@ errno=%d", path, errno]);
         return;
     }
     SBBeamPacket packet;
     memset(&packet, 0, sizeof(packet));
     ssize_t readBytes = pread(fd, &packet, sizeof(packet), 0x40);
     if (readBytes != (ssize_t)sizeof(packet)) {
-        SBXProbeLog(@"beam", [NSString stringWithFormat:
-            @"handle short-read path=%@ bytes=%zd errno=%d",
-            path, readBytes, errno]);
         close(fd);
         return;
     }
-    // 校验前先记收到请求:旧版 handle 日志在 peer 校验之后,
-    // 校验全拒时永不出现,分不清没收到还是被拒。
-    SBBeamReverseHeader(&packet);
-    audit_token_t peerToken;
-    memcpy(&peerToken, packet.auditToken, sizeof(peerToken));
-    if (logHandle)
-        SBXProbeLog(@"beam", [NSString stringWithFormat:
-            @"handle-recv #%d path=%@ op=%u seq=%u width=%u "
-            @"magicOk=%d version=%u peerPid=%d",
-            count, path, packet.op, packet.sequence,
-            packet.widthMicro, packet.magic == 0x46313842,
-            packet.version, (int)peerToken.val[5]]);
     if (!SBBeamPeerIsClient(packet.auditToken)) {
-        SBXProbeLog(@"beam", @"handle peer-rejected (see peer line)");
         close(fd);
         return;
     }
@@ -393,7 +339,6 @@ static void SBBeamHandleRequest(void) {
         if (packet.magic == 0x46313842 && packet.version == 1 &&
             packet.sequence != 0 && packet.op >= 1 && packet.op <= 3 &&
             packet.widthMicro <= 1000000) {
-            SBXProbeLog(@"beam", [NSString stringWithFormat:@"handle op=%u width=%u captureValid=%d gen=%d active=%d confirmed=%d", packet.op, packet.widthMicro, sbCaptureValid, sbCaptureGen, sbBeamActive, sbBeamConfirmed]);
             pthread_mutex_lock(&sbBeamLock);
             switch (packet.op) {
                 case 2:
@@ -414,26 +359,13 @@ static void SBBeamHandleRequest(void) {
                 (uint32_t)lroundf(sbBeamWidth * 1000000.0f);
             packet.status = sbBeamConfirmed ? 4 : 5;
             pthread_mutex_unlock(&sbBeamLock);
-            uint32_t replyOp = packet.op;
             uint32_t replyStatus = packet.status;
             SBBeamOwnAuditToken(packet.auditToken);
             SBBeamReverseHeader(&packet);
             errno = 0;
             ssize_t wrote = pwrite(fd, &packet, sizeof(packet), 0x80);
-            int writeErrno = errno;
             if (wrote == (ssize_t)sizeof(packet))
                 notify_post("iya.banana.flashlight18/beam-reply");
-            if (logHandle || wrote != (ssize_t)sizeof(packet))
-                SBXProbeLog(@"beam", [NSString stringWithFormat:
-                    @"handle-reply #%d op=%u status=%u write=%zd "
-                    @"errno=%d",
-                    count, replyOp, replyStatus, wrote, writeErrno]);
-        } else {
-            SBXProbeLog(@"beam", [NSString stringWithFormat:
-                @"handle bad-header path=%@ op=%u seq=%u width=%u "
-                @"magicOk=%d version=%u",
-                path, packet.op, packet.sequence, packet.widthMicro,
-                packet.magic == 0x46313842, packet.version]);
         }
     }
     close(fd);
@@ -444,15 +376,6 @@ static void SBBeamInstall(void) {
     if (!SBBeamEligible() || !SBBeamSelfCheck()) return;
     if (!notifyRegistered) {
         notifyRegistered = YES;
-        char build[64] = {0};
-        size_t buildSize = sizeof(build);
-        sysctlbyname("kern.osversion", build, &buildSize, NULL, 0);
-        const char *csopsVia = "none";
-        SBBeamCsopsFnResolved(&csopsVia);
-        SBXProbeLog(@"beam", [NSString stringWithFormat:@"candidate=loaded eligible=%d selfCheck=%d channel=%@ csops=%s", SBBeamEligible(), SBBeamSelfCheck(), SBBeamChannelPath(), csopsVia]);
-        NSLog(@"[Flashlight18Beam] candidate=loaded build=%s; "
-              @"awaiting active beam client",
-              build[0] ? build : "unknown");
         dispatch_queue_t queue =
             dispatch_queue_create("iya.banana.flashlight18.media",
                                   DISPATCH_QUEUE_SERIAL);
@@ -484,7 +407,6 @@ static void SBBeamInstall(void) {
                  generation);
         void *handle = dlopen(path, RTLD_LAZY | RTLD_NOLOAD);
         if (!handle) continue;
-        NSLog(@"[Flashlight18Beam] hooking loaded H%dISP", generation);
         char symbol[160];
         void *fn;
         void *hooksInd[2] = {(void *)SBHookSetIndividual0,
@@ -521,10 +443,6 @@ static void SBBeamInstall(void) {
                  "_ZN6H%dISP12H%dISPDevice24SetSegmentTorchLEDLevelsEjhhhPKtPKy",
                  generation, generation);
         segmentFn[i] = (SBSetSegmentFn)dlsym(handle, symbol);
-        NSLog(@"[Flashlight18Beam] H%d installed ind=%p seg=%p "
-              @"dis=%p close=%p", generation,
-              (void *)origSetIndividual[i], (void *)segmentFn[i],
-              (void *)origDisableTorch[i], (void *)origISPClose[i]);
     }
 }
 

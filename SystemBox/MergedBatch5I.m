@@ -105,7 +105,6 @@
 //    32 字节 audit token)、宽度 micro(0..1000000)、
 //    op/status 状态码与原版一致。
 #import <Foundation/Foundation.h>
-#import "SBXProbe.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
@@ -667,25 +666,13 @@ static BOOL MM5IBeamPeerIsMediaServer(const uint8_t token[32]) {
         int rc = fn(0, 11, bundle, sizeof(bundle), &peer);
         if (rc == 0) {
             BOOL ok = strcmp(bundle, "com.apple.mediaserverd") == 0;
-            SBXProbeLog(@"flashlight", [NSString stringWithFormat:
-                @"peer pid=%d via=csops-%s bundle=%s ok=%d",
-                (int)pid, via, bundle[0] ? bundle : "(empty)", ok]);
             return ok;
         }
-        SBXProbeLog(@"flashlight", [NSString stringWithFormat:
-            @"peer pid=%d via=csops-%s rc=%d errno=%d, pid fallback",
-            (int)pid, via, rc, errno]);
-    } else {
-        SBXProbeLog(@"flashlight", [NSString stringWithFormat:
-            @"peer pid=%d csops unavailable, pid fallback", (int)pid]);
     }
     const char *pidVia = "none";
     char name[64] = {0};
     BOOL ok = MM5IBeamPeerPidIsMediaServer(pid, &pidVia, name,
                                            sizeof(name));
-    SBXProbeLog(@"flashlight", [NSString stringWithFormat:
-        @"peer pid=%d via=%s name=%s ok=%d",
-        (int)pid, pidVia, name[0] ? name : "(unknown)", ok]);
     return ok;
 }
 static void MM5IBeamReverseHeader(MM5IBeamPacket *packet) {
@@ -699,7 +686,7 @@ static BOOL MM5IBeamExchange(MM5IBeamPacket *packet,
                              const char **reason) {
     // reason 区分失败环节:lock-busy/open-failed/token-failed/
     // write-failed/timeout-no-reply(服务端没回)/peer-rejected
-    // (回了但本端校验拒)/reply-mismatch,探针 exchange 行带出。
+    // (回了但本端校验拒)/reply-mismatch。
     if (reason) *reason = "unknown";
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
     if (pthread_mutex_trylock(&lock) != 0) {
@@ -708,10 +695,6 @@ static BOOL MM5IBeamExchange(MM5IBeamPacket *packet,
     }
     BOOL ok = NO;
     BOOL sawPeerReject = NO, sawMismatch = NO;
-    // channel 路径与服务端 candidate/handle-recv 行对照,
-    // 两端路径不一致一眼可见(同内容探针自动去重,只记一次)。
-    SBXProbeLog(@"flashlight", [NSString stringWithFormat:
-        @"channel path=%@", MM5IBeamChannelPath()]);
     int fd = MM5IBeamOpenChannel(YES);
     int token = 0;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
@@ -895,17 +878,7 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
         packet.op = op;
         packet.widthMicro =
             (uint32_t)lroundf(MM5IClampF(width, 0, 1) * 1000000.0f);
-        const char *reason = "unknown";
-        BOOL ok = MM5IBeamExchange(&packet, &reason);
-        // 拖动 op2 成功日志限频 4Hz:每帧一条会让探针队列对
-        // 300 行数组做 CFPreferences 全量同步,与宽度下发抢
-        // cfprefsd;失败与 op1/op3 不限频,诊断信息不丢。
-        static NSTimeInterval lastWidthLogAt;
-        NSTimeInterval logNow = CFAbsoluteTimeGetCurrent();
-        if (!ok || op != 2 || logNow - lastWidthLogAt > 0.25) {
-            if (op == 2) lastWidthLogAt = logNow;
-            SBXProbeLog(@"flashlight", [NSString stringWithFormat:@"exchange op=%u ok=%d status=%u width=%u reason=%s", op, ok, packet.status, packet.widthMicro, ok ? "ok" : reason]);
-        }
+        BOOL ok = MM5IBeamExchange(&packet, NULL);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (completion) completion(ok, packet);
         });
@@ -1036,7 +1009,7 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
     NSTimeInterval now = CFAbsoluteTimeGetCurrent();
     // 单飞(_widthInFlight)+pending 最新值合并已是主限流:
     // 交换往返多长,下发就多快,中间值不排队。此处只留
-    // ~60Hz 上限防往返极快时刷爆 segment 硬件/探针;旧
+    // ~60Hz 上限防往返极快时刷爆 segment 硬件;旧
     // 30ms(33Hz)叠加往返与主线程 completion,拖动明显
     // 一格一格跟不上手指。
     NSTimeInterval delay = 0.016 - (now - _lastWidthSent);
@@ -1058,16 +1031,6 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
     [_backend refresh];
     if (!_available || _backend.level <= 0 || !_backend.available ||
         _backend.overheated) {
-        // 同状态只记一次,pending 变化不刷爆探针。
-        static int lastDeferKey = -1;
-        int deferKey = (_available ? 1 : 0) |
-                       (_backend.level > 0 ? 2 : 0) |
-                       (_backend.available ? 4 : 0) |
-                       (_backend.overheated ? 8 : 0);
-        if (deferKey != lastDeferKey) {
-            lastDeferKey = deferKey;
-            SBXProbeLog(@"flashlight", [NSString stringWithFormat:@"scheduleWidth deferred avail=%d level=%.3f backendAvail=%d over=%d pending=%.3f", _available, _backend.level, _backend.available, _backend.overheated, _pendingWidth]);
-        }
         // defer 不只是保留 pending:通道未 available 时主动
         // 触发 refresh 重试链(重置重试计数),refresh 成功后
         // completion 里 scheduleWidth 补发,不等下一次拖动/
@@ -1267,7 +1230,6 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
         ![cls instancesRespondToSelector:publishedSel] ||
         ![cls instancesRespondToSelector:setStateSel] ||
         ![cls instancesRespondToSelector:setStateLayerSel]) {
-        SBXProbeLog(@"flashlight", [NSString stringWithFormat:@"ca unavailable cls=%@ url=%@", cls, url.path]);
         NSLog(@"[Flashlight18] Artwork unavailable: package");
         return;
     }
@@ -1299,7 +1261,6 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
     _packageView.userInteractionEnabled = NO;
     [self addSubview:_packageView];
     _ready = YES;
-    SBXProbeLog(@"flashlight", [NSString stringWithFormat:@"ca ready url=%@ layers=%lu", url.path, (unsigned long)layers.count]);
     SEL stateSel = NSSelectorFromString(@"setState:animated:");
     ((void (*)(id, SEL, id, BOOL))objc_msgSend)(_packageView, stateSel,
                                                 @"State 0", NO);
@@ -2560,8 +2521,6 @@ static BOOL MM5IParsePercentage(NSString *text, float *out) {
         [self syncState];
     };
     if (_nativePresentation) {
-        NSLog(@"[Flashlight18] Native aperture presentation selected; "
-              @"no floating window created.");
         [self observeSettingsAndScreen];
         [self syncState];
         return;
@@ -4005,9 +3964,6 @@ static void MM5IInstallNativeIslandHooks(void) {
     }
     // 次类未就绪不置 flag:已装部分幂等,重复调用补齐剩余。
     if (apertureVC) installed = YES;
-    NSLog(@"[Flashlight18] Native aperture hooks: insets=%d layout=%d "
-          @"mode=%d",
-          insetsOK, layoutOK, modeOK);
 }
 
 static void MM5IInstallStateHooks(void) {
@@ -4048,9 +4004,6 @@ static void MM5IInstallStateHooks(void) {
                   &origContainsAnyContent);
     // 次类未就绪不置 flag:已装部分幂等,重复调用补齐剩余。
     if (container && aperture) installed = YES;
-    NSLog(@"[Flashlight18] Native level hook=%d. Beam trial on by "
-          @"default; media readiness checked separately.",
-          origPostLevel != NULL);
 }
 
 #pragma mark - mediaserverd 光束段
@@ -4060,6 +4013,7 @@ static void MM5IInstallStateHooks(void) {
 #pragma mark - 安装入口
 
 void MMInstallBatch5I(void) {
+    if (SBXIsGuardedFamily()) return;
     if (MM5IIsMediaServer()) return; // 光束守护在 SystemBoxBeam
     if (!MM5IIsSpringBoard()) return;
     // hook 只装一次且关时走原 IMP;开关变化靠每次调用本函数
@@ -4068,7 +4022,7 @@ void MMInstallBatch5I(void) {
     MM5IInstallNativeIslandHooks();
     if (MM5IOn()) {
         // ctor 阶段 UIApplication/UIScreen 未就绪,start 建窗会
-        // 断言崩(同 DynamicX CI #195);未就绪延迟重试补装。
+        // 断言崩(同 CI #195);未就绪延迟重试补装。
         UIApplication *app = [UIApplication sharedApplication];
         if (!app || app.windows.count == 0) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,

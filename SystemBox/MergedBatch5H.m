@@ -79,7 +79,6 @@
 // SBRecordingIndicatorView 加属性方法;通知观察者为本文件
 // handler 对象而非 VC 本身新增 ir_* 方法。
 #import <Foundation/Foundation.h>
-#import "SBXProbe.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
@@ -697,19 +696,13 @@ static __weak UILabel *hIndCandidateLabel;
 static NSTimeInterval hIndCandidateSince;
 static NSTimeInterval hIndBoundaryRejectedSince;
 static NSTimeInterval hIndBoundaryLastCompute;
-static CGFloat hIndBoundaryLastRejectLog; // 探针去重
-static void HIndBoundaryAccept(CGFloat x, UILabel *label,
-                               const char *why) {
-    CGFloat old = hIndBoundaryCache;
+static void HIndBoundaryAccept(CGFloat x, UILabel *label) {
     hIndBoundaryCache = x;
     hIndBoundaryLabel = label;
     hIndBoundaryCandidate = 0;
     hIndCandidateLabel = nil;
     hIndCandidateSince = 0;
     hIndBoundaryRejectedSince = 0;
-    if (fabs(old - x) > 0.5)
-        SBXProbeLog(@"indicators", [NSString stringWithFormat:
-            @"boundary accept %.1f->%.1f %s", old, x, why]);
 }
 static CGFloat HIndStableBoundaryX(UIView *hostView) {
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
@@ -731,7 +724,7 @@ static CGFloat HIndStableBoundaryX(UIView *hostView) {
     if (sane && hIndBoundaryCache > 0 &&
         fabs(raw - hIndBoundaryCache) <= 12.0) {
         // 小漂移(9->10 时等)直接跟随
-        HIndBoundaryAccept(raw, label, "small-delta");
+        HIndBoundaryAccept(raw, label);
         return hIndBoundaryCache;
     }
     // 大跳变/域外/首次:先作候选待确认,不动缓存
@@ -747,24 +740,12 @@ static CGFloat HIndStableBoundaryX(UIView *hostView) {
     BOOL labelChanged = (label != hIndBoundaryLabel);
     if (sane && now - hIndCandidateSince >= 1.0 &&
         (hIndBoundaryCache == 0 || labelChanged)) {
-        HIndBoundaryAccept(raw, label,
-            hIndBoundaryCache == 0 ? "first-confirmed"
-                                   : "new-label-confirmed");
+        HIndBoundaryAccept(raw, label);
         return hIndBoundaryCache;
-    }
-    if (fabs(raw - hIndBoundaryLastRejectLog) > 1.0) {
-        hIndBoundaryLastRejectLog = raw;
-        SBXProbeLog(@"indicators", [NSString stringWithFormat:
-            @"boundary reject raw=%.1f cache=%.1f sane=%d "
-             "labelChanged=%d",
-            raw, hIndBoundaryCache, sane, labelChanged]);
     }
     if (now - hIndBoundaryRejectedSince >= 5.0) {
         // 持续对不上:当前标签多半误认,失效它下轮重搜;
         // 缓存不动圆点不跳。重置计时,下次失效至少 5s 后。
-        SBXProbeLog(@"indicators", [NSString stringWithFormat:
-            @"boundary invalidate label raw=%.1f cache=%.1f",
-            raw, hIndBoundaryCache]);
         hIndTimeLabel = nil;
         hIndBoundaryCandidate = 0;
         hIndCandidateLabel = nil;
@@ -792,18 +773,6 @@ static void HIndUpdateCenterConstants(void) {
     // 决定,offset 为整行常量,不随 active 数变化。
     const CGFloat fixedCenterMult = (HIndCount + 1) / 2.0; // 4.5
     const CGFloat rowOffsetX = 5.0; // 整行右移 5pt(用户:再往左一点点)
-    static CGFloat lastLoggedBoundary;
-    static NSInteger lastLoggedActive = -1;
-    if (fabs(boundaryX - lastLoggedBoundary) > 0.5 ||
-        activeCount != lastLoggedActive) {
-        lastLoggedBoundary = boundaryX;
-        lastLoggedActive = activeCount;
-        SBXProbeLog(@"indicators", [NSString stringWithFormat:
-            @"boundary=%.1f offset=%.1f center=%.1f active=%ld "
-             "y=3.8 fixedSlots=1",
-            boundaryX, rowOffsetX, boundaryX + rowOffsetX,
-            (long)activeCount]);
-    }
     for (NSInteger i = 0; i < HIndCount; i++) {
         UIView *dot = hIndDots[i];
         if (!dot) continue;
@@ -1466,6 +1435,7 @@ static void HInstallCowbell(void) {
 #pragma mark - 入口(幂等,无 ctor)
 
 void MMInstallBatch5H(void) {
+    if (SBXIsGuardedFamily()) return;
     MMGateInit();
     if (!HIsSpringBoard()) return;
     HInstallIndicators();

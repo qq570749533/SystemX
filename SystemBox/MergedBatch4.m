@@ -856,6 +856,7 @@ static void MM4InstallExplosiveIcons(void) {
 // 幂等:各段 MMSwizzle/MMAddMethod 本身幂等;按 bundleID 分流,
 // 同一进程只装对应段。prefschanged 与 ctor 延迟重试可反复调用。
 void MMInstallBatch4(void) {
+    if (SBXIsGuardedFamily()) return;
     NSString *bundleID = MMBundleID();
     if ([bundleID isEqualToString:@"com.apple.Preferences"]) {
         MM4InstallPowerSettings();

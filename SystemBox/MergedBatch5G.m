@@ -46,7 +46,6 @@
 //    AWETabBarPlusButton / AWETabBarGeneralPlusButton /
 //    AWENormalModeTabBarGeneralPlusButton 的类方法 +button 返回 nil。
 #import <Foundation/Foundation.h>
-#import "SBXProbe.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -961,16 +960,12 @@ static BOOL MM5GAppLockHandleItem(id item, id iconView) {
     if (![type isEqualToString:@"com.p2kdev.applock.toggleProtection"])
         return NO;
     NSString *bundleID = MM5GAppLockBundleIDForIconView(iconView);
-    SBXProbeLog(@"applock", [NSString stringWithFormat:@"handleItem bid=%@ protected=%d", bundleID, MM5GAppLockIsProtected(bundleID)]);
     if (MM5GAppLockExempt(bundleID)) return YES;
     MM5GAppLockToggle(bundleID);
     return YES;
 }
-// 探针递增序号:should/activate/install 共用,看触发先后与双触发。
-static NSUInteger mm5gAppLockProbeSeq;
 static IMP mm5gOrigShouldActivate;
 static BOOL MM5GShouldActivate(id self, SEL _cmd, id item, NSInteger index) {
-    SBXProbeLog(@"applock", [NSString stringWithFormat:@"#%lu shouldActivate type=%@ bid=%@ index=%ld", (unsigned long)++mm5gAppLockProbeSeq, MM5GString(item, @selector(type)), MM5GAppLockBundleIDForIconView(self), (long)index]);
     if (MM5GAppLockHandleItem(item, self)) return NO;
     return mm5gOrigShouldActivate
         ? ((BOOL (*)(id, SEL, id, NSInteger))mm5gOrigShouldActivate)(
@@ -981,7 +976,6 @@ static IMP mm5gOrigControllerShouldActivate;
 static BOOL MM5GControllerShouldActivate(id self, SEL _cmd, id manager,
                                         id item, NSInteger index,
                                         id iconView) {
-    SBXProbeLog(@"applock", [NSString stringWithFormat:@"#%lu controllerShouldActivate type=%@ bid=%@ index=%ld", (unsigned long)++mm5gAppLockProbeSeq, MM5GString(item, @selector(type)), MM5GAppLockBundleIDForIconView(iconView), (long)index]);
     if (MM5GAppLockHandleItem(item, iconView)) return NO;
     return mm5gOrigControllerShouldActivate
         ? ((BOOL (*)(id, SEL, id, id, NSInteger, id))
@@ -994,12 +988,10 @@ static void MM5GAppLockToggle(NSString *bundleID) {
     static NSString *lastBid; static NSTimeInterval lastTime;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if ([lastBid isEqualToString:bundleID] && now - lastTime < 0.8) {
-        SBXProbeLog(@"applock", [NSString stringWithFormat:@"toggle dedupe bid=%@", bundleID]);
         return;
     }
     lastBid = [bundleID copy]; lastTime = now;
     BOOL protectedApp = MM5GAppLockIsProtected(bundleID);
-    SBXProbeLog(@"applock", [NSString stringWithFormat:@"toggle bid=%@ protected=%d", bundleID, protectedApp]);
     void (^toggle)(void) = ^{
         MM5GAppLockSetProtected(bundleID, !protectedApp);
         if (!protectedApp) [MM5GAppLockUnlocked() removeObject:bundleID];
@@ -1015,7 +1007,6 @@ static void MM5GAppLockToggle(NSString *bundleID) {
 static IMP mm5gOrigManagerShouldActivate;
 static BOOL MM5GManagerShouldActivate(id self, SEL _cmd, id iconView, id item, NSInteger index) {
     // 文件夹内长按走 SBHIconManager delegate(桌面走 SBIconController,已有效不碰)
-    SBXProbeLog(@"applock", [NSString stringWithFormat:@"managerShouldActivate type=%@ bid=%@", MM5GString(item, @selector(type)), MM5GAppLockBundleIDForIconView(iconView)]);
     if (MM5GAppLockHandleItem(item, iconView)) return NO;
     return mm5gOrigManagerShouldActivate
         ? ((BOOL (*)(id, SEL, id, id, NSInteger))mm5gOrigManagerShouldActivate)(self, _cmd, iconView, item, index)
@@ -1033,7 +1024,6 @@ static void MM5GActivateShortcut(id self, SEL _cmd, id shortcut,
     NSString *type = MM5GString(shortcut, @selector(type));
     NSString *resolved = bundleID.length ? bundleID
         : MM5GAppLockBundleIDForIconView(iconView);
-    SBXProbeLog(@"applock", [NSString stringWithFormat:@"#%lu activateShortcut type=%@ bid=%@ resolved=%@ location=%@", (unsigned long)++mm5gAppLockProbeSeq, type, bundleID, resolved, MM5GString(iconView, @selector(location))]);
     if (MM5GAppLockOn() &&
         [type isEqualToString:@"com.p2kdev.applock.toggleProtection"] &&
         !MM5GAppLockExempt(resolved)) {
@@ -1166,38 +1156,37 @@ static void MM5GAppDidExit(id self, SEL _cmd, id context) {
     if (mm5gOrigAppDidExit)
         ((void (*)(id, SEL, id))mm5gOrigAppDidExit)(self, _cmd, context);
 }
-// 记录每个 MMSwizzle 返回值(1=已装/本次装上,0=类或方法缺失)。
-static void MM5GAppLockSwizzleProbe(NSString *name, BOOL ok) {
-    SBXProbeLog(@"applock", [NSString stringWithFormat:@"#%lu install %@=%d", (unsigned long)++mm5gAppLockProbeSeq, name, ok]);
+static void MM5GAppLockNoteSwizzle(NSString *name, BOOL ok) {
+    (void)name; (void)ok;
 }
 static void MM5GInstallAppLock(void) {
     Class iconView = objc_getClass("SBIconView");
     if (iconView) {
-        MM5GAppLockSwizzleProbe(@"SBIconView.applicationShortcutItems",
+        MM5GAppLockNoteSwizzle(@"SBIconView.applicationShortcutItems",
             MMSwizzle(iconView, @selector(applicationShortcutItems),
                   (IMP)MM5GShortcutItems, &mm5gOrigShortcutItems));
         // 原版 hook 的是类方法:必须装在 metaclass 上,装实例
         // 类永远触发不了(长按开关保护失效根因)。
-        MM5GAppLockSwizzleProbe(@"+SBIconView.activateShortcut:withBundleIdentifier:forIconView:",
+        MM5GAppLockNoteSwizzle(@"+SBIconView.activateShortcut:withBundleIdentifier:forIconView:",
             MMSwizzle(object_getClass(iconView),
                   @selector(activateShortcut:withBundleIdentifier:forIconView:),
                   (IMP)MM5GActivateShortcut, &mm5gOrigActivateShortcut));
-        MM5GAppLockSwizzleProbe(@"SBIconView.setApplicationShortcutItems:",
+        MM5GAppLockNoteSwizzle(@"SBIconView.setApplicationShortcutItems:",
             MMSwizzle(iconView, @selector(setApplicationShortcutItems:),
                   (IMP)MM5GSetShortcutItems, &mm5gOrigSetShortcutItems));
-        MM5GAppLockSwizzleProbe(@"SBIconView.shouldActivateApplicationShortcutItem:atIndex:",
+        MM5GAppLockNoteSwizzle(@"SBIconView.shouldActivateApplicationShortcutItem:atIndex:",
             MMSwizzle(iconView,
                   @selector(shouldActivateApplicationShortcutItem:atIndex:),
                   (IMP)MM5GShouldActivate, &mm5gOrigShouldActivate));
     }
     Class iconController = objc_getClass("SBIconController");
     if (iconController) {
-        MM5GAppLockSwizzleProbe(@"SBIconController.iconManager:applicationShortcutItemsForIconView:",
+        MM5GAppLockNoteSwizzle(@"SBIconController.iconManager:applicationShortcutItemsForIconView:",
             MMSwizzle(iconController,
                   @selector(iconManager:applicationShortcutItemsForIconView:),
                   (IMP)MM5GControllerShortcutItems,
                   &mm5gOrigControllerShortcutItems));
-        MM5GAppLockSwizzleProbe(@"SBIconController.iconManager:shouldActivateApplicationShortcutItem:atIndex:forIconView:",
+        MM5GAppLockNoteSwizzle(@"SBIconController.iconManager:shouldActivateApplicationShortcutItem:atIndex:forIconView:",
             MMSwizzle(iconController,
                   @selector(iconManager:shouldActivateApplicationShortcutItem:atIndex:forIconView:),
                   (IMP)MM5GControllerShouldActivate,
@@ -1205,29 +1194,29 @@ static void MM5GInstallAppLock(void) {
     }
     Class iconManager = objc_getClass("SBHIconManager");
     if (iconManager)
-        MM5GAppLockSwizzleProbe(@"SBHIconManager.iconView:shouldActivateApplicationShortcutItem:atIndex:",
+        MM5GAppLockNoteSwizzle(@"SBHIconManager.iconView:shouldActivateApplicationShortcutItem:atIndex:",
             MMSwizzle(iconManager,
                   @selector(iconView:shouldActivateApplicationShortcutItem:atIndex:),
                   (IMP)MM5GManagerShouldActivate, &mm5gOrigManagerShouldActivate));
     else // 类缺失也要留痕,否则与未走到安装无法区分
-        MM5GAppLockSwizzleProbe(@"SBHIconManager(missing)", NO);
+        MM5GAppLockNoteSwizzle(@"SBHIconManager(missing)", NO);
     Class workspace = objc_getClass("SBMainWorkspace");
     if (workspace)
-        MM5GAppLockSwizzleProbe(@"SBMainWorkspace.setCurrentTransaction:",
+        MM5GAppLockNoteSwizzle(@"SBMainWorkspace.setCurrentTransaction:",
             MMSwizzle(workspace, @selector(setCurrentTransaction:),
                   (IMP)MM5GSetCurrentTransaction, &mm5gOrigSetCurrentTransaction));
     Class lockManager = objc_getClass("SBLockScreenManager");
     if (lockManager) {
-        MM5GAppLockSwizzleProbe(@"SBLockScreenManager.lockUIFromSource:withOptions:",
+        MM5GAppLockNoteSwizzle(@"SBLockScreenManager.lockUIFromSource:withOptions:",
             MMSwizzle(lockManager, @selector(lockUIFromSource:withOptions:),
                   (IMP)MM5GLockUI, &mm5gOrigLockUI));
-        MM5GAppLockSwizzleProbe(@"SBLockScreenManager.unlockUIFromSource:withOptions:",
+        MM5GAppLockNoteSwizzle(@"SBLockScreenManager.unlockUIFromSource:withOptions:",
             MMSwizzle(lockManager, @selector(unlockUIFromSource:withOptions:),
                   (IMP)MM5GUnlockUI, &mm5gOrigUnlockUI));
     }
     Class sbApp = objc_getClass("SBApplication");
     if (sbApp)
-        MM5GAppLockSwizzleProbe(@"SBApplication._didExitWithContext:",
+        MM5GAppLockNoteSwizzle(@"SBApplication._didExitWithContext:",
             MMSwizzle(sbApp, @selector(_didExitWithContext:),
                   (IMP)MM5GAppDidExit, &mm5gOrigAppDidExit));
     if (!MM5GAppLockOn()) { // 关时清状态,恢复原样
@@ -1242,17 +1231,17 @@ static void MM5GInstallAppLock(void) {
 // 每类独立 orig 槽,避免共用 IMP 串类。
 static IMP mm5gOrigTikTokButton[3];
 static id MM5GTikTokButton0(id self, SEL _cmd) {
-    if (MMOnDefaultOff(kTikTok)) return nil;
+    if (SBXGateStateOn(kTikTok, NO)) return nil;
     return mm5gOrigTikTokButton[0]
         ? ((id (*)(id, SEL))mm5gOrigTikTokButton[0])(self, _cmd) : nil;
 }
 static id MM5GTikTokButton1(id self, SEL _cmd) {
-    if (MMOnDefaultOff(kTikTok)) return nil;
+    if (SBXGateStateOn(kTikTok, NO)) return nil;
     return mm5gOrigTikTokButton[1]
         ? ((id (*)(id, SEL))mm5gOrigTikTokButton[1])(self, _cmd) : nil;
 }
 static id MM5GTikTokButton2(id self, SEL _cmd) {
-    if (MMOnDefaultOff(kTikTok)) return nil;
+    if (SBXGateStateOn(kTikTok, NO)) return nil;
     return mm5gOrigTikTokButton[2]
         ? ((id (*)(id, SEL))mm5gOrigTikTokButton[2])(self, _cmd) : nil;
 }
@@ -1282,6 +1271,17 @@ static void MM5GInstallTikTok(void) {
 #pragma mark - 入口(幂等,无 ctor)
 
 void MMInstallBatch5G(void) {
+    if (SBXIsWeChatFamily() ||
+        ([MMBundleID() hasPrefix:@"com.tencent.mqq"] ||
+         [MMBundleID() hasPrefix:@"com.ss.iphone.ugc."]))
+        return;
+    if ([MMBundleID() isEqualToString:@"com.zhiliaoapp.musically"]) {
+        // musically 纳入守卫:只放行去创建按钮一项(单键 gate),
+        // 不整批安装/不全量 reload
+        @try { MM5GInstallTikTok(); } @catch (__unused NSException *e) {}
+        return;
+    }
+    if (SBXIsGuardedFamily()) return; // musically appex 等
     MMGateInit();
     // AppLock第一且四子项各自隔离:前置子项抛异常不再整批跳过
     @try { MM5GInstallAppLock(); } @catch (__unused NSException *e) {}

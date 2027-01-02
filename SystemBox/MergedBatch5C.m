@@ -15,7 +15,6 @@
 //   animationSpeedEnabled / animationSpeedCoefficient(缺键0.58) /
 //   ccRespringEnabled / menuSleepEnabled
 #import <Foundation/Foundation.h>
-#import "SBXProbe.h"
 #import <AudioToolbox/AudioToolbox.h>
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -42,21 +41,6 @@ static NSString *const kB5CAnim = @"animationSpeedEnabled";
 static NSString *const kB5CAnimCoeff = @"animationSpeedCoefficient";
 static NSString *const kB5CCCRespring = @"ccRespringEnabled";
 static NSString *const kB5CMenuSleep = @"menuSleepEnabled";
-
-// 探针带序号:SBXProbeLog 同内容去重,nav/slider 每步同文案会被
-// 吞,序号保证每条都落盘。
-static void B5CCraneLog(NSString *message) {
-    static volatile int seq;
-    int n = __sync_add_and_fetch(&seq, 1);
-    SBXProbeLog(@"crane", [NSString stringWithFormat:@"#%d %@",
-        n, message ?: @""]);
-}
-static void B5CSliderLog(NSString *message) {
-    static volatile int seq;
-    int n = __sync_add_and_fetch(&seq, 1);
-    SBXProbeLog(@"slider", [NSString stringWithFormat:@"#%d %@",
-        n, message ?: @""]);
-}
 
 #pragma mark - 通用工具
 
@@ -120,7 +104,6 @@ static NSString *B5CJBRoot(void) {
     }
     return nil;
 }
-static NSArray<NSString *> *B5CCranePendingPaths(void);
 // jbroot 候选:jbroot 前缀、/var/jb、原路径,取第一个存在的。
 static NSString *B5CExistingPath(NSString *posixPath) {
     NSMutableArray<NSString *> *candidates = [NSMutableArray array];
@@ -785,64 +768,6 @@ static void B5CRefreshCraneGestures(void);
     UISwipeActionsConfiguration *config =
         [UISwipeActionsConfiguration configurationWithActions:@[del]];
     config.performsFirstActionWithFullSwipe = NO;
-    return config;
-}
-// 右滑进 Crane 该应用设置页(截图页):打开设置 Crane 面板。
-// 面板内齿轮设置两开关保留不变。
-- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView
-    leadingSwipeActionsConfigurationForRowAtIndexPath:
-        (NSIndexPath *)indexPath {
-    if (self.isSwitching) return nil;
-    __weak __typeof(self) weakSelf = self;
-    UIContextualAction *settings = [UIContextualAction
-        contextualActionWithStyle:UIContextualActionStyleNormal
-        title:@"设置"
-        handler:^(__unused UIContextualAction *action,
-                  __unused UIView *source,
-                  void (^completion)(BOOL)) {
-            __strong __typeof(weakSelf) self = weakSelf;
-            if (self) {
-                NSString *bid = self.bundleID ?: @"";
-                [self dismissAnimated:YES];
-                // 写pending(独立域避prune)+通知+拉起设置,
-                // Preferences进程内程序化导航到该应用页
-                CFPreferencesSetAppValue(CFSTR("pendingBundleID"),
-                    (__bridge CFStringRef)bid,
-                    CFSTR("com.systembox.pending"));
-                CFPreferencesSetAppValue(CFSTR("pendingTime"),
-                    (__bridge CFNumberRef)@([NSDate date]
-                        .timeIntervalSince1970),
-                    CFSTR("com.systembox.pending"));
-                CFPreferencesAppSynchronize(
-                    CFSTR("com.systembox.pending"));
-                // 文件双写:SB 写 CFPreferences 域可能落空,
-                // Preferences 读不到 pending 就永不导航。
-                NSDictionary *pending = @{
-                    @"pendingBundleID": bid,
-                    @"pendingTime": @([NSDate date]
-                        .timeIntervalSince1970)};
-                for (NSString *path in B5CCranePendingPaths()) {
-                    BOOL wrote = [pending writeToFile:path atomically:YES];
-                    B5CCraneLog([NSString stringWithFormat:@"pending write %@ ok=%d bid=%@", path, wrote, bid]);
-                }
-                CFNotificationCenterPostNotification(
-                    CFNotificationCenterGetDarwinNotifyCenter(),
-                    CFSTR("com.systembox.crane.openAppSettings"),
-                    NULL, NULL, YES);
-                UIApplication *app = [UIApplication sharedApplication];
-                SEL launchSel = @selector(
-                    launchApplicationWithIdentifier:suspended:);
-                if ([app respondsToSelector:launchSel])
-                    ((BOOL (*)(id, SEL, NSString *, BOOL))objc_msgSend)(
-                        app, launchSel, @"com.apple.Preferences", NO);
-            }
-            completion(YES);
-        }];
-    settings.backgroundColor = [UIColor systemBlueColor];
-    UISwipeActionsConfiguration *config =
-        [UISwipeActionsConfiguration
-            configurationWithActions:@[settings]];
-    config.performsFirstActionWithFullSwipe = YES;
     return config;
 }
 - (void)tableView:(UITableView *)tableView
@@ -2565,7 +2490,7 @@ static BOOL B5CCCShouldBeginTransition(id self, SEL _cmd) {
 }
 // weak 语义(模块持有 VC,不可强引用成环):用 weak 盒子存,
 // 原 NSValue 裸指针在模块释放后成野指针,getter 返回即
-// ARC retain 垃圾(CI #205 DynamicX 同类)。
+// ARC retain 垃圾(CI #205 同类)。
 @interface B5CWeakBox : NSObject
 @property (nonatomic, weak) id object;
 @end
@@ -2868,6 +2793,7 @@ static void B5CPrefsChanged(CFNotificationCenterRef center, void *observer,
 #pragma mark - CC 两滑条 tick(亮度/音量声音+触感)
 // generator 预创建+prepare:首次拖动现建会丢第一格触感。
 static UISelectionFeedbackGenerator *b5cSliderGen;
+static UIImpactFeedbackGenerator *b5cSliderImpact;
 static void B5CSliderPrepareGen(void) {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(),
@@ -2877,65 +2803,49 @@ static void B5CSliderPrepareGen(void) {
     if (!b5cSliderGen)
         b5cSliderGen = [[UISelectionFeedbackGenerator alloc] init];
     [b5cSliderGen prepare];
+    if (!b5cSliderImpact)
+        b5cSliderImpact = [[UIImpactFeedbackGenerator alloc]
+            initWithStyle:UIImpactFeedbackStyleLight];
+    [b5cSliderImpact prepare];
+}
+static const void *kB5CSliderTouchTime = &kB5CSliderTouchTime;
+static void B5CSliderMarkTouch(UIView *slider) {
+    objc_setAssociatedObject(slider, kB5CSliderTouchTime,
+        @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 static void B5CSliderTick(UIView *slider, float value) {
     static const void *kLast = &kLast;
-    // 先算格/同格判定,再查 window+拖动;通过后才写 kLast。
-    // 旧版先写 kLast 后查拖动:程序化 setValue 先占格,真拖到
-    // 同格被同格判定吞掉,整段拖动无声。
     NSInteger step = (NSInteger)lroundf(value * 16.0f);
     NSNumber *last = objc_getAssociatedObject(slider, kLast);
-    BOOL tracking = [slider isKindOfClass:[UIControl class]] &&
+    if (last && last.integerValue == step) return;
+    if (!slider.window) return;
+    // 拖动判定:UIControl isTracking,或 CC/MRU touches hook 写入的
+    // 触摸时间窗 0.6s 内(CC 滑条非 UIControl、祖先 pan 恒假)。
+    // 程序化刷新在窗口外不误响,且不写 kLast 占格。
+    BOOL dragging = [slider isKindOfClass:[UIControl class]] &&
         [(UIControl *)slider isTracking];
-    B5CSliderLog([NSString stringWithFormat:
-        @"entry cls=%@ step=%ld value=%.4f last=%@ window=%d "
-         "tracking=%d",
-        NSStringFromClass([slider class]), (long)step, value,
-        last ?: @"-", slider.window != nil, tracking]);
-    if (last && last.integerValue == step) {
-        B5CSliderLog([NSString stringWithFormat:
-            @"skip sameStep cls=%@ step=%ld value=%.4f",
-            NSStringFromClass([slider class]), (long)step, value]);
-        return;
-    }
-    if (!slider.window) {
-        B5CSliderLog([NSString stringWithFormat:
-            @"skip noWindow cls=%@ step=%ld value=%.4f",
-            NSStringFromClass([slider class]), (long)step, value]);
-        return;
-    }
-    // 只在手指拖动时:isTracking 或任一手势 Began/Changed。
-    BOOL dragging = tracking;
-    // CC 滑条的 pan 手势挂在模块/祖先视图上,不在滑条本身:
-    // 只查 slider.gestureRecognizers 恒 notDragging 无声。
-    for (UIView *v = slider; !dragging && v; v = v.superview)
-        for (UIGestureRecognizer *g in v.gestureRecognizers)
-            if (g.state == UIGestureRecognizerStateBegan ||
-                g.state == UIGestureRecognizerStateChanged)
-                dragging = YES;
     if (!dragging) {
-        B5CSliderLog([NSString stringWithFormat:
-            @"skip notDragging cls=%@ step=%ld value=%.4f",
-            NSStringFromClass([slider class]), (long)step, value]);
-        return;
+        NSNumber *touchTime = objc_getAssociatedObject(
+            slider, kB5CSliderTouchTime);
+        dragging = touchTime &&
+            CACurrentMediaTime() - touchTime.doubleValue <= 0.6;
     }
+    if (!dragging) return;
     objc_setAssociatedObject(slider, kLast, @(step),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     B5CSliderPrepareGen();
     [b5cSliderGen selectionChanged];
     [b5cSliderGen prepare];
-    // 直链 AudioToolbox(build.sh 已 weak_framework),原生滚轮
-    // tick 声 1157;旧 dlopen/dlsym 1104 tock 与闹钟滚轮不一致。
+    [b5cSliderImpact impactOccurred];
+    [b5cSliderImpact prepare];
     AudioServicesPlaySystemSound(1157);
-    B5CSliderLog([NSString stringWithFormat:
-        @"play cls=%@ step=%ld value=%.4f",
-        NSStringFromClass([slider class]), (long)step, value]);
 }
 // CCUIContinuousSliderView 与 MRUContinuousSliderView 两类都试,
-// 每类独立 orig 槽/hook 函数;仅本类自有定义才装
-// (class_copyMethodList 判定):子类继承父类已 hook 的 IMP 时再
-// 装,orig 槽会指向 hook 本身自递归/双播。继承情形父类 hook
-// 已覆盖子类实例。
+// 每类独立 orig 槽/hook 函数;setValue 仅本类自有定义才装。
+// 拖动不走 setValue,另装 touchesBegan/Moved/Ended/Cancelled
+// (只装这两类自有/继承覆盖,不装 UIView/UIScrollView 通用类);
+// 父子类关系时只装父类,子类跳过防双 tick。MMSwizzle 继承安全:
+// class_addMethod 覆盖子类、orig 为父类 IMP,不碰父类。
 static IMP b5cOrigCCSetValue;
 static IMP b5cOrigCCSetValueAnimated;
 static IMP b5cOrigMRUSetValue;
@@ -2970,24 +2880,89 @@ static void B5CMRUSetValueAnimated(id self, SEL _cmd, float value,
     if ([self isKindOfClass:[UIView class]])
         B5CSliderTick((UIView *)self, value);
 }
-static IMP b5cOrigUISliderSetValue;
-static void B5CUISliderSetValue(id self, SEL _cmd, float value) {
-    if (b5cOrigUISliderSetValue)
-        ((void (*)(id, SEL, float))b5cOrigUISliderSetValue)(
-            self, _cmd, value);
+// moved/ended orig 后读 value(签名校验 float/double)主动 tick。
+static void B5CSliderTickFromValue(id self) {
+    if (![self isKindOfClass:[UIView class]]) return;
+    char t = B5CReturnType(self, @selector(value));
+    float value;
+    if (t == 'f')
+        value = ((float (*)(id, SEL))objc_msgSend)(self, @selector(value));
+    else if (t == 'd')
+        value = (float)((double (*)(id, SEL))objc_msgSend)(
+            self, @selector(value));
+    else return;
+    B5CSliderTick((UIView *)self, value);
+}
+#define B5C_TOUCH_HOOKS(prefix) \
+    static IMP b5cOrig##prefix##TouchesBegan; \
+    static IMP b5cOrig##prefix##TouchesMoved; \
+    static IMP b5cOrig##prefix##TouchesEnded; \
+    static IMP b5cOrig##prefix##TouchesCancelled; \
+    static void B5C##prefix##TouchesBegan(id self, SEL _cmd, \
+            NSSet *touches, UIEvent *event) { \
+        if ([self isKindOfClass:[UIView class]]) \
+            B5CSliderMarkTouch((UIView *)self); \
+        if (b5cOrig##prefix##TouchesBegan) \
+            ((void (*)(id, SEL, NSSet *, UIEvent *)) \
+                b5cOrig##prefix##TouchesBegan)(self, _cmd, touches, event); \
+    } \
+    static void B5C##prefix##TouchesMoved(id self, SEL _cmd, \
+            NSSet *touches, UIEvent *event) { \
+        if (b5cOrig##prefix##TouchesMoved) \
+            ((void (*)(id, SEL, NSSet *, UIEvent *)) \
+                b5cOrig##prefix##TouchesMoved)(self, _cmd, touches, event); \
+        if ([self isKindOfClass:[UIView class]]) \
+            B5CSliderMarkTouch((UIView *)self); \
+        B5CSliderTickFromValue(self); \
+    } \
+    static void B5C##prefix##TouchesEnded(id self, SEL _cmd, \
+            NSSet *touches, UIEvent *event) { \
+        if (b5cOrig##prefix##TouchesEnded) \
+            ((void (*)(id, SEL, NSSet *, UIEvent *)) \
+                b5cOrig##prefix##TouchesEnded)(self, _cmd, touches, event); \
+        if ([self isKindOfClass:[UIView class]]) \
+            B5CSliderMarkTouch((UIView *)self); \
+        B5CSliderTickFromValue(self); \
+        if ([self isKindOfClass:[UIView class]]) \
+            objc_setAssociatedObject((UIView *)self, \
+                kB5CSliderTouchTime, nil, \
+                OBJC_ASSOCIATION_RETAIN_NONATOMIC); \
+    } \
+    static void B5C##prefix##TouchesCancelled(id self, SEL _cmd, \
+            NSSet *touches, UIEvent *event) { \
+        if (b5cOrig##prefix##TouchesCancelled) \
+            ((void (*)(id, SEL, NSSet *, UIEvent *)) \
+                b5cOrig##prefix##TouchesCancelled)( \
+                    self, _cmd, touches, event); \
+        if ([self isKindOfClass:[UIView class]]) \
+            objc_setAssociatedObject((UIView *)self, \
+                kB5CSliderTouchTime, nil, \
+                OBJC_ASSOCIATION_RETAIN_NONATOMIC); \
+    }
+B5C_TOUCH_HOOKS(CC)
+B5C_TOUCH_HOOKS(MRU)
+// SpringBoard UISlider:sendActionsForControlEvents 版(拖动写
+// _value 发 ValueChanged,不走 setValue)。只覆盖 UISlider 类,
+// orig 为 UIControl IMP;ValueChanged+isTracking+window 才 tick。
+static IMP b5cOrigUISliderSendActions;
+static void B5CUISliderSendActions(id self, SEL _cmd,
+                                   UIControlEvents events) {
+    if (b5cOrigUISliderSendActions)
+        ((void (*)(id, SEL, UIControlEvents))
+            b5cOrigUISliderSendActions)(self, _cmd, events);
+    if (!(events & UIControlEventValueChanged)) return;
     UISlider *slider = (UISlider *)self;
     if (!slider.isTracking || !slider.window) return;
     float range = slider.maximumValue - slider.minimumValue;
     if (!(range > 0)) return;
-    // 按 1/24 量程步进 tick(闹钟滚轮感),与 CC 滑条共用发声
-    B5CSliderTick(slider, (value - slider.minimumValue) / range);
+    B5CSliderTick(slider, (slider.value - slider.minimumValue) / range);
 }
 static void B5CInstallUISliderTick(void) {
-    MMSwizzle([UISlider class], @selector(setValue:),
-              (IMP)B5CUISliderSetValue, &b5cOrigUISliderSetValue);
+    MMSwizzle([UISlider class],
+              @selector(sendActionsForControlEvents:),
+              (IMP)B5CUISliderSendActions,
+              &b5cOrigUISliderSendActions);
 }
-// 本类自有定义判定+签名校验(v 返回、含 float 参;animated 版
-// 另须含 BOOL 参),防标量误传/继承 orig 自递归。
 static BOOL B5CClassOwnsSliderMethod(Class cls, SEL sel,
                                      BOOL animated) {
     unsigned int count = 0;
@@ -3006,6 +2981,12 @@ static BOOL B5CClassOwnsSliderMethod(Class cls, SEL sel,
     if (methods) free(methods);
     return ok;
 }
+static BOOL B5CIsSubclassOf(Class cls, Class ancestor) {
+    for (Class c = class_getSuperclass(cls); c;
+         c = class_getSuperclass(c))
+        if (c == ancestor) return YES;
+    return NO;
+}
 static void B5CInstallSliderTick(void) {
     B5CSliderPrepareGen();
     B5CInstallUISliderTick();
@@ -3015,438 +2996,59 @@ static void B5CInstallSliderTick(void) {
         IMP *origSetValue;
         IMP setValueAnimated;
         IMP *origSetValueAnimated;
+        IMP touchesBegan; IMP *origTouchesBegan;
+        IMP touchesMoved; IMP *origTouchesMoved;
+        IMP touchesEnded; IMP *origTouchesEnded;
+        IMP touchesCancelled; IMP *origTouchesCancelled;
     } targets[] = {
         { @"CCUIContinuousSliderView", (IMP)B5CCCSetValue,
           &b5cOrigCCSetValue, (IMP)B5CCCSetValueAnimated,
-          &b5cOrigCCSetValueAnimated },
+          &b5cOrigCCSetValueAnimated,
+          (IMP)B5CCCTouchesBegan, &b5cOrigCCTouchesBegan,
+          (IMP)B5CCCTouchesMoved, &b5cOrigCCTouchesMoved,
+          (IMP)B5CCCTouchesEnded, &b5cOrigCCTouchesEnded,
+          (IMP)B5CCCTouchesCancelled, &b5cOrigCCTouchesCancelled },
         { @"MRUContinuousSliderView", (IMP)B5CMRUSetValue,
           &b5cOrigMRUSetValue, (IMP)B5CMRUSetValueAnimated,
-          &b5cOrigMRUSetValueAnimated },
+          &b5cOrigMRUSetValueAnimated,
+          (IMP)B5CMRUTouchesBegan, &b5cOrigMRUTouchesBegan,
+          (IMP)B5CMRUTouchesMoved, &b5cOrigMRUTouchesMoved,
+          (IMP)B5CMRUTouchesEnded, &b5cOrigMRUTouchesEnded,
+          (IMP)B5CMRUTouchesCancelled, &b5cOrigMRUTouchesCancelled },
     };
-    for (NSUInteger i = 0; i < sizeof(targets) / sizeof(targets[0]);
-         i++) {
-        Class cls = objc_getClass(targets[i].name.UTF8String);
-        BOOL ownSet = cls && B5CClassOwnsSliderMethod(
+    Class classes[2] = {
+        objc_getClass(targets[0].name.UTF8String),
+        objc_getClass(targets[1].name.UTF8String),
+    };
+    for (NSUInteger i = 0; i < 2; i++) {
+        Class cls = classes[i];
+        if (!cls) continue;
+        Class other = classes[1 - i];
+        // 父子类:子类实例已走父类 hook,跳过子类防双 tick/orig 串槽
+        if (other && B5CIsSubclassOf(cls, other)) continue;
+        BOOL ownSet = B5CClassOwnsSliderMethod(
             cls, @selector(setValue:), NO);
-        BOOL ownAnim = cls && B5CClassOwnsSliderMethod(
+        BOOL ownAnim = B5CClassOwnsSliderMethod(
             cls, @selector(setValue:animated:), YES);
-        BOOL okSet = ownSet && MMSwizzle(cls, @selector(setValue:),
+        if (ownSet) MMSwizzle(cls, @selector(setValue:),
             targets[i].setValue, targets[i].origSetValue);
-        BOOL okAnim = ownAnim && MMSwizzle(
-            cls, @selector(setValue:animated:),
+        if (ownAnim) MMSwizzle(cls, @selector(setValue:animated:),
             targets[i].setValueAnimated,
             targets[i].origSetValueAnimated);
-        B5CSliderLog([NSString stringWithFormat:
-            @"install cls=%@ exists=%d ownSetValue=%d okSetValue=%d "
-             "origSetValue=%p ownAnimated=%d okAnimated=%d "
-             "origAnimated=%p",
-            targets[i].name, cls != Nil, ownSet, okSet,
-            (void *)*targets[i].origSetValue, ownAnim, okAnim,
-            (void *)*targets[i].origSetValueAnimated]);
+        MMSwizzle(cls, @selector(touchesBegan:withEvent:),
+            targets[i].touchesBegan, targets[i].origTouchesBegan);
+        MMSwizzle(cls, @selector(touchesMoved:withEvent:),
+            targets[i].touchesMoved, targets[i].origTouchesMoved);
+        MMSwizzle(cls, @selector(touchesEnded:withEvent:),
+            targets[i].touchesEnded, targets[i].origTouchesEnded);
+        MMSwizzle(cls, @selector(touchesCancelled:withEvent:),
+            targets[i].touchesCancelled,
+            targets[i].origTouchesCancelled);
     }
-}
-
-#pragma mark - Crane右滑直达该应用设置(程序化导航)
-// 深链path段与Crane Root.plist identifier(无id时取label
-// APPLICATIONS)不匹配且openURL success不代表路径解析,
-// 进设置没进该应用页。改:SB写pending+拉起Preferences,
-// Preferences进程内按specifier结构逐级模拟点选(AltList
-// 应用页specifier identifier=bundleID已实锤)。
-// 原版入口:label=应用多开、bundle=com.opa334.craneprefs/
-// CranePrefs、detail=CRPRootListController、无 identifier。
-static NSArray<NSString *> *B5CCranePendingPaths(void) {
-    NSMutableArray *paths = [NSMutableArray array];
-    NSString *root = B5CJBRoot();
-    if (root) [paths addObject:[root stringByAppendingString:@"/var/mobile/Library/Preferences/com.systembox.pending.plist"]];
-    [paths addObject:@"/var/jb/var/mobile/Library/Preferences/com.systembox.pending.plist"];
-    [paths addObject:@"/var/mobile/Library/Preferences/com.systembox.pending.plist"];
-    return paths;
-}
-static BOOL B5CIsPreferences(void) {
-    return [MMBundleID() isEqualToString:@"com.apple.Preferences"];
-}
-static NSString *B5CSpecStr(id spec, SEL sel) {
-    return B5CStr(B5CMsgId(spec, sel));
-}
-static id B5CSpecProp(id spec, NSString *key) {
-    return B5CMsgId1(spec, @selector(propertyForKey:), key);
-}
-// specifier property 降级:NSString 原样;NSBundle 取
-// bundleIdentifier+bundlePath(旧版降级成类名 "NSBundle",
-// bundle 含 Crane 永远不成立);Class 取类名(detail 即此类);
-// 其余取 description 供探针辨认。nil 返回空串。
-static NSString *B5CPropStr(id prop) {
-    if (!prop) return @"";
-    if ([prop isKindOfClass:[NSString class]]) return prop;
-    if ([prop isKindOfClass:[NSBundle class]]) {
-        NSBundle *bundle = (NSBundle *)prop;
-        return [NSString stringWithFormat:@"%@ %@",
-            bundle.bundleIdentifier ?: @"",
-            bundle.bundlePath ?: @""];
-    }
-    if (object_isClass(prop))
-        return NSStringFromClass((Class)prop) ?: @"";
-    @try { return [prop description] ?: @""; }
-    @catch (__unused NSException *e) {
-        return NSStringFromClass([prop class]) ?: @"";
-    }
-}
-static UINavigationController *B5CFindNav(UIViewController *vc) {
-    if (!vc) return nil;
-    if ([vc isKindOfClass:[UINavigationController class]])
-        return (UINavigationController *)vc;
-    if (vc.navigationController) return vc.navigationController;
-    for (UIViewController *child in vc.childViewControllers) {
-        UINavigationController *nav = B5CFindNav(child);
-        if (nav) return nav;
-    }
-    return B5CFindNav(vc.presentedViewController);
-}
-static UIViewController *B5CCraneTopVC(void) {
-    for (UIScene *scene in
-         [UIApplication sharedApplication].connectedScenes) {
-        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
-        for (UIWindow *win in ((UIWindowScene *)scene).windows) {
-            UINavigationController *nav =
-                B5CFindNav(win.rootViewController);
-            if (nav) return nav.topViewController;
-        }
-    }
-    return nil;
-}
-static BOOL B5CSelectSpecifier(UIViewController *top, id spec,
-                               NSArray *specs) {
-    NSUInteger idx = [specs indexOfObject:spec];
-    if (idx == NSNotFound) return NO;
-    NSIndexPath *ip = nil;
-    SEL ipSel = @selector(indexPathForIndex:);
-    if ([top respondsToSelector:ipSel] &&
-        B5CReturnType(top, ipSel) == '@')
-        ip = ((id (*)(id, SEL, NSInteger))objc_msgSend)(
-            top, ipSel, (NSInteger)idx);
-    if (!ip) ip = [NSIndexPath indexPathForRow:(NSInteger)idx
-                                     inSection:0];
-    id table = B5CMsgId(top, @selector(table));
-    if (![table isKindOfClass:[UITableView class]]) {
-        // 找子视图里的table
-        NSMutableArray *stack =
-            [NSMutableArray arrayWithObject:top.view ?: @[]];
-        while (stack.count && !table) {
-            id v = stack.lastObject; [stack removeLastObject];
-            if ([v isKindOfClass:[UITableView class]]) table = v;
-            else if ([v isKindOfClass:[UIView class]])
-                [stack addObjectsFromArray:[v subviews]];
-        }
-    }
-    SEL selSel = @selector(tableView:didSelectRowAtIndexPath:);
-    if (![top respondsToSelector:selSel]) {
-        // 兜底:直接走 specifier 的 controller/action
-        id controller = B5CMsgId(top, @selector(controller));
-        SEL actionSel = NSSelectorFromString(@"performActionForSpecifier:");
-        if (controller && [controller respondsToSelector:actionSel]) {
-            @try {
-                ((void (*)(id, SEL, id))objc_msgSend)(controller, actionSel, spec);
-                return YES;
-            } @catch (__unused NSException *e) { return NO; }
-        }
-        return NO;
-    }
-    @try {
-        ((void (*)(id, SEL, id, id))objc_msgSend)(
-            top, selSel, table, ip);
-        return YES;
-    } @catch (__unused NSException *e) { return NO; }
-}
-static int b5cCraneNavStage; // 0入口 1应用列表 2应用页 3完成
-static NSString *b5cCraneNavBid;
-static int b5cCraneNavTries;
-static int b5cCraneNavGeneration; // 并发链校验:旧链步进直接丢弃
-static NSString *b5cCraneEntrySegment; // 真实入口段 ident?:label
-static NSString *b5cCraneLastConsumedKey; // bid|ts 消费去重
-static NSString *B5CCranePercentEncode(NSString *segment) {
-    NSMutableCharacterSet *allowed =
-        [[NSCharacterSet alphanumericCharacterSet] mutableCopy];
-    [allowed addCharactersInString:@"-._~"];
-    return [segment stringByAddingPercentEncodingWithAllowedCharacters:
-        allowed] ?: @"";
-}
-static void B5CCraneNavStep(int generation) {
-    if (generation != b5cCraneNavGeneration) return;
-    if (b5cCraneNavStage >= 3 || !b5cCraneNavBid.length) return;
-    if (++b5cCraneNavTries > 60) { // 超时兜底深链
-        // root 用记住的真实入口段,缺省应用多开,不再写死 Crane;
-        // 段与 bid 都百分号编码(中文/斜杠)。
-        NSString *rootSegment =
-            b5cCraneEntrySegment.length ? b5cCraneEntrySegment
-                                        : @"应用多开";
-        NSString *url = [NSString stringWithFormat:
-            @"prefs:root=%@&path=APPLICATIONS/%@",
-            B5CCranePercentEncode(rootSegment),
-            B5CCranePercentEncode(b5cCraneNavBid)];
-        b5cCraneNavStage = 3;
-        B5CCraneLog([NSString stringWithFormat:
-            @"fallback gen=%d url=%@ bid=%@",
-            generation, url, b5cCraneNavBid]);
-        [[UIApplication sharedApplication]
-            openURL:[NSURL URLWithString:url] options:@{}
-            completionHandler:^(BOOL success) {
-                B5CCraneLog([NSString stringWithFormat:
-                    @"fallback gen=%d open success=%d url=%@",
-                    generation, success, url]);
-            }];
-        return;
-    }
-    UIViewController *top = B5CCraneTopVC();
-    NSString *topClass = NSStringFromClass([top class]) ?: @"-";
-    // 已在 Crane(CRP)/AltList(ATL)页内时不再匹配入口 prio1,
-    // 防页内同名条目把导航带回入口打转。
-    BOOL insideCrane = [topClass hasPrefix:@"CRP"] ||
-                       [topClass hasPrefix:@"ATL"];
-    NSArray *specs = B5CMsgId(top, @selector(specifiers));
-    BOOL acted = NO;
-    int bestPrio = 0;
-    int bestScore = -1;
-    id bestSpec = nil;
-    NSString *bestIdent = nil;
-    NSString *bestLabel = nil;
-    NSMutableArray<NSString *> *treeLines = [NSMutableArray array];
-    NSUInteger matchedCount = 0;
-    if ([specs isKindOfClass:[NSArray class]]) {
-        NSUInteger idx = 0;
-        for (id spec in specs) {
-            NSString *ident = B5CSpecStr(spec, @selector(identifier));
-            NSString *label = B5CSpecStr(spec, @selector(name));
-            NSString *bundleStr =
-                B5CPropStr(B5CSpecProp(spec, @"bundle"));
-            NSString *detailStr =
-                B5CPropStr(B5CSpecProp(spec, @"detail"));
-            id appId = B5CSpecProp(spec, @"applicationIdentifier");
-            NSString *hay = [[NSString stringWithFormat:
-                @"%@ %@ %@ %@", ident ?: @"", label ?: @"",
-                bundleStr, detailStr] lowercaseString];
-            // 无状态优先级:当前页有该应用 spec 直接点(直达
-            // Gemini 页);否则应用列表入口;否则 Crane 入口。
-            // 旧分阶段在已停 Crane/列表页时找不到入口空转超时。
-            int prio = 0;
-            int score = 0;
-            if ([ident isEqualToString:b5cCraneNavBid] ||
-                [appId isEqual:b5cCraneNavBid])
-                prio = 3;
-            else if ([detailStr containsString:
-                          @"ApplicationListSubcontroller"] ||
-                     [ident isEqualToString:@"APPLICATIONS"] ||
-                     [ident isEqualToString:@"Applications"])
-                prio = 2;
-            else if (!insideCrane &&
-                     ([label isEqualToString:@"应用多开"] ||
-                      [label isEqualToString:@"Crane"] ||
-                      [hay containsString:@"crane"])) {
-                prio = 1;
-                // 同 prio1 多候选时精确入口优先于 hay 泛匹配。
-                if ([label isEqualToString:@"应用多开"] ||
-                    [label isEqualToString:@"Crane"])
-                    score += 4;
-                if ([hay containsString:@"craneprefs"]) score += 4;
-                if ([detailStr isEqualToString:
-                        @"CRPRootListController"])
-                    score += 2;
-            }
-            BOOL hayMatched = [hay containsString:@"crane"] ||
-                [hay containsString:@"应用多开"];
-            if (hayMatched) matchedCount++;
-            // tree 候选:只打 hay 含 crane/应用多开 条目;
-            // Crane 根页(CRP)全打。
-            if (hayMatched || [topClass hasPrefix:@"CRP"])
-                [treeLines addObject:[NSString stringWithFormat:
-                    @"tree gen=%d top=%@ idx=%lu ident=%@ label=%@ "
-                     "bundle=%@ detail=%@ prio=%d",
-                    generation, topClass, (unsigned long)idx,
-                    ident ?: @"-", label ?: @"-", bundleStr,
-                    detailStr, prio]];
-            if (prio > bestPrio ||
-                (prio == 1 && prio == bestPrio &&
-                 score > bestScore)) {
-                bestPrio = prio;
-                bestScore = score;
-                bestSpec = spec;
-                bestIdent = ident;
-                bestLabel = label;
-            }
-            idx++;
-        }
-        // tree 探针按签名去重(同页同候选每 0.35s 重打会冲掉
-        // 300 行环形日志):top/总数/匹配数/最佳变化才打。
-        static NSString *lastTreeSig;
-        NSString *treeSig = [NSString stringWithFormat:
-            @"%d|%@|%lu|%lu|%d|%@|%@",
-            generation, topClass, (unsigned long)specs.count,
-            (unsigned long)matchedCount, bestPrio,
-            bestIdent ?: @"-", bestLabel ?: @"-"];
-        if (![treeSig isEqualToString:lastTreeSig]) {
-            lastTreeSig = [treeSig copy];
-            B5CCraneLog([NSString stringWithFormat:
-                @"tree gen=%d top=%@ total=%lu candidates=%lu",
-                generation, topClass, (unsigned long)specs.count,
-                (unsigned long)matchedCount]);
-            for (NSString *line in treeLines) B5CCraneLog(line);
-        }
-        if (bestSpec) {
-            if (bestPrio == 1) {
-                // 记住真实入口段 ident?:label,供深链兜底 root。
-                NSString *segment = bestIdent.length ? bestIdent
-                                                     : bestLabel;
-                if (segment.length)
-                    b5cCraneEntrySegment = [segment copy];
-            }
-            NSUInteger bestIdx = [specs indexOfObject:bestSpec];
-            acted = B5CSelectSpecifier(top, bestSpec, specs);
-            B5CCraneLog([NSString stringWithFormat:
-                @"select gen=%d top=%@ prio=%d idx=%lu ident=%@ "
-                 "label=%@ acted=%d entrySegment=%@",
-                generation, topClass, bestPrio,
-                (unsigned long)bestIdx, bestIdent ?: @"-",
-                bestLabel ?: @"-", acted,
-                b5cCraneEntrySegment ?: @"-"]);
-            if (acted) {
-                if (bestPrio == 3) b5cCraneNavStage = 3;
-                else b5cCraneNavStage = bestPrio;
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                    (int64_t)(0.4 * NSEC_PER_SEC)),
-                    dispatch_get_main_queue(), ^{
-                        UIViewController *after = B5CCraneTopVC();
-                        NSArray *afterSpecs =
-                            B5CMsgId(after, @selector(specifiers));
-                        B5CCraneLog([NSString stringWithFormat:
-                            @"topAfter gen=%d currentGen=%d top=%@ "
-                             "specs=%lu stage=%d",
-                            generation, b5cCraneNavGeneration,
-                            NSStringFromClass([after class]) ?: @"-",
-                            (unsigned long)([afterSpecs
-                                isKindOfClass:[NSArray class]]
-                                ? afterSpecs.count : 0),
-                            b5cCraneNavStage]);
-                    });
-            }
-        }
-    }
-    B5CCraneLog([NSString stringWithFormat:
-        @"nav gen=%d top=%@ specs=%lu bestPrio=%d bestIdent=%@ "
-         "bestLabel=%@ acted=%d stage=%d tries=%d bid=%@",
-        generation, topClass,
-        (unsigned long)([specs isKindOfClass:[NSArray class]]
-            ? specs.count : 0),
-        bestPrio, bestIdent ?: @"-", bestLabel ?: @"-", acted,
-        b5cCraneNavStage, b5cCraneNavTries, b5cCraneNavBid]);
-    if (b5cCraneNavStage < 3)
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-            (int64_t)(0.35 * NSEC_PER_SEC)),
-            dispatch_get_main_queue(),
-            ^{ B5CCraneNavStep(generation); });
-}
-// 消费即清:CF pendingBundleID+pendingTime 与三路径文件全删,
-// 防 Darwin/DidBecomeActive 重复触发同一 pending 重起导航链。
-static void B5CCraneClearPending(void) {
-    CFPreferencesSetAppValue(CFSTR("pendingBundleID"), NULL,
-                             CFSTR("com.systembox.pending"));
-    CFPreferencesSetAppValue(CFSTR("pendingTime"), NULL,
-                             CFSTR("com.systembox.pending"));
-    CFPreferencesAppSynchronize(CFSTR("com.systembox.pending"));
-    for (NSString *path in B5CCranePendingPaths())
-        [[NSFileManager defaultManager] removeItemAtPath:path
-                                                   error:nil];
-}
-static void B5CCraneCheckPending(void) {
-    if (!B5CIsPreferences()) return;
-    CFPreferencesAppSynchronize(CFSTR("com.systembox.pending"));
-    id bid = CFBridgingRelease(CFPreferencesCopyAppValue(
-        CFSTR("pendingBundleID"), CFSTR("com.systembox.pending")));
-    id ts = CFBridgingRelease(CFPreferencesCopyAppValue(
-        CFSTR("pendingTime"), CFSTR("com.systembox.pending")));
-    NSString *src = @"none";
-    if ([bid isKindOfClass:[NSString class]] && [bid length])
-        src = @"cf";
-    else {
-        for (NSString *path in B5CCranePendingPaths()) {
-            NSDictionary *d =
-                [NSDictionary dictionaryWithContentsOfFile:path];
-            if ([d[@"pendingBundleID"] isKindOfClass:[NSString class]] &&
-                [d[@"pendingBundleID"] length]) {
-                bid = d[@"pendingBundleID"];
-                ts = d[@"pendingTime"];
-                src = [NSString stringWithFormat:@"file:%@", path];
-                break;
-            }
-        }
-    }
-    double age = [ts isKindOfClass:[NSNumber class]]
-        ? [NSDate date].timeIntervalSince1970 - [ts doubleValue]
-        : -1;
-    NSString *decision = nil;
-    if (![bid isKindOfClass:[NSString class]] || ![bid length]) {
-        decision = @"no-bid";
-    } else if ([ts isKindOfClass:[NSNumber class]] &&
-               fabs(age) > 30) {
-        decision = @"stale-clear";
-        B5CCraneClearPending();
-    } else {
-        NSString *key = [NSString stringWithFormat:@"%@|%@",
-            bid, [ts isKindOfClass:[NSNumber class]] ? ts : @"-"];
-        BOOL chainUnfinished = b5cCraneNavStage < 3 &&
-            b5cCraneNavBid.length > 0;
-        // 同 bid|ts 且链未完成不重起;同 bid 链未完成同样不重起
-        // (CF 与文件双写 ts 差毫秒,key 可能不等,目标相同)。
-        if (chainUnfinished &&
-            ([key isEqualToString:b5cCraneLastConsumedKey] ||
-             [bid isEqualToString:b5cCraneNavBid])) {
-            decision = @"dedup-unfinished";
-            B5CCraneClearPending();
-        } else {
-            decision = @"accept";
-            b5cCraneLastConsumedKey = [key copy];
-            B5CCraneClearPending();
-            b5cCraneNavBid = [bid copy];
-            b5cCraneNavStage = 0;
-            b5cCraneNavTries = 0;
-            int generation = ++b5cCraneNavGeneration;
-            dispatch_async(dispatch_get_main_queue(),
-                ^{ B5CCraneNavStep(generation); });
-        }
-    }
-    B5CCraneLog([NSString stringWithFormat:
-        @"checkPending src=%@ bid=%@ ts=%@ age=%.1f decision=%@ "
-         "gen=%d stage=%d",
-        src, bid ?: @"-", ts ?: @"-", age, decision,
-        b5cCraneNavGeneration, b5cCraneNavStage]);
-}
-static void B5CCranePendingChanged(CFNotificationCenterRef c, void *o,
-                                   CFStringRef n, const void *obj,
-                                   CFDictionaryRef u) {
-    dispatch_async(dispatch_get_main_queue(),
-                   ^{ B5CCraneCheckPending(); });
-}
-static void B5CInstallCraneNav(void) {
-    static BOOL installed;
-    B5CCraneLog([NSString stringWithFormat:
-        @"navInstall already=%d", installed]);
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        installed = YES;
-        CFNotificationCenterAddObserver(
-            CFNotificationCenterGetDarwinNotifyCenter(), NULL,
-            B5CCranePendingChanged,
-            CFSTR("com.systembox.crane.openAppSettings"), NULL,
-            CFNotificationSuspensionBehaviorDeliverImmediately);
-        [[NSNotificationCenter defaultCenter]
-            addObserverForName:UIApplicationDidBecomeActiveNotification
-            object:nil queue:[NSOperationQueue mainQueue]
-            usingBlock:^(__unused NSNotification *note) {
-                B5CCraneCheckPending();
-            }];
-    });
-    B5CCraneCheckPending();
 }
 
 void MMInstallBatch5C(void) {
+    if (SBXIsGuardedFamily()) return; // 先守卫再 reload,误调不付扫描成本
     @autoreleasepool {
         MMGateReload();
         if (B5CIsSB()) {
@@ -3472,13 +3074,6 @@ void MMInstallBatch5C(void) {
                         });
                 }
             });
-        } else if (B5CIsPreferences()) {
-            B5CInstallCraneNav();
-            // 不再装 B5CInstallUISliderTick:Preferences 内
-            // PSSliderCell 滑条 tracking 路径不走此 hook(必死),
-            // 且与 SystemBoxPrefs 自有 setValue:/sendActions:
-            // tick 双播。函数保留供 SpringBoard 分支
-            // B5CInstallSliderTick 使用。
         } else if (B5CIsSafari()) {
             B5CInstallGitFari();
             static dispatch_once_t retryOnce;

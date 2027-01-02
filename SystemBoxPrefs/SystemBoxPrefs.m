@@ -12,7 +12,6 @@
 // rename this file to .mm and declare it as a C++ function.
 
 #import <Foundation/Foundation.h>
-#import "../SystemBox/SBXProbe.h"
 #import <notify.h>
 #import <UIKit/UIKit.h>
 #import <AudioToolbox/AudioToolbox.h>
@@ -173,7 +172,7 @@ static NSSet<NSString *> *SBXPrefWhitelist(void) {
             @"widgetMultiItemDrag",
             @"hideFolderTitleBackground",
             @"appStoreAdEnabled", @"noCShareEnabled", @"batmanEnabled", @"filesBrowsingOnlyEnabled", @"rippleEnabled", @"silkCursorEnabled", @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled", @"recordAnywhereEnabled", @"recorderBubbleEnabled",
-            @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"cameraFullscreenPhotoEnabled", @"cameraFullscreenVideoEnabled", @"cameraDoubleTapEnabled", @"cameraPauseEnabled", @"cameraTorchEnabled", @"cameraElapsedEnabled", @"cameraTapConfigEnabled", @"cameraTopOffset", @"cameraBottomOffset", @"cameraModeDialOffset",  @"autoScrollEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled", @"cameraShutterMuteEnabled", @"cameraWeChatMuteEnabled", @"cameraFullscreenPhotoOutputEnabled", @"cameraKeep169PhotoEnabled", @"cameraDefaultAspect169Enabled", @"cameraDefaultCaptureMode", @"swipeClearNotificationsEnabled", @"randomPasscodeEnabled", @"noMoreDisabledEnabled", @"notiTapDelayEnabled", @"alarmVibrateEnabled", @"hideAVControlsEnabled", @"leftPanEnabled", @"choicyPatchEnabled", @"craneSwitchEnabled", @"craneAutoLaunchEnabled", @"gitFariEnabled", @"animationSpeedEnabled", @"ccRespringEnabled", @"menuSleepEnabled", @"gradientSoundEnabled", @"stayPutEnabled", @"wxNoInterruptEnabled", @"hideSerialEnabled", @"hideSerialActivation", @"hideSerialHideAll", @"liquidSiriEnabled", @"dynamicXOrientationEnabled", @"dynamicXDownloadEnabled", @"dynamicXBluetoothEnabled", @"dynamicXFlashlightEnabled", @"dynamicXLowPowerEnabled", @"popOutButtonsEnabled", @"storeIDEnabled", @"zoneLongPressEnabled", @"kbrcEnabled", @"boardSwipeEnabled", @"passByCCSEnabled", @"passByCCActive", @"appLockEnabled", @"tiktokNoCreateButtonEnabled", @"swipeClearSensitivity", @"animationSpeedCoefficient", @"gradientSoundRampSeconds", @"keyBarQuickActionsEnabled", @"leftPanHapticEnabled", @"boardSwipeHapticEnabled", @"boardSwipeKeyboardSwitchEnabled", @"boardSwipePredictionBarEnabled", @"hsDeviceName", @"hsSoftware", @"hsModelName", @"hsModelNum", @"hsSerialNum", @"hsWarrantyTxt", @"hsWarrantyDate", @"hsNetwork", @"hsSongs", @"hsVideos", @"hsPhotos", @"hsApps", @"hsCapacity", @"hsAvailable", @"hsCarrier", @"hsWifi", @"hsBluetooth", @"hsIMEI", @"hsICCID", @"hsMEID", @"hsModem", @"hsEID", @"hsCarrierLock", @"hsVersion", @"hsSummary", @"hsBattery", @"stayPutBlockedApps", @"appLockProtectedApps", @"indicatorsEnabled", @"cowbellXEnabled", @"flashlight18Enabled", @"flashlight18AutoExpandEnabled", @"flashlight18BeamTrialEnabled", @"indicatorsShowVPN", @"indicatorsShowMute", @"indicatorsShowDND", @"indicatorsShowOrientationLock", @"indicatorsShowFlashlight", @"indicatorsShowLowPower", @"indicatorsShowBluetooth", @"indicatorsShowRecording", @"indicatorsShowCustomOrder", @"indicatorsSize", @"indicatorsSpacing", @"indicatorsOffsetX", @"indicatorsOffsetY", @"indicatorsCustomOrder", @"animationSpeedWroteCoefficient", @"kbrcBlurStyle", @"kbrcKeyRadius", @"kbrcPanelRadius", @"popOutBorderWidth", @"popOutHapticsOnRelease", @"popOutHapticsStyle", @"popOutLock", @"popOutLockY", @"popOutVolDown", @"popOutVolDownY", @"popOutVolUp", @"popOutVolUpY", @"storeIDLookupTimeoutSeconds", @"storeIDRetrySeconds", @"storeIDRowHeight", @"zoneLongPressDuration", @"zoneLongPressGlyphSize"]];
+            @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"cameraFullscreenPhotoEnabled", @"cameraFullscreenVideoEnabled", @"cameraDoubleTapEnabled", @"cameraPauseEnabled", @"cameraTorchEnabled", @"cameraElapsedEnabled", @"cameraTapConfigEnabled", @"cameraTopOffset", @"cameraBottomOffset", @"cameraModeDialOffset",  @"autoScrollEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled", @"cameraShutterMuteEnabled", @"cameraWeChatMuteEnabled", @"cameraFullscreenPhotoOutputEnabled", @"cameraKeep169PhotoEnabled", @"cameraDefaultAspect169Enabled", @"cameraDefaultCaptureMode", @"swipeClearNotificationsEnabled", @"randomPasscodeEnabled", @"noMoreDisabledEnabled", @"notiTapDelayEnabled", @"alarmVibrateEnabled", @"hideAVControlsEnabled", @"leftPanEnabled", @"choicyPatchEnabled", @"craneSwitchEnabled", @"craneAutoLaunchEnabled", @"gitFariEnabled", @"animationSpeedEnabled", @"ccRespringEnabled", @"menuSleepEnabled", @"gradientSoundEnabled", @"stayPutEnabled", @"wxNoInterruptEnabled", @"hideSerialEnabled", @"hideSerialActivation", @"hideSerialHideAll", @"liquidSiriEnabled", @"popOutButtonsEnabled", @"storeIDEnabled", @"zoneLongPressEnabled", @"boardSwipeEnabled", @"passByCCSEnabled", @"passByCCActive", @"appLockEnabled", @"tiktokNoCreateButtonEnabled", @"swipeClearSensitivity", @"animationSpeedCoefficient", @"gradientSoundRampSeconds", @"keyBarQuickActionsEnabled", @"leftPanHapticEnabled", @"boardSwipeHapticEnabled", @"boardSwipeKeyboardSwitchEnabled", @"boardSwipePredictionBarEnabled", @"hsDeviceName", @"hsSoftware", @"hsModelName", @"hsModelNum", @"hsSerialNum", @"hsWarrantyTxt", @"hsWarrantyDate", @"hsNetwork", @"hsSongs", @"hsVideos", @"hsPhotos", @"hsApps", @"hsCapacity", @"hsAvailable", @"hsCarrier", @"hsWifi", @"hsBluetooth", @"hsIMEI", @"hsICCID", @"hsMEID", @"hsModem", @"hsEID", @"hsCarrierLock", @"hsVersion", @"hsSummary", @"hsBattery", @"stayPutBlockedApps", @"appLockProtectedApps", @"indicatorsEnabled", @"cowbellXEnabled", @"flashlight18Enabled", @"flashlight18AutoExpandEnabled", @"flashlight18BeamTrialEnabled", @"indicatorsShowVPN", @"indicatorsShowMute", @"indicatorsShowDND", @"indicatorsShowOrientationLock", @"indicatorsShowFlashlight", @"indicatorsShowLowPower", @"indicatorsShowBluetooth", @"indicatorsShowRecording", @"indicatorsShowCustomOrder", @"indicatorsSize", @"indicatorsSpacing", @"indicatorsOffsetX", @"indicatorsOffsetY", @"indicatorsCustomOrder", @"animationSpeedWroteCoefficient", @"popOutBorderWidth", @"popOutHapticsOnRelease", @"popOutHapticsStyle", @"popOutLock", @"popOutLockY", @"popOutVolDown", @"popOutVolDownY", @"popOutVolUp", @"popOutVolUpY", @"storeIDLookupTimeoutSeconds", @"storeIDRetrySeconds", @"storeIDRowHeight", @"zoneLongPressDuration", @"zoneLongPressGlyphSize"]];
     });
     return keys;
 }
@@ -290,13 +289,13 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
                                             @"rippleEnabled", @"silkCursorEnabled",
                                             @"lensLockEnabled", @"alarmSearchEnabled",
                                             @"hideUpdateEraseEnabled",
-                                            @"recordAnywhereEnabled", @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"cameraFullscreenPhotoEnabled", @"cameraFullscreenVideoEnabled", @"cameraDoubleTapEnabled", @"cameraPauseEnabled", @"cameraTorchEnabled", @"cameraElapsedEnabled", @"cameraTapConfigEnabled", @"cameraShutterMuteEnabled", @"cameraWeChatMuteEnabled", @"cameraFullscreenPhotoOutputEnabled", @"cameraKeep169PhotoEnabled", @"cameraDefaultAspect169Enabled", @"autoScrollEnabled", @"recorderBubbleEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled", @"swipeClearNotificationsEnabled", @"randomPasscodeEnabled", @"noMoreDisabledEnabled", @"notiTapDelayEnabled", @"alarmVibrateEnabled", @"hideAVControlsEnabled", @"leftPanEnabled", @"choicyPatchEnabled", @"craneSwitchEnabled", @"craneAutoLaunchEnabled", @"gitFariEnabled", @"animationSpeedEnabled", @"ccRespringEnabled", @"menuSleepEnabled", @"gradientSoundEnabled", @"stayPutEnabled", @"wxNoInterruptEnabled", @"hideSerialEnabled", @"hideSerialActivation", @"hideSerialHideAll", @"liquidSiriEnabled", @"dynamicXOrientationEnabled", @"dynamicXDownloadEnabled", @"dynamicXBluetoothEnabled", @"dynamicXFlashlightEnabled", @"dynamicXLowPowerEnabled", @"popOutButtonsEnabled", @"storeIDEnabled", @"zoneLongPressEnabled", @"kbrcEnabled", @"boardSwipeEnabled", @"passByCCSEnabled", @"passByCCActive", @"appLockEnabled", @"tiktokNoCreateButtonEnabled", @"indicatorsEnabled", @"cowbellXEnabled", @"flashlight18Enabled", @"indicatorsShowVPN", @"indicatorsShowMute", @"indicatorsShowDND", @"indicatorsShowOrientationLock", @"indicatorsShowFlashlight", @"indicatorsShowLowPower", @"indicatorsShowBluetooth", @"indicatorsShowRecording", @"keyBarQuickActionsEnabled", @"boardSwipeHapticEnabled", @"flashlight18AutoExpandEnabled", @"flashlight18BeamTrialEnabled", @"boardSwipeKeyboardSwitchEnabled", @"boardSwipePredictionBarEnabled", @"leftPanHapticEnabled"];
+                                            @"recordAnywhereEnabled", @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"cameraFullscreenPhotoEnabled", @"cameraFullscreenVideoEnabled", @"cameraDoubleTapEnabled", @"cameraPauseEnabled", @"cameraTorchEnabled", @"cameraElapsedEnabled", @"cameraTapConfigEnabled", @"cameraShutterMuteEnabled", @"cameraWeChatMuteEnabled", @"cameraFullscreenPhotoOutputEnabled", @"cameraKeep169PhotoEnabled", @"cameraDefaultAspect169Enabled", @"autoScrollEnabled", @"recorderBubbleEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled", @"swipeClearNotificationsEnabled", @"randomPasscodeEnabled", @"noMoreDisabledEnabled", @"notiTapDelayEnabled", @"alarmVibrateEnabled", @"hideAVControlsEnabled", @"leftPanEnabled", @"choicyPatchEnabled", @"craneSwitchEnabled", @"craneAutoLaunchEnabled", @"gitFariEnabled", @"animationSpeedEnabled", @"ccRespringEnabled", @"menuSleepEnabled", @"gradientSoundEnabled", @"stayPutEnabled", @"wxNoInterruptEnabled", @"hideSerialEnabled", @"hideSerialActivation", @"hideSerialHideAll", @"liquidSiriEnabled", @"popOutButtonsEnabled", @"storeIDEnabled", @"zoneLongPressEnabled", @"boardSwipeEnabled", @"passByCCSEnabled", @"passByCCActive", @"appLockEnabled", @"tiktokNoCreateButtonEnabled", @"indicatorsEnabled", @"cowbellXEnabled", @"flashlight18Enabled", @"indicatorsShowVPN", @"indicatorsShowMute", @"indicatorsShowDND", @"indicatorsShowOrientationLock", @"indicatorsShowFlashlight", @"indicatorsShowLowPower", @"indicatorsShowBluetooth", @"indicatorsShowRecording", @"keyBarQuickActionsEnabled", @"boardSwipeHapticEnabled", @"flashlight18AutoExpandEnabled", @"flashlight18BeamTrialEnabled", @"boardSwipeKeyboardSwitchEnabled", @"boardSwipePredictionBarEnabled", @"leftPanHapticEnabled"];
         for (NSUInteger i = 0; i < singleKeys.count && i < 200; i++) {
             NSString *name = [@"com.systembox.gate." stringByAppendingString:singleKeys[i]];
             id v = prefs[singleKeys[i]];
             BOOL on = v ? (([v isKindOfClass:[NSNumber class]] ||
                        [v isKindOfClass:[NSString class]]) && [v boolValue])
-                         : ![@[@"rippleEnabled", @"internalStorageEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"swipeClearNotificationsEnabled", @"randomPasscodeEnabled", @"noMoreDisabledEnabled", @"notiTapDelayEnabled", @"alarmVibrateEnabled", @"hideAVControlsEnabled", @"leftPanEnabled", @"choicyPatchEnabled", @"craneSwitchEnabled", @"craneAutoLaunchEnabled", @"gitFariEnabled", @"animationSpeedEnabled", @"ccRespringEnabled", @"menuSleepEnabled", @"gradientSoundEnabled", @"stayPutEnabled", @"wxNoInterruptEnabled", @"hideSerialEnabled", @"hideSerialActivation", @"hideSerialHideAll", @"liquidSiriEnabled", @"dynamicXOrientationEnabled", @"dynamicXDownloadEnabled", @"dynamicXBluetoothEnabled", @"dynamicXFlashlightEnabled", @"dynamicXLowPowerEnabled", @"popOutButtonsEnabled", @"storeIDEnabled", @"zoneLongPressEnabled", @"kbrcEnabled", @"boardSwipeEnabled", @"passByCCSEnabled", @"passByCCActive", @"appLockEnabled", @"tiktokNoCreateButtonEnabled", @"indicatorsEnabled", @"cowbellXEnabled", @"flashlight18Enabled"] containsObject:singleKeys[i]]; // 缺键默认开;默认关子项缺键发关(按名判定,不写死下标)
+                         : ![@[@"rippleEnabled", @"internalStorageEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"swipeClearNotificationsEnabled", @"randomPasscodeEnabled", @"noMoreDisabledEnabled", @"notiTapDelayEnabled", @"alarmVibrateEnabled", @"hideAVControlsEnabled", @"leftPanEnabled", @"choicyPatchEnabled", @"craneSwitchEnabled", @"craneAutoLaunchEnabled", @"gitFariEnabled", @"animationSpeedEnabled", @"ccRespringEnabled", @"menuSleepEnabled", @"gradientSoundEnabled", @"stayPutEnabled", @"wxNoInterruptEnabled", @"hideSerialEnabled", @"hideSerialActivation", @"hideSerialHideAll", @"liquidSiriEnabled", @"popOutButtonsEnabled", @"storeIDEnabled", @"zoneLongPressEnabled", @"boardSwipeEnabled", @"passByCCSEnabled", @"passByCCActive", @"appLockEnabled", @"tiktokNoCreateButtonEnabled", @"indicatorsEnabled", @"cowbellXEnabled", @"flashlight18Enabled"] containsObject:singleKeys[i]]; // 缺键默认开;默认关子项缺键发关(按名判定,不写死下标)
             if (gateTokens[i] == -1 &&
                 notify_register_check(name.UTF8String, &gateTokens[i]) != NOTIFY_STATUS_OK)
                 gateTokens[i] = -1;
@@ -769,14 +768,6 @@ static IMP sbxSliderOrigLayout = NULL;
 static const void *kSBXSliderTickKey = &kSBXSliderTickKey;
 static const void *kSBXSliderLastKey = &kSBXSliderLastKey;
 static const void *kSBXSliderPanKey = &kSBXSliderPanKey;
-// 探针带序号:SBXProbeLog 同内容去重,changed/attach 重复文案
-// 会被吞,序号保证每条都落盘。
-static void SBXSliderLog(NSString *message) {
-    static volatile int seq;
-    int n = __sync_add_and_fetch(&seq, 1);
-    SBXProbeLog(@"slider", [NSString stringWithFormat:@"#%d %@",
-        n, message ?: @""]);
-}
 @interface SBXSliderTickTarget : NSObject <UIGestureRecognizerDelegate>
 @property (nonatomic, strong) UISelectionFeedbackGenerator *feedback;
 @property (nonatomic, strong) UIImpactFeedbackGenerator *impact;
@@ -803,33 +794,27 @@ static void SBXSliderLog(NSString *message) {
     [self sliderChanged:slider src:@"target"];
 }
 - (void)sliderChanged:(UISlider *)slider src:(NSString *)src {
+    (void)src;
     double step = [objc_getAssociatedObject(slider, kSBXSliderTickKey) doubleValue];
+    if (step > 0 && (!slider.isTracking || !slider.window)) {
+        // 程序化刷新不误响;静默记位防下次拖动首格误播
+        objc_setAssociatedObject(slider, kSBXSliderLastKey,
+            @((NSInteger)llround(slider.value / step)),
+            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
     NSInteger tick = step > 0
         ? (NSInteger)llround(slider.value / step) : 0;
     NSNumber *last = objc_getAssociatedObject(slider, kSBXSliderLastKey);
-    SBXSliderLog([NSString stringWithFormat:
-        @"changed src=%@ tick=%ld value=%.4f step=%.4f last=%@ "
-         "tracking=%d window=%d",
-        src, (long)tick, slider.value, step, last ?: @"-",
-        slider.isTracking, slider.window != nil]);
     if (step <= 0) {
-        SBXSliderLog([NSString stringWithFormat:
-            @"skip noStep src=%@ tick=%ld value=%.4f step=%.4f",
-            src, (long)tick, slider.value, step]);
         return;
     }
     if (last && last.integerValue == tick) {
-        SBXSliderLog([NSString stringWithFormat:
-            @"skip sameTick src=%@ tick=%ld value=%.4f step=%.4f",
-            src, (long)tick, slider.value, step]);
         return;
     }
     objc_setAssociatedObject(slider, kSBXSliderLastKey, @(tick),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!last) { // 首次只记位不发声(layout 已种子,正常不走)
-        SBXSliderLog([NSString stringWithFormat:
-            @"skip firstSeed src=%@ tick=%ld value=%.4f step=%.4f",
-            src, (long)tick, slider.value, step]);
         return;
     }
     // 照 AutoLockSchedule 滚轮逐行:硬链 AudioToolbox 直接播
@@ -839,9 +824,6 @@ static void SBXSliderLog(NSString *message) {
     [self.feedback prepare];
     [self.impact impactOccurred];
     [self.impact prepare];
-    SBXSliderLog([NSString stringWithFormat:
-        @"play src=%@ tick=%ld value=%.4f step=%.4f",
-        src, (long)tick, slider.value, step]);
 }
 // PSSliderCell 可能在 refresh 时清掉 slider 的 target,
 // ValueChanged 不派发到我们。pan 手势并行观察拖动,
@@ -902,15 +884,12 @@ static void SBXSliderLayout(id self, SEL _cmd) {
         // remove,不打断本次触摸派发);pan 用 associated 指针
         // 防重复挂。
         SBXSliderTickTarget *shared = [SBXSliderTickTarget shared];
-        BOOL targetAdded = NO;
         if (![slider.allTargets containsObject:shared]) {
             [slider addTarget:shared
                        action:@selector(sliderChanged:)
              forControlEvents:UIControlEventValueChanged |
                               UIControlEventTouchDragInside];
-            targetAdded = YES;
         }
-        BOOL panAdded = NO;
         if (!objc_getAssociatedObject(slider, kSBXSliderPanKey)) {
             UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc]
                 initWithTarget:shared
@@ -922,19 +901,7 @@ static void SBXSliderLayout(id self, SEL _cmd) {
             [slider addGestureRecognizer:pan];
             objc_setAssociatedObject(slider, kSBXSliderPanKey, pan,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            panAdded = YES;
         }
-        // attach 探针只在实际 (重)挂时打:layout 拖动中反复跑,
-        // 每轮打会冲掉 300 行环形日志;targetAdded=YES 而
-        // panAdded=NO 即 target 被清后重挂的实锤。
-        if (targetAdded || panAdded)
-            SBXSliderLog([NSString stringWithFormat:
-                @"attach key=%@ tick=%ld value=%.4f step=%.4f "
-                 "targetAdded=%d panAdded=%d allTargets=%lu",
-                key ?: @"-",
-                (long)llround(slider.value / step), slider.value,
-                step, targetAdded, panAdded,
-                (unsigned long)slider.allTargets.count]);
     }
     CGRect bounds = cell.contentView.bounds;
     CGFloat valueWidth = 64.0, rightMargin = 64.0, leftMargin = 16.0;
@@ -966,62 +933,52 @@ static void SBXSliderLayout(id self, SEL _cmd) {
 // return 且永不重试,SBXSliderCell 不存在 -> 设置回退原生
 // PSSliderCell,layout/tick 挂载永不发生(无声无触感+数值切)。
 // 改为可重入注册,控制器建 specifiers 前再补一次。
-static IMP sbxSliderOrigSetValue = NULL;
 static IMP sbxSliderOrigSendActions = NULL;
-static void SBXSliderTickIfTagged(id self, NSString *src) {
-    if (![self isKindOfClass:[UISlider class]] ||
-        ![(UISlider *)self isTracking]) return;
+// 设置页全滑条 sendActionsForControlEvents 版:拖动写 _value 发
+// ValueChanged 不走 setValue。ValueChanged+isTracking+window 才
+// tick;SBXSliderCell 内滑条已有 target/pan tick,跳过防双播。
+static void SBXSliderSendActionsTick(id self) {
+    if (![self isKindOfClass:[UISlider class]]) return;
     UISlider *slider = (UISlider *)self;
+    if (!slider.isTracking || !slider.window) return;
+    for (UIView *v = slider.superview; v; v = v.superview)
+        if ([NSStringFromClass([v class])
+                isEqualToString:@"SBXSliderCell"]) return;
     if (!objc_getAssociatedObject(slider, kSBXSliderTickKey)) {
-        // layout没跑/没打标兜底:祖先有SliderCell才现场打标
-        BOOL inSliderCell = NO;
-        for (UIView *v = slider.superview; v; v = v.superview)
-            if ([NSStringFromClass([v class]) containsString:@"SliderCell"]) { inSliderCell = YES; break; }
-        if (!inSliderCell) return;
         double step = slider.maximumValue <= 1.0 ? 0.01
             : slider.maximumValue >= 100 ? 10.0
-            : MAX(0.0001, (slider.maximumValue - slider.minimumValue) / 20.0);
-        objc_setAssociatedObject(slider, kSBXSliderTickKey, @(step), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            : MAX(0.0001, (slider.maximumValue -
+                           slider.minimumValue) / 20.0);
+        objc_setAssociatedObject(slider, kSBXSliderTickKey, @(step),
+            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(slider, kSBXSliderLastKey,
-            @((NSInteger)llround(slider.value / step)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        SBXSliderLog([NSString stringWithFormat:
-            @"attach fallback src=%@ tick=%ld value=%.4f step=%.4f "
-             "range=%.2f-%.2f",
-            src, (long)llround(slider.value / step), slider.value,
-            step, slider.minimumValue, slider.maximumValue]);
+            @((NSInteger)llround(slider.value / step)),
+            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    [[SBXSliderTickTarget shared] sliderChanged:slider src:src];
-}
-static void SBXSliderSetValue(id self, SEL _cmd, float value) {
-    if (sbxSliderOrigSetValue)
-        ((void (*)(id, SEL, float))sbxSliderOrigSetValue)(self, _cmd, value);
-    SBXSliderTickIfTagged(self, @"setValue");
+    [[SBXSliderTickTarget shared] sliderChanged:slider
+                                            src:@"sendActions"];
 }
 static void SBXSliderSendActions(id self, SEL _cmd,
                                  UIControlEvents events) {
     if (sbxSliderOrigSendActions)
         ((void (*)(id, SEL, UIControlEvents))
             sbxSliderOrigSendActions)(self, _cmd, events);
-    // 用户拖动tracking直接写_value发ValueChanged,不走setValue:
-    // (CI#309钩setValue:拖动全程不进)。sendActions必经且
-    // 与target列表无关,PSSliderCell清target也清不掉。
     if (events & UIControlEventValueChanged)
-        SBXSliderTickIfTagged(self, @"sendActions");
+        SBXSliderSendActionsTick(self);
 }
 static void SBXRegisterSliderCell(void) {
-    if (!sbxSliderOrigSetValue) {
-        Method sm = class_getInstanceMethod([UISlider class], @selector(setValue:));
-        if (sm) {
-            sbxSliderOrigSetValue = method_getImplementation(sm);
-            method_setImplementation(sm, (IMP)SBXSliderSetValue);
-        }
-    }
     if (!sbxSliderOrigSendActions) {
-        Method am = class_getInstanceMethod([UIControl class],
+        // 只覆盖 UISlider(继承时 class_addMethod,不碰 UIControl)
+        Method am = class_getInstanceMethod([UISlider class],
             @selector(sendActionsForControlEvents:));
         if (am) {
             sbxSliderOrigSendActions = method_getImplementation(am);
-            method_setImplementation(am, (IMP)SBXSliderSendActions);
+            if (!class_addMethod([UISlider class],
+                    @selector(sendActionsForControlEvents:),
+                    (IMP)SBXSliderSendActions,
+                    method_getTypeEncoding(am)))
+                method_setImplementation(am,
+                    (IMP)SBXSliderSendActions);
         }
     }
     if (!objc_getClass("SBXSliderCell")) {
@@ -1039,16 +996,6 @@ static void SBXRegisterSliderCell(void) {
             objc_registerClassPair(cls);
         }
     }
-    // 末尾探针:类不存在/orig 为空是滑条无声无触感的头号嫌疑,
-    // 每次注册调用都打(+load 与建 specifiers 前各一次)。
-    SBXSliderLog([NSString stringWithFormat:
-        @"registerSliderCell PSSliderCell=%d SBXSliderCell=%d "
-         "origLayout=%p origSetValue=%p origSendActions=%p",
-        objc_getClass("PSSliderCell") != Nil,
-        objc_getClass("SBXSliderCell") != Nil,
-        (void *)sbxSliderOrigLayout,
-        (void *)sbxSliderOrigSetValue,
-        (void *)sbxSliderOrigSendActions]);
 }
 @interface SBXSliderCellRegistrar : NSObject
 @end
@@ -1152,17 +1099,6 @@ static void SBXRegisterSliderCell(void) {
 
 // 0x4000 — subclasses override with their plist name.
 - (NSString *)sb_specifierPlistName { return @"Root"; }
-- (void)sbx_copyProbeLog:(id)sender {
-    NSString *log = SBXProbeCopyAll();
-    [UIPasteboard generalPasteboard].string = log;
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"探针日志已复制"
-        message:[NSString stringWithFormat:@"共 %lu 行,粘贴发回即可", (unsigned long)[log componentsSeparatedByString:@"\n"].count]
-        preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:a animated:YES completion:nil];
-}
-- (void)sbx_clearProbeLog:(id)sender { SBXProbeClear(); }
-
 // 0x400c — lazy-load specifiers from <sb_specifierPlistName>.plist, target=self.
 // NOTE: read/write of prefs is NOT via PS defaults domain; see read/setPreferenceValue below.
 - (NSMutableArray *)specifiers {

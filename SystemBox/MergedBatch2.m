@@ -1606,6 +1606,7 @@ static void MM2InstallNotiflyX(void) {
 // 入口(幂等;关时各 hook 走原逻辑并还原)
 // ============================================================
 void MMInstallBatch2(void) {
+    if (SBXIsGuardedFamily()) return;
     if (![MMBundleID() isEqualToString:@"com.apple.springboard"]) return;
     MMGateInit();
     MM2InstallEvanesco();

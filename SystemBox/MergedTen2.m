@@ -9,9 +9,6 @@
 #import <objc/message.h>
 #import <dlfcn.h>
 #import <math.h>
-#import "SBXProbe.h"
-static NSUInteger mt2ProbeSeq;
-#define MT2LOG(fmt, ...) SBXProbeLog(@"ripple", [NSString stringWithFormat:@"#%lu " fmt, (unsigned long)++mt2ProbeSeq, ##__VA_ARGS__])
 
 #pragma mark - 门控
 static NSArray<NSString *> *MT2Keys(void) {
@@ -275,7 +272,6 @@ static void MT2ClearBadges(void) {
         NSString *bundleID = MT2Call(application, @selector(bundleIdentifier));
         if ([bundleID isKindOfClass:[NSString class]] && bundleID.length) {
             MT2SuppressionTable()[bundleID] = @(MT2BadgeNumber(badge));
-            MT2LOG(@"clear bid=%@ badge=%lld", bundleID, MT2BadgeNumber(badge));
         }
     }
     MT2PersistSuppression();
@@ -303,8 +299,10 @@ static void MT2ClearBadges(void) {
     }
     [mt2PoppingBadges removeAllObjects];
 }
+static NSUInteger mt2RippleGeneration;
 static void MT2RestoreBadgesIfOff(void) {
     if (MT2On(@"rippleEnabled")) return;
+    mt2RippleGeneration++; // 关开关使进行中的触发清除失效(关开快速切换不误清)
     if (!mt2SuppressionLock) mt2SuppressionLock = [[NSLock alloc] init];
     [mt2SuppressionLock lock];
     NSDictionary *saved = [MT2SuppressionTable() copy];
@@ -327,7 +325,6 @@ static void MT2RestoreBadgesIfOff(void) {
         if ([icon respondsToSelector:NSSelectorFromString(@"noteBadgeDidChange")])
             ((void (*)(id, SEL))objc_msgSend)
                 (icon, NSSelectorFromString(@"noteBadgeDidChange"));
-        MT2LOG(@"restore bid=%@ badge=%@", bid, num);
     }
     mt2InsideClear = NO;
 }
@@ -474,7 +471,7 @@ static void MT2FollowTick(void) {
                            28 * mt2FollowVelocity;
     mt2FollowVelocity += acceleration * dt;
     mt2FollowShare += mt2FollowVelocity * dt;
-    mt2FollowShare = MAX(0, MIN(0.9, mt2FollowShare));
+    mt2FollowShare = MAX(-0.2, MIN(1.05, mt2FollowShare));
     for (NSDictionary *item in mt2FollowIcons) {
         CGPoint offset = [item[@"offset"] CGPointValue];
         MT2ApplyFollowItem(item,
@@ -490,6 +487,14 @@ static void MT2FollowTick(void) {
 static SBXRippleDriver *mt2Driver;
 static void MT2StartFollow(UIView *scrollView) {
     mt2FollowIcons = [MT2IconOffsets(scrollView, NO, nil) mutableCopy];
+    for (NSDictionary *item in mt2FollowIcons) {
+        UIView *icon = item[@"view"];
+        [icon.layer removeAnimationForKey:@"com.systembox.ripple.back"];
+        [icon.layer removeAnimationForKey:@"com.systembox.ripple.back.x"];
+        [icon.layer removeAnimationForKey:@"com.systembox.ripple.back.y"];
+        [icon.layer removeAnimationForKey:@"com.systembox.ripple.follow.x"];
+        [icon.layer removeAnimationForKey:@"com.systembox.ripple.follow.y"];
+    }
     mt2FollowShare = 0; mt2FollowVelocity = 0; mt2FollowTarget = 0;
     mt2FollowLastTime = 0;
     if (!mt2Driver) mt2Driver = [[SBXRippleDriver alloc] init];
@@ -502,21 +507,46 @@ static void MT2StopFollow(BOOL springBack) {
     [mt2FollowLink invalidate];
     mt2FollowLink = nil;
     if (springBack) {
+        CFTimeInterval now = CACurrentMediaTime();
         for (NSDictionary *item in mt2FollowIcons) {
             UIView *icon = item[@"view"];
-            CASpringAnimation *anim = [CASpringAnimation
-                animationWithKeyPath:@"transform.translation"];
-            anim.mass = 1; anim.stiffness = 420; anim.damping = 21;
-            anim.initialVelocity = 0;
-            anim.fromValue = [NSValue valueWithCGPoint:
-                CGPointMake(icon.layer.transform.m41, icon.layer.transform.m42)];
-            anim.toValue = [NSValue valueWithCGPoint:CGPointZero];
-            anim.duration = anim.settlingDuration;
-            [icon.layer addAnimation:anim forKey:@"com.systembox.ripple.back"];
+            CGPoint offset = [item[@"offset"] CGPointValue];
+            CGFloat length = hypot(offset.x, offset.y);
+            CGFloat delay = MIN(1, length / 26.0) * 0.12;
+            CGPoint pos = CGPointMake(offset.x * mt2FollowShare,
+                                      offset.y * mt2FollowShare);
+            CGPoint vel = CGPointMake(offset.x * mt2FollowVelocity,
+                                      offset.y * mt2FollowVelocity);
+            CGFloat speed = hypot(vel.x, vel.y);
+            if (speed > 400) { vel.x *= 400 / speed; vel.y *= 400 / speed; }
+            [icon.layer removeAnimationForKey:@"com.systembox.ripple.back"];
+            [icon.layer removeAnimationForKey:@"com.systembox.ripple.follow.x"];
+            [icon.layer removeAnimationForKey:@"com.systembox.ripple.follow.y"];
+            for (int axis = 0; axis < 2; axis++) {
+                CGFloat from = axis == 0 ? pos.x : pos.y;
+                CGFloat v = axis == 0 ? vel.x : vel.y;
+                CASpringAnimation *anim = [CASpringAnimation
+                    animationWithKeyPath:axis == 0
+                        ? @"transform.translation.x"
+                        : @"transform.translation.y"];
+                anim.mass = 1; anim.stiffness = 170; anim.damping = 12.5;
+                // CASpring initialVelocity 为相对位移归一化速度
+                anim.initialVelocity = fabs(from) > 0.01
+                    ? MAX(-10, MIN(10, v / (0 - from))) : 0;
+                anim.fromValue = @(from);
+                anim.toValue = @0;
+                anim.duration = anim.settlingDuration;
+                anim.beginTime = now + delay;
+                anim.fillMode = kCAFillModeBackwards;
+                [icon.layer addAnimation:anim forKey:axis == 0
+                    ? @"com.systembox.ripple.back.x"
+                    : @"com.systembox.ripple.back.y"];
+            }
             MT2ApplyFollowItem(item, CGPointZero); // 精确还原原 transform
         }
     }
     mt2FollowIcons = nil;
+    mt2FollowShare = 0; mt2FollowVelocity = 0; mt2FollowTarget = 0;
 }
 static void MT2DisableAncestorPans(UIView *view) {
     if (!mt2DisabledPans) mt2DisabledPans = [NSHashTable weakObjectsHashTable];
@@ -566,10 +596,19 @@ static void MT2RippleResetCleanup(void) {
     MT2RestorePans();
 }
 static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
+    (void)carriedShare;
+    NSUInteger generation = mt2RippleGeneration;
     NSMutableArray *badges = [NSMutableArray array];
-    NSArray<NSDictionary *> *items = MT2IconOffsets(scrollView, YES, badges);
+    // 复用跟随阶段收集的 items:origTransform 为位移前原值;触发时
+    // 重新收集会把跟随位移污染进 origTransform,model 回不到 identity。
+    NSArray<NSDictionary *> *items = [mt2FollowIcons copy];
+    if (items.count) {
+        NSMutableArray *icons = [NSMutableArray array];
+        MT2CollectViews(scrollView, 0, icons, badges);
+    } else {
+        items = MT2IconOffsets(scrollView, YES, badges);
+    }
     BOOL hadBadges = MT2HasBadges();
-    CGFloat shareNorm = MAX(0, MIN(1, MAX(mt2FollowShare, carriedShare) / 0.9));
     NSTimeInterval total = badges.count ? 0.35 : 0;
     NSTimeInterval settle = 0;
     CFTimeInterval now = CACurrentMediaTime();
@@ -578,8 +617,8 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
         UIView *icon = item[@"view"];
         CGPoint offset = [item[@"offset"] CGPointValue];
         CGFloat length = hypot(offset.x, offset.y);
-        CGFloat delay = MIN(1, length / 26.0) * 0.1 * (1 - shareNorm);
-        // 弹簧模拟生成关键帧(k=420 c=21)
+        CGFloat delay = MIN(1, length / 26.0) * 0.12;
+        // 弹簧模拟生成关键帧(k=170 c=12.5,与非触发回弹共用)
         CGPoint pos = CGPointMake(offset.x * mt2FollowShare,
                                   offset.y * mt2FollowShare);
         CGPoint vel = CGPointMake(offset.x * mt2FollowVelocity,
@@ -595,8 +634,8 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
                 [xs addObject:@(pos.x)]; [ys addObject:@(pos.y)];
                 [times addObject:@(t)];
             }
-            CGPoint accel = CGPointMake(-420 * pos.x - 21 * vel.x,
-                                        -420 * pos.y - 21 * vel.y);
+            CGPoint accel = CGPointMake(-170 * pos.x - 12.5 * vel.x,
+                                        -170 * pos.y - 12.5 * vel.y);
             vel.x += accel.x * dt; vel.y += accel.y * dt;
             pos.x += vel.x * dt; pos.y += vel.y * dt;
             CGFloat radial = length > 0
@@ -639,7 +678,7 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
                                            CGRectGetMidY(badge.window.bounds));
         CGFloat distance = hypot(center.x - windowCenter.x,
                                  center.y - windowCenter.y);
-        CGFloat delay = (1 - shareNorm) * MIN(1, distance / 400.0) * 0.1;
+        CGFloat delay = MIN(1, distance / 400.0) * 0.12;
         CABasicAnimation *scale = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
         scale.fromValue = @1; scale.toValue = @1.45;
         scale.duration = 0.25; scale.beginTime = now + delay;
@@ -670,27 +709,38 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
         (int64_t)((total + 0.02) * NSEC_PER_SEC)),
         dispatch_get_main_queue(), ^{
-            if (!MT2On(@"rippleEnabled")) { // 动画途中关开关:不清除,还原角标视图
+            if (!MT2On(@"rippleEnabled") || generation != mt2RippleGeneration) { // 动画途中关开关(或关开快速切换):不清除,还原角标视图
                 for (UIView *bv in [mt2PoppingBadges allObjects]) MT2CleanBadgeView(bv);
                 [mt2PoppingBadges removeAllObjects];
-                MT2LOG(@"clear cancelled switch-off");
                 return;
             }
             MT2ClearBadges();
         });
 }
-static void MT2SnapPaging(UIView *view) {
+static void MT2SnapPaging(UIView *view, NSTimeInterval delay) {
     if (![view isKindOfClass:[UIScrollView class]]) return;
-    UIScrollView *scroll = (UIScrollView *)view;
-    if (!scroll.pagingEnabled || scroll.bounds.size.width <= 0) return;
-    CGFloat width = scroll.bounds.size.width;
-    CGFloat maxX = MAX(0, scroll.contentSize.width - width);
-    CGFloat target = MIN(maxX, MAX(0, round(scroll.contentOffset.x / width) * width));
-    if (fabs(target - scroll.contentOffset.x) > 0.5) {
-        MT2LOG(@"snapPaging %.1f -> %.1f", scroll.contentOffset.x, target);
-        [scroll setContentOffset:CGPointMake(target, scroll.contentOffset.y)
-                        animated:YES];
-    }
+    __weak UIScrollView *weakScroll = (UIScrollView *)view;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+        (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIScrollView *scroll = weakScroll;
+        if (!scroll || !scroll.pagingEnabled ||
+            scroll.bounds.size.width <= 0) return;
+        if (scroll.isDragging || scroll.isDecelerating ||
+            mt2FollowIcons.count) return; // 用户已接管/新一轮跟随,不抢
+        CGFloat width = scroll.bounds.size.width;
+        UIEdgeInsets inset = scroll.adjustedContentInset;
+        CGFloat minX = -inset.left;
+        CGFloat maxX = MAX(minX, scroll.contentSize.width - width +
+                                 inset.right);
+        CGFloat page = round((scroll.contentOffset.x - minX) / width);
+        CGFloat target = MIN(maxX, MAX(minX, minX + page * width));
+        CGFloat drift = fabs(target - scroll.contentOffset.x);
+        if (drift > 0.5) {
+            [scroll setContentOffset:CGPointMake(target,
+                                                 scroll.contentOffset.y)
+                            animated:drift > 2.0]; // 小漂移非 animated
+        }
+    });
 }
 @implementation SBXRippleObserver
 + (instancetype)shared {
@@ -705,19 +755,13 @@ static void MT2SnapPaging(UIView *view) {
 }
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)recognizer {
     BOOL ok = MT2On(@"rippleEnabled") && !MT2IsEditing();
-    MT2LOG(@"shouldBegin ok=%d on=%d editing=%d", ok,
-           MT2On(@"rippleEnabled"), MT2IsEditing());
     return ok;
 }
 - (void)handlePinch:(SBXRipplePinch *)recognizer {
-    MT2LOG(@"state=%ld base=%.1f last=%.1f scale=%.3f on=%d editing=%d",
-           (long)recognizer.state, recognizer.baseSpan,
-           recognizer.lastSpan, recognizer.scale,
-           MT2On(@"rippleEnabled"), MT2IsEditing());
     if (!MT2On(@"rippleEnabled") || MT2IsEditing()) {
         MT2StopFollow(YES); // 中途关开关/进编辑:停跟随并还原图标
         MT2RestorePans();
-        MT2SnapPaging(recognizer.view);
+        MT2SnapPaging(recognizer.view, 0.35);
         return;
     }
     UIView *scrollView = recognizer.view;
@@ -743,8 +787,9 @@ static void MT2SnapPaging(UIView *view) {
         CGFloat span = MAX(recognizer.lastSpan, recognizer.baseSpan * recognizer.scale);
         recognizer.lastSpan = span;
         CGFloat progress = recognizer.baseSpan > 0
-            ? (span - recognizer.baseSpan) / 40.0 : 0;
-        mt2FollowTarget = progress > 0 ? 0.9 * progress / (progress + 0.6364) : 0;
+            ? (span - recognizer.baseSpan) / 70.0 : 0;
+        mt2FollowTarget = progress > 0
+            ? 1.0 * progress / (progress + 0.6364) : progress;
     } else if (recognizer.state == UIGestureRecognizerStateEnded) {
         CGFloat delta = recognizer.lastSpan - recognizer.baseSpan;
         // 原版 FIZZSpreadFinish:span 有效时 delta>=40 才触发;
@@ -754,8 +799,6 @@ static void MT2SnapPaging(UIView *view) {
         BOOL trigger = recognizer.lastSpan > 0
             ? (delta >= 24 || (recognizer.scale >= 1.15 && delta >= 14))
             : recognizer.scale > 1.02;
-        MT2LOG(@"ended delta=%.1f scale=%.3f trigger=%d", delta,
-               recognizer.scale, trigger);
         CGFloat carried = mt2FollowShare;
         [mt2FollowLink invalidate]; mt2FollowLink = nil;
         if (trigger) {
@@ -765,12 +808,12 @@ static void MT2SnapPaging(UIView *view) {
             MT2StopFollow(YES);
         }
         MT2RestorePans();
-        MT2SnapPaging(scrollView);
+        MT2SnapPaging(scrollView, trigger ? 0.45 : 0.35);
     } else if (recognizer.state == UIGestureRecognizerStateCancelled ||
                recognizer.state == UIGestureRecognizerStateFailed) {
         MT2StopFollow(YES);
         MT2RestorePans();
-        MT2SnapPaging(scrollView);
+        MT2SnapPaging(scrollView, 0.35);
     }
 }
 @end
@@ -785,12 +828,6 @@ static void MT2AttachRipple(UIView *scrollView) {
         NSString *name = NSStringFromClass([v class]);
         if (![name containsString:@"Folder"]) continue;
         if ([name containsString:@"RootFolder"]) break;
-        static char mt2SkipLoggedKey;
-        if (!objc_getAssociatedObject(scrollView, &mt2SkipLoggedKey)) {
-            objc_setAssociatedObject(scrollView, &mt2SkipLoggedKey, @YES,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            MT2LOG(@"attach skip folderAncestor=%@", name);
-        }
         return;
     }
     if (!mt2AttachedScrollViews)
@@ -800,7 +837,6 @@ static void MT2AttachRipple(UIView *scrollView) {
         for (UIGestureRecognizer *g in scrollView.gestureRecognizers)
             if ([g isKindOfClass:[SBXRipplePinch class]]) return;
         [mt2AttachedScrollViews removeObject:scrollView];
-        MT2LOG(@"attach re-add missing pinch");
     }
     [mt2AttachedScrollViews addObject:scrollView];
     SBXRipplePinch *pinch = [[SBXRipplePinch alloc]
@@ -810,7 +846,6 @@ static void MT2AttachRipple(UIView *scrollView) {
     pinch.delaysTouchesBegan = NO;
     pinch.delaysTouchesEnded = NO;
     [scrollView addGestureRecognizer:pinch];
-    MT2LOG(@"attach ok scroll=%@", NSStringFromClass([scrollView class]));
     // 不再永久改 ancestor pan 的 maximumNumberOfTouches;
     // pinch 开始时临时限制、结束还原(MT2LimitAncestorPans)
 }
@@ -832,9 +867,6 @@ static NSArray<UIWindow *> *MT2AllWindows(void) {
 }
 static void MT2ScanAllWindows(void) {
     NSArray<UIWindow *> *windows = MT2AllWindows();
-    MT2LOG(@"scan windows=%lu attached=%lu",
-           (unsigned long)windows.count,
-           (unsigned long)mt2AttachedScrollViews.count);
     for (UIWindow *window in windows) MT2ScanScrollViews(window, 0);
 }
 static IMP mt2OrigScrollInit, mt2OrigScrollLayout, mt2OrigRootWillAppear;
@@ -867,9 +899,6 @@ static void MT2InstallRipple(void) {
     Class appCls = objc_getClass("SBApplication");
     Class iconCls = objc_getClass("SBIcon");
     if (!badgeCls && !appCls) return;
-    MT2LOG(@"install on=%d badgeCls=%d appCls=%d iconCls=%d scrollCls=%d",
-           MT2On(@"rippleEnabled"), !!badgeCls, !!appCls, !!iconCls,
-           !!objc_getClass("SBIconScrollView"));
     if (!MT2On(@"rippleEnabled")) {
         // 启动时关状态:抑制表是注销前残留,新进程角标为真实值,直接清表
         // 防日后开开关误压同数值角标(不还原,底层值本就真实)。
@@ -878,7 +907,6 @@ static void MT2InstallRipple(void) {
         if (MT2SuppressionTable().count) {
             [MT2SuppressionTable() removeAllObjects];
             MT2PersistSuppression();
-            MT2LOG(@"startup cleared stale suppression");
         }
         [mt2SuppressionLock unlock];
     }
@@ -918,10 +946,8 @@ static void MT2InstallRipple(void) {
                        (IMP)MT2ScrollInit, &mt2OrigScrollInit);
         BOOL okLayout = MT2Install(scrollCls, @selector(layoutSubviews),
                        (IMP)MT2ScrollLayout, &mt2OrigScrollLayout);
-        MT2LOG(@"scroll hooks init=%d layout=%d", okInit, okLayout);
         mt2RippleInstalled = YES;
     } else {
-        MT2LOG(@"scrollCls missing, will retry install");
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ MT2ScanAllWindows(); });

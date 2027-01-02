@@ -24,7 +24,6 @@
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import "MergedMore.h"
-#import "SBXProbe.h"
 
 void MMInstallBatch5A(void);
 
@@ -367,44 +366,6 @@ static void B5AInstallRandomPasscode(void) {
 // 随后 dispatch_async 主队列清零(此前只在锁屏后清,输错后
 // 计数不清、正确密码仍等)。ivar 清理按类型大小 memset 标量,
 // 对象 ivar 不碰(此前 memset 8 写穿小标量、对象置 nil 误杀)。
-// 探针带序号:install 每 cls/sel encoding/结果、blocked/
-// remaining 命中 orig 值、noteFailed/setFailed、reset 单例与
-// ivar 名/类型/清前值。install/reset 重复内容去重防刷爆环形
-// 日志,事件行每行带序号全记。
-
-static volatile int32_t b5aProbeSeq;
-static void B5AProbe(NSString *tag, NSString *format, ...)
-    NS_FORMAT_FUNCTION(2, 3);
-static void B5AProbe(NSString *tag, NSString *format, ...) {
-    va_list args;
-    va_start(args, format);
-    NSString *message =
-        [[NSString alloc] initWithFormat:format arguments:args];
-    va_end(args);
-    int32_t seq = __sync_add_and_fetch(&b5aProbeSeq, 1);
-    SBXProbeLog(tag, [NSString stringWithFormat:@"#%d %@",
-                                                (int)seq, message]);
-}
-// 同 key 只记一次(install 结果/didMove window 类等重复行)。
-static void B5AProbeOnce(NSString *key, NSString *tag,
-                         NSString *format, ...) NS_FORMAT_FUNCTION(3, 4);
-static void B5AProbeOnce(NSString *key, NSString *tag,
-                         NSString *format, ...) {
-    static NSMutableSet<NSString *> *seen;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ seen = [NSMutableSet set]; });
-    @synchronized (seen) {
-        if ([seen containsObject:key]) return;
-        if (seen.count > 512) [seen removeAllObjects];
-        [seen addObject:key];
-    }
-    va_list args;
-    va_start(args, format);
-    NSString *message =
-        [[NSString alloc] initWithFormat:format arguments:args];
-    va_end(args);
-    B5AProbe(tag, @"%@", message);
-}
 
 typedef struct {
     Class cls;
@@ -484,11 +445,6 @@ static BOOL B5ABlocked(id self, SEL _cmd) {
     BOOL origValue = orig ? ((BOOL (*)(id, SEL))orig)(self, _cmd) : NO;
     B5ANoMorePop(pushed);
     BOOL on = B5AGateOn(kB5ANoMoreDisabled);
-    B5AProbe(@"nomoredisabled",
-             @"blocked hit cls=%@ sel=%@ orig=%d gate=%d return=%d",
-             NSStringFromClass(object_getClass(self)),
-             NSStringFromSelector(_cmd), origValue, on,
-             on ? NO : origValue);
     return on ? NO : origValue;
 }
 static id B5ABlockedUntilDate(id self, SEL _cmd) {
@@ -498,11 +454,6 @@ static id B5ABlockedUntilDate(id self, SEL _cmd) {
     id origValue = orig ? ((id (*)(id, SEL))orig)(self, _cmd) : nil;
     B5ANoMorePop(pushed);
     BOOL on = B5AGateOn(kB5ANoMoreDisabled);
-    B5AProbe(@"nomoredisabled",
-             @"blocked hit cls=%@ sel=%@ orig=%@ gate=%d return=%@",
-             NSStringFromClass(object_getClass(self)),
-             NSStringFromSelector(_cmd), origValue ?: @"nil", on,
-             on ? @"nil" : (origValue ?: @"nil"));
     return on ? nil : origValue;
 }
 static double B5ARemainingTimeDouble(id self, SEL _cmd) {
@@ -513,12 +464,6 @@ static double B5ARemainingTimeDouble(id self, SEL _cmd) {
         orig ? ((double (*)(id, SEL))orig)(self, _cmd) : 0;
     B5ANoMorePop(pushed);
     BOOL on = B5AGateOn(kB5ANoMoreDisabled);
-    B5AProbe(@"nomoredisabled",
-             @"remaining hit cls=%@ sel=%@ orig=%.3f gate=%d "
-             @"return=%.3f",
-             NSStringFromClass(object_getClass(self)),
-             NSStringFromSelector(_cmd), origValue, on,
-             on ? 0.0 : origValue);
     return on ? 0 : origValue;
 }
 static NSInteger B5ARemainingTimeInt(id self, SEL _cmd) {
@@ -529,21 +474,10 @@ static NSInteger B5ARemainingTimeInt(id self, SEL _cmd) {
         orig ? ((NSInteger (*)(id, SEL))orig)(self, _cmd) : 0;
     B5ANoMorePop(pushed);
     BOOL on = B5AGateOn(kB5ANoMoreDisabled);
-    B5AProbe(@"nomoredisabled",
-             @"remaining hit cls=%@ sel=%@ orig=%ld gate=%d "
-             @"return=%ld",
-             NSStringFromClass(object_getClass(self)),
-             NSStringFromSelector(_cmd), (long)origValue, on,
-             (long)(on ? 0 : origValue));
     return on ? 0 : origValue;
 }
 static void B5ANoteFailed0(id self, SEL _cmd) {
     BOOL on = B5AGateOn(kB5ANoMoreDisabled);
-    B5AProbe(@"nomoredisabled",
-             @"noteFailed cls=%@ sel=%@ gate=%d action=%@",
-             NSStringFromClass(object_getClass(self)),
-             NSStringFromSelector(_cmd), on,
-             on ? @"swallow+reset" : @"orig");
     if (on) {
         B5AScheduleResetFailedAttempts();
         return;
@@ -556,12 +490,6 @@ static void B5ANoteFailed0(id self, SEL _cmd) {
 }
 static void B5ANoteFailed1(id self, SEL _cmd, id arg) {
     BOOL on = B5AGateOn(kB5ANoMoreDisabled);
-    B5AProbe(@"nomoredisabled",
-             @"noteFailed cls=%@ sel=%@ argCls=%@ gate=%d action=%@",
-             NSStringFromClass(object_getClass(self)),
-             NSStringFromSelector(_cmd),
-             arg ? NSStringFromClass(object_getClass(arg)) : @"nil",
-             on, on ? @"swallow+reset" : @"orig");
     if (on) {
         B5AScheduleResetFailedAttempts();
         return;
@@ -574,11 +502,6 @@ static void B5ANoteFailed1(id self, SEL _cmd, id arg) {
 }
 static void B5ASetFailedAttempts(id self, SEL _cmd, NSInteger n) {
     BOOL on = B5AGateOn(kB5ANoMoreDisabled);
-    B5AProbe(@"nomoredisabled",
-             @"setFailed cls=%@ sel=%@ n=%ld gate=%d action=%@",
-             NSStringFromClass(object_getClass(self)),
-             NSStringFromSelector(_cmd), (long)n, on,
-             on ? (n > 0 ? @"force0+reset" : @"force0") : @"orig");
     Class entryCls = Nil;
     IMP orig = B5ANoMoreOrig(self, _cmd, &entryCls);
     BOOL pushed = B5ANoMorePush(self, _cmd, entryCls);
@@ -616,11 +539,6 @@ static void B5AInstallNoMoreHook(Class cls, NSString *selName,
     Method method = class_getInstanceMethod(cls, sel);
     NSString *clsName = NSStringFromClass(cls);
     if (!method) {
-        B5AProbeOnce(
-            [NSString stringWithFormat:@"install %@ %@ no-method",
-                                       clsName, selName],
-            @"nomoredisabled", @"install cls=%@ sel=%@ enc=- "
-            @"result=no-method", clsName, selName);
         return;
     }
     const char *enc = method_getTypeEncoding(method);
@@ -647,12 +565,6 @@ static void B5AInstallNoMoreHook(Class cls, NSString *selName,
             imp = (IMP)B5AFailedAttempts; allowed = "qli"; break;
     }
     if (!imp || !ret || !strchr(allowed, ret)) {
-        B5AProbeOnce(
-            [NSString stringWithFormat:@"install %@ %@ enc=%s skip",
-                                       clsName, selName, enc ?: "-"],
-            @"nomoredisabled",
-            @"install cls=%@ sel=%@ enc=%s ret=%c result=skip-encoding",
-            clsName, selName, enc ?: "-", ret ?: '?');
         return;
     }
     NSInteger count = b5aNoMoreEntryCount;
@@ -664,33 +576,14 @@ static void B5AInstallNoMoreHook(Class cls, NSString *selName,
             break;
         }
     if (entry && entry->installed) {
-        B5AProbeOnce(
-            [NSString stringWithFormat:@"install %@ %@ enc=%s ok",
-                                       clsName, selName, enc ?: "-"],
-            @"nomoredisabled",
-            @"install cls=%@ sel=%@ enc=%s ret=%c result=already",
-            clsName, selName, enc ?: "-", ret);
         return;
     }
     if (!entry && method_getImplementation(method) == imp) {
         // 继承命中已钩实现:基类条目沿继承链覆盖,跳过防递归。
-        B5AProbeOnce(
-            [NSString stringWithFormat:@"install %@ %@ enc=%s inh",
-                                       clsName, selName, enc ?: "-"],
-            @"nomoredisabled",
-            @"install cls=%@ sel=%@ enc=%s ret=%c "
-            @"result=skip-inherited-hooked",
-            clsName, selName, enc ?: "-", ret);
         return;
     }
     if (!entry) {
         if (count >= 64) {
-            B5AProbeOnce(
-                [NSString stringWithFormat:@"install %@ %@ full",
-                                           clsName, selName],
-                @"nomoredisabled",
-                @"install cls=%@ sel=%@ enc=%s ret=%c result=table-full",
-                clsName, selName, enc ?: "-", ret);
             return;
         }
         entry = &b5aNoMoreEntries[count];
@@ -703,14 +596,6 @@ static void B5AInstallNoMoreHook(Class cls, NSString *selName,
     }
     BOOL ok = B5ASwizzleOnce(cls, sel, imp, &entry->orig,
                              &entry->installed);
-    B5AProbeOnce(
-        [NSString stringWithFormat:@"install %@ %@ enc=%s %@",
-                                   clsName, selName, enc ?: "-",
-                                   ok ? @"ok" : @"fail"],
-        @"nomoredisabled",
-        @"install cls=%@ sel=%@ enc=%s ret=%c result=%@",
-        clsName, selName, enc ?: "-", ret,
-        ok ? @"installed" : @"swizzle-failed");
 }
 
 // 标量 ivar 类型大小;对象/结构体/指针等返回 0(不碰)。
@@ -723,139 +608,41 @@ static size_t B5AScalarIvarSize(char type) {
         default: return 0;
     }
 }
-static NSString *B5AIvarPreValue(id ctrl, Ivar ivar, const char *type,
-                                 void *addr) {
-    switch (type[0]) {
-        case 'B': return [NSString stringWithFormat:@"%d",
-                                                    *(BOOL *)addr];
-        case 'c': return [NSString stringWithFormat:@"%d",
-                                                    *(int8_t *)addr];
-        case 'C': return [NSString stringWithFormat:@"%u",
-                                                    *(uint8_t *)addr];
-        case 's': return [NSString stringWithFormat:@"%d",
-                                                    *(int16_t *)addr];
-        case 'S': return [NSString stringWithFormat:@"%u",
-                                                    *(uint16_t *)addr];
-        case 'i': return [NSString stringWithFormat:@"%d",
-                                                    *(int32_t *)addr];
-        case 'I': return [NSString stringWithFormat:@"%u",
-                                                    *(uint32_t *)addr];
-        case 'f': return [NSString stringWithFormat:@"%.3f",
-                                                    *(float *)addr];
-        case 'd': return [NSString stringWithFormat:@"%.3f",
-                                                    *(double *)addr];
-        case 'l': case 'q':
-            return [NSString stringWithFormat:@"%lld",
-                                              *(long long *)addr];
-        case 'L': case 'Q':
-            return [NSString stringWithFormat:@"%llu",
-                                              *(unsigned long long *)addr];
-        case '@': case '#': {
-            void *raw = *(void **)addr;
-            if (!raw) return @"nil";
-            if ((uintptr_t)raw < 0x10000)
-                return [NSString stringWithFormat:@"ptr=%p", raw];
-            __unsafe_unretained id value = (__bridge id)raw;
-            @try {
-                return [NSString stringWithFormat:@"<%@ %p>",
-                        NSStringFromClass(object_getClass(value)),
-                        raw];
-            } @catch (__unused NSException *e) {
-                return [NSString stringWithFormat:@"ptr=%p", raw];
-            }
-        }
-        default: (void)ctrl; (void)ivar; return @"?";
-    }
-}
-
 // 清零失败计数与 blocked 标量 ivar:keybag 延迟由累计失败
 // 触发,只藏判定不够。setter 先行,再按类型大小 memset 标量;
-// 对象 ivar 只记录不清。探针 detail 内容不变时去重(安装重试/
-// bundle 加载反复调用不刷爆),值变化必记。
+// 对象 ivar 不碰。
 static void B5AResetFailedAttempts(void) {
-    if (!B5AGateOn(kB5ANoMoreDisabled)) {
-        B5AProbeOnce(@"reset gate-off", @"nomoredisabled",
-                     @"reset gate=0 action=skip");
-        return;
-    }
-    NSMutableString *detail = [NSMutableString stringWithString:@"reset"];
+    if (!B5AGateOn(kB5ANoMoreDisabled)) return;
     NSMutableSet<NSValue *> *seenCtrls = [NSMutableSet set];
     for (NSString *name in @[@"SBUserAuthenticationController",
                              @"SBFUserAuthenticationController"]) {
         Class cls = objc_getClass(name.UTF8String);
-        if (!cls) {
-            [detail appendFormat:@" | %@ cls=nil", name];
-            continue;
-        }
+        if (!cls) continue;
         id ctrl = nil;
-        NSString *via = nil;
         for (NSString *selName in @[@"sharedController", @"sharedInstance",
                                     @"sharedAuthenticationController"]) {
             SEL sel = NSSelectorFromString(selName);
             if ([cls respondsToSelector:sel]) {
                 ctrl = ((id (*)(id, SEL))objc_msgSend)(cls, sel);
-                if (ctrl) { via = selName; break; }
+                if (ctrl) break;
             }
         }
-        if (!ctrl) {
-            [detail appendFormat:@" | %@ singleton=nil", name];
-            continue;
-        }
+        if (!ctrl) continue;
         NSValue *ptr = [NSValue valueWithPointer:(__bridge void *)ctrl];
-        if ([seenCtrls containsObject:ptr]) {
-            [detail appendFormat:@" | %@ singleton=%@ via=%@ dup-skip",
-             name, NSStringFromClass(object_getClass(ctrl)), via];
-            continue;
-        }
+        if ([seenCtrls containsObject:ptr]) continue;
         [seenCtrls addObject:ptr];
-        [detail appendFormat:@" | %@ singleton=%@ via=%@", name,
-         NSStringFromClass(object_getClass(ctrl)), via];
-        // 先快照 ivar 清前值(setter 可能已清零,快照在 setter 前)。
-        Class c = [ctrl class];
-        while (c && c != [NSObject class]) {
-            unsigned int count = 0;
-            Ivar *ivars = class_copyIvarList(c, &count);
-            for (unsigned int i = 0; i < count; i++) {
-                NSString *ivarName = @(ivar_getName(ivars[i]) ?: "");
-                NSString *lower = ivarName.lowercaseString;
-                if (![lower containsString:@"failed"] &&
-                    ![lower containsString:@"blocked"]) continue;
-                const char *type = ivar_getTypeEncoding(ivars[i]);
-                if (!type) continue;
-                ptrdiff_t offset = ivar_getOffset(ivars[i]);
-                size_t size = B5AScalarIvarSize(type[0]);
-                BOOL inBounds = offset >= 0 &&
-                    (size_t)offset + (size ? size : sizeof(void *)) <=
-                        class_getInstanceSize([ctrl class]);
-                void *addr =
-                    (void *)((char *)(__bridge void *)ctrl + offset);
-                [detail appendFormat:
-                    @" ivar=%@.%@ type=%s pre=%@ action=%@",
-                    NSStringFromClass(c), ivarName, type,
-                    inBounds ? B5AIvarPreValue(ctrl, ivars[i], type, addr)
-                             : @"oob",
-                    !inBounds ? @"skip-oob"
-                        : size ? [NSString stringWithFormat:
-                                      @"memset%zu", size]
-                        : (type[0] == '@' || type[0] == '#')
-                            ? @"skip-object" : @"skip-other"];
-            }
-            if (ivars) free(ivars);
-            c = class_getSuperclass(c);
-        }
         for (NSString *selName in @[@"setFailedPasscodeAttempts:",
                                     @"_setFailedPasscodeAttempts:",
                                     @"resetFailedPasscodeAttempts",
                                     @"_resetFailedPasscodeAttempts"]) {
             SEL sel = NSSelectorFromString(selName);
             if (![ctrl respondsToSelector:sel]) continue;
-            [detail appendFormat:@" setter=%@", selName];
             if ([selName hasSuffix:@":"])
                 ((void (*)(id, SEL, NSInteger))objc_msgSend)(ctrl, sel, 0);
             else
                 ((void (*)(id, SEL))objc_msgSend)(ctrl, sel);
         }
-        c = [ctrl class];
+        Class c = [ctrl class];
         while (c && c != [NSObject class]) {
             unsigned int count = 0;
             Ivar *ivars = class_copyIvarList(c, &count);
@@ -879,9 +666,6 @@ static void B5AResetFailedAttempts(void) {
             c = class_getSuperclass(c);
         }
     }
-    B5AProbeOnce([NSString stringWithFormat:@"reset-detail %@",
-                                            detail],
-                 @"nomoredisabled", @"%@", detail);
 }
 static IMP b5aOrigLockUIForReset;
 static BOOL b5aInstLockUIForReset;
@@ -903,26 +687,12 @@ static void B5AInstallNoMoreDisabled(void) {
             B5ASwizzleOnce(lockManager, sel, (IMP)B5ALockUIForReset,
                            &b5aOrigLockUIForReset,
                            &b5aInstLockUIForReset);
-        B5AProbeOnce(
-            [NSString stringWithFormat:
-                @"install SBLockScreenManager lockUI enc=%s %@",
-                enc ?: "-", ok ? @"ok" : @"skip"],
-            @"nomoredisabled",
-            @"install cls=SBLockScreenManager sel=%@ enc=%s ret=%c "
-            @"result=%@",
-            NSStringFromSelector(sel), enc ?: "-", ret ?: '?',
-            ok ? @"installed"
-               : (method ? @"skip-encoding" : @"no-method"));
     }
     B5AResetFailedAttempts();
     for (NSString *name in @[@"SBFUserAuthenticationController",
                              @"SBUserAuthenticationController"]) {
         Class cls = objc_getClass(name.UTF8String);
         if (!cls) {
-            B5AProbeOnce(
-                [NSString stringWithFormat:@"install %@ cls-nil", name],
-                @"nomoredisabled", @"install cls=%@ result=cls-nil",
-                name);
             continue;
         }
         for (NSString *selName in @[@"_isPermanentlyBlocked",
@@ -966,7 +736,6 @@ static void B5AInstallNoMoreDisabled(void) {
 // 窗口外永不重挡(此前每次 setFrame 都续禁+新定时器,横幅
 // 整个生命周期点不了);didMoveToWindow window==nil 清
 // deadline(下次呈现重新计时)并恢复交互防复用残留禁用。
-// 此前 5s 强关横幅块已删:只在 5s 后探针记录 window/hidden
 // 状态,不 dismiss/不隐藏。
 
 static IMP b5aOrigShortLookSetFrame, b5aOrigShortLookDidMoveToWindow;
@@ -1002,13 +771,6 @@ static void B5ANotiTapDisableIfBanner(UIView *view) {
                              @(deadline),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     view.userInteractionEnabled = NO;
-    B5AProbe(@"notitapdelay",
-             @"first-hit view=%@ window=%@ hidden=%d deadline=%.3f",
-             NSStringFromClass(object_getClass(view)),
-             view.window
-                 ? NSStringFromClass(object_getClass(view.window))
-                 : @"nil",
-             view.hidden, deadline);
     __weak UIView *weakView = view;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  (int64_t)(0.5 * NSEC_PER_SEC)),
@@ -1022,13 +784,6 @@ static void B5ANotiTapDisableIfBanner(UIView *view) {
         // 窗口外 setFrame 不得重挡。
         if (!current || current.doubleValue != deadline) return;
         v.userInteractionEnabled = YES;
-        B5AProbe(@"notitapdelay",
-                 @"restore view=%@ window=%@ hidden=%d",
-                 NSStringFromClass(object_getClass(v)),
-                 v.window
-                     ? NSStringFromClass(object_getClass(v.window))
-                     : @"nil",
-                 v.hidden);
     });
     // 5s 后只记录状态,不强关(原强关块已删)。
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
@@ -1036,21 +791,10 @@ static void B5ANotiTapDisableIfBanner(UIView *view) {
                    dispatch_get_main_queue(), ^{
         UIView *v = weakView;
         if (!v) {
-            B5AProbe(@"notitapdelay",
-                     @"after5s view=nil window=nil hidden=-");
             return;
         }
         NSNumber *current =
             objc_getAssociatedObject(v, &kB5ANotiTapDeadlineKey);
-        B5AProbe(@"notitapdelay",
-                 @"after5s view=%@ window=%@ hidden=%d "
-                 @"interaction=%d deadlineMatch=%d",
-                 NSStringFromClass(object_getClass(v)),
-                 v.window
-                     ? NSStringFromClass(object_getClass(v.window))
-                     : @"nil",
-                 v.hidden, v.userInteractionEnabled,
-                 current && current.doubleValue == deadline);
     });
 }
 
@@ -1065,25 +809,11 @@ static void B5AShortLookDidMoveToWindow(UIView *self, SEL _cmd) {
         ((void (*)(id, SEL))b5aOrigShortLookDidMoveToWindow)(self,
                                                              _cmd);
     if (self.window) {
-        // window 类每种只记一次:横幅判定失效时能看到实际类名,
-        // 通知列表大量 didMove 不刷爆。
-        NSString *windowCls =
-            NSStringFromClass(object_getClass(self.window));
-        if (B5AGateOn(kB5ANotiTapDelay))
-            B5AProbeOnce(
-                [NSString stringWithFormat:@"notitap didMove %@",
-                                           windowCls],
-                @"notitapdelay", @"didMoveToWindow window=%@",
-                windowCls);
         B5ANotiTapDisableIfBanner(self);
     } else {
         NSNumber *deadlineNum =
             objc_getAssociatedObject(self, &kB5ANotiTapDeadlineKey);
         if (deadlineNum) {
-            B5AProbe(@"notitapdelay",
-                     @"didMoveToWindow window=nil clear-deadline "
-                     @"hidden=%d",
-                     self.hidden);
             objc_setAssociatedObject(self, &kB5ANotiTapDeadlineKey,
                                      nil,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1385,6 +1115,7 @@ static void B5ADyldAddImage(const struct mach_header *header,
 // hook installed 旗保证不重复 swizzle、不打断 orig 链。
 // 无 ctor,不建 UIKit 对象。
 void MMInstallBatch5A(void) {
+    if (SBXIsGuardedFamily()) return;
     if (B5AIsSpringBoard()) {
         B5AInstallSwipeClear();
         B5AInstallRandomPasscode();

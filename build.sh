@@ -32,7 +32,7 @@ test -s build/gen/StoreAdamID.o
 # SpringBoard/Preferences/UIKit 等进程,必须能在沙盒 App/Preferences 里
 # dlopen:私有类一律 objc_getClass/NSClassFromString 动态查找(无私有类
 # 直接引用,下方 CI 断言),非 UIKit 框架全弱链。
-build_tweak SystemBox SystemBox/Tweak.x build/gen/fishhook.o build/gen/StoreAdamID.o -L"$SWIFT_SDK/usr/lib/swift" -lswiftCore -x objective-c++ SystemBox/RingVolume.m SystemBox/RingVolumeRingerSliderView.m SystemBox/SafariDownloadClear.m SystemBox/AutoLockSchedule.m -x objective-c SystemBox/KBDefault.m SystemBox/OledKeyboard.m SystemBox/InternalStorageSettings_CN.m SystemBox/MergedTen.m SystemBox/MergedTen2.m SystemBox/MergedMore.m SystemBox/MergedMore2.m SystemBox/MergedMore3.m SystemBox/MergedBatch1.m SystemBox/MergedBatch2.m SystemBox/MergedBatch3.m SystemBox/MergedBatch4.m SystemBox/MergedBatch5A.m SystemBox/MergedBatch5B.m SystemBox/MergedBatch5C.m SystemBox/MergedBatch5D.m SystemBox/MergedBatch5E.m SystemBox/MergedBatch5F.m SystemBox/MergedBatch5G.m SystemBox/MergedBatch5H.m SystemBox/MergedBatch5I.m SystemBox/RecordReplay.m SystemBox/SBXProbe.m \
+build_tweak SystemBox SystemBox/Tweak.x build/gen/fishhook.o build/gen/StoreAdamID.o -L"$SWIFT_SDK/usr/lib/swift" -lswiftCore -x objective-c++ SystemBox/RingVolume.m SystemBox/RingVolumeRingerSliderView.m SystemBox/SafariDownloadClear.m SystemBox/AutoLockSchedule.m -x objective-c SystemBox/KBDefault.m SystemBox/OledKeyboard.m SystemBox/InternalStorageSettings_CN.m SystemBox/MergedTen.m SystemBox/MergedTen2.m SystemBox/MergedMore.m SystemBox/MergedMore2.m SystemBox/MergedMore3.m SystemBox/MergedBatch1.m SystemBox/MergedBatch2.m SystemBox/MergedBatch3.m SystemBox/MergedBatch4.m SystemBox/MergedBatch5A.m SystemBox/MergedBatch5B.m SystemBox/MergedBatch5C.m SystemBox/MergedBatch5D.m SystemBox/MergedBatch5E.m SystemBox/MergedBatch5F.m SystemBox/MergedBatch5G.m SystemBox/MergedBatch5H.m SystemBox/MergedBatch5I.m SystemBox/RecordReplay.m \
   -framework UIKit -framework Foundation \
   -weak_framework QuartzCore -weak_framework CoreGraphics \
   -weak_framework CoreImage -weak_framework CoreMotion -weak_framework Photos \
@@ -48,7 +48,7 @@ printf 'void MSHookFunction(void *a, void *b, void **c) {}\n' > build/gen/substr
 clang -arch arm64e -isysroot "$SDK" -miphoneos-version-min=16.0 -dynamiclib \
   -install_name "@loader_path/.jbroot/usr/lib/libsubstrate.dylib" \
   build/gen/substrate_stub.c -o build/gen/libsubstrate.dylib
-clang $CFLAGS -dynamiclib SystemBox/SystemBoxBeam.m SystemBox/SBXProbe.m $LDFLAGS \
+clang $CFLAGS -dynamiclib SystemBox/SystemBoxBeam.m $LDFLAGS \
   -install_name "@loader_path/.jbroot/Library/MobileSubstrate/DynamicLibraries/SystemBoxBeam.dylib" \
   -framework Foundation -Lbuild/gen -lsubstrate \
   -o build/root/Library/MobileSubstrate/DynamicLibraries/SystemBoxBeam.dylib
@@ -75,7 +75,7 @@ for asset in NewSiri.metallib EdgeNoise.r8; do
 done
 
 # shellcheck disable=SC2086
-clang $CFLAGS -bundle SystemBoxPrefs/SystemBoxPrefs.m SystemBox/SBXProbe.m $LDFLAGS \
+clang $CFLAGS -bundle SystemBoxPrefs/SystemBoxPrefs.m $LDFLAGS \
   -framework UIKit -framework CoreGraphics -framework AudioToolbox \
   -o build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs
 codesign -f -s - build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs

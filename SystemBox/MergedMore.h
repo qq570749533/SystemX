@@ -33,6 +33,14 @@ BOOL MMSwizzle(Class cls, SEL sel, IMP imp, IMP *origOut);
 BOOL MMAddMethod(Class cls, SEL sel, IMP imp, const char *types);
 // 主 bundle 标识,取不到返回空串。
 NSString *MMBundleID(void);
+// 进程守卫:微信族(含 appex 前缀 com.tencent.xin.)/阻断族
+// (QQ com.tencent.mqq.、抖音 Aweme/Ame/musically 及前缀)。
+BOOL SBXIsWeChatFamily(void);
+BOOL SBXIsBlockedFamily(void);
+BOOL SBXIsGuardedFamily(void);
+// 只读单键 notify gate com.systembox.gate.<key>(1=关 2=开
+// 0=未发布走默认),零文件扫描/零 CFPreferences 同步。
+BOOL SBXGateStateOn(NSString *key, BOOL defaultOn);
 
 // 可选回调:MergedMore2.m / MergedMore3.m 若提供同名强符号函数,
 // prefschanged 与首次 MMGateInit 后会被调用(须幂等)。
