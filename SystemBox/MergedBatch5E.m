@@ -1602,6 +1602,8 @@ static NSString *const kMM5EDXFuseNames[] = {
     @"com.dynamicx.fps.fresh.fuse"
 };
 static BOOL MM5EDXEnabled(MM5EDXModule m) {
+    // 通知上岛/帧率上岛已删除:恒关,不装钩子
+    if (m == MM5EDXNotification || m == MM5EDXFPS) return NO;
     return MMOnDefaultOff(kMM5EDXSwitchKeys[m]);
 }
 static NSString *MM5EDXFusePath(MM5EDXModule m) {
@@ -2876,90 +2878,6 @@ static void MM5EDXTickFPS(void) {
     MM5EDXRefreshViews(MM5EDXFPS);
 }
 
-// ---- Notification(hook 派发,解析内容上岛) ----
-static IMP mm5eOrigNotifDispatch;
-static IMP mm5eOrigNotifQueue;
-static NSString *MM5EDXStringFrom(id obj, NSArray<NSString *> *keys) {
-    for (NSString *key in keys) {
-        id v = nil;
-        @try { v = [obj valueForKey:key]; } @catch (NSException *e) {}
-        if ([v isKindOfClass:[NSAttributedString class]])
-            v = [(NSAttributedString *)v string];
-        if ([v isKindOfClass:[NSString class]] &&
-            [(NSString *)v length])
-            return v;
-    }
-    return nil;
-}
-static void MM5EDXHandleNotification(id request) {
-    if (!MM5EDXEnabled(MM5EDXNotification) || !request) return;
-    @try {
-        id content = nil;
-        for (NSString *key in @[@"content", @"notificationContent",
-                                @"bulletin", @"bulletinRequest",
-                                @"alert", @"notificationRequest",
-                                @"userNotification"]) {
-            @try { content = [request valueForKey:key]; }
-            @catch (NSException *e) {}
-            if (content) break;
-        }
-        id source = content ?: request;
-        NSString *title = MM5EDXStringFrom(source,
-            @[@"title", @"header", @"primarySubtitleText"]);
-        NSString *body = MM5EDXStringFrom(source,
-            @[@"message", @"body", @"subtitle", @"summary", @"text"]);
-        NSString *section = MM5EDXStringFrom(source,
-            @[@"sectionIdentifier", @"sectionID", @"bundleIdentifier",
-              @"bundleID", @"sourceIdentifier"])
-            ?: MM5EDXStringFrom(request,
-                @[@"sectionIdentifier", @"bundleIdentifier"]);
-        NSString *text = body ?: title;
-        if (!text.length) return;
-        // 验证码:关键词命中时提取 4-8 位数字置于 trailing。
-        NSString *lower = [NSString stringWithFormat:@"%@ %@",
-            title ?: @"", body ?: @""].lowercaseString;
-        BOOL isCode = NO;
-        for (NSString *kw in @[@"verification code", @"security code",
-                               @"one-time code", @"login code",
-                               @"passcode", @"验证码", @"校验码",
-                               @"do not share", @"expires"]) {
-            if ([lower containsString:kw]) { isCode = YES; break; }
-        }
-        if (isCode) {
-            NSRegularExpression *re = [NSRegularExpression
-                regularExpressionWithPattern:@"\\b\\d{4,8}\\b"
-                                     options:0 error:nil];
-            NSTextCheckingResult *match = [re
-                firstMatchInString:text options:0
-                             range:NSMakeRange(0, text.length)];
-            if (match)
-                text = [text substringWithRange:match.range];
-        }
-        mm5eDXTrailingText[MM5EDXNotification] = text;
-        mm5eDXLeadingImage[MM5EDXNotification] =
-            MM5EDXAppIcon(section);
-        double seconds = MMNumberOr(@"StandardNotificationVisibleSeconds",
-                                    5);
-        if (seconds <= 0) seconds = 5;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            MM5EDXShow(MM5EDXNotification, seconds);
-            MM5EDXRefreshViews(MM5EDXNotification);
-        });
-    } @catch (NSException *e) {}
-}
-static void MM5EDXNotifDispatch(id self, SEL _cmd, id request) {
-    if (mm5eOrigNotifDispatch)
-        ((void (*)(id, SEL, id))mm5eOrigNotifDispatch)
-            (self, _cmd, request);
-    MM5EDXHandleNotification(request);
-}
-static void MM5EDXNotifQueue(id self, SEL _cmd, id request, id coalesced) {
-    if (mm5eOrigNotifQueue)
-        ((void (*)(id, SEL, id, id))mm5eOrigNotifQueue)
-            (self, _cmd, request, coalesced);
-    MM5EDXHandleNotification(request);
-}
-
 // ---- tick / controller 捕获 / install ----
 static NSTimer *mm5eDXTimer;
 static void MM5EDXTick(void) {
@@ -3087,17 +3005,6 @@ static void MM5EInstallDynamicX(void) {
             NSString *fuse = MM5EDXFusePath((MM5EDXModule)i);
             if (fuse) unlink(fuse.UTF8String);
         }
-    }
-    if (MM5EDXEnabled(MM5EDXNotification)) {
-        MM5EHook(objc_getClass("NCNotificationDispatcher"),
-                 NSSelectorFromString(@"postNotificationWithRequest:"),
-                 (IMP)MM5EDXNotifDispatch, &mm5eOrigNotifDispatch,
-                 @[@"v", @"@"]);
-        MM5EHook(objc_getClass("NCNotificationAlertQueue"),
-                 NSSelectorFromString(
-                     @"postNotificationRequest:forCoalescedNotification:"),
-                 (IMP)MM5EDXNotifQueue, &mm5eOrigNotifQueue,
-                 @[@"v", @"@", @"@"]);
     }
     if (!mm5eDXTimer) {
         mm5eDXTimer = [NSTimer

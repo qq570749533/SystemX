@@ -244,6 +244,70 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
+			<string>Reverie 休眠:快速充电、休眠/唤醒电量(照原版默认 7%/20%)。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>reverieFastChargeEnabled</string>
+			<key>label</key>
+			<string>休眠快速充电</string>
+			<key>systemImage</key>
+			<string>bolt.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>cellClass</key>
+			<string>SBXSliderCell</string>
+			<key>default</key>
+			<real>7.0</real>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>reverieSleepLevel</string>
+			<key>label</key>
+			<string>休眠电量</string>
+			<key>max</key>
+			<real>99.0</real>
+			<key>min</key>
+			<real>1.0</real>
+			<key>showValue</key>
+			<true/>
+			<key>valueFormat</key>
+			<string>%.0f%%</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>cellClass</key>
+			<string>SBXSliderCell</string>
+			<key>default</key>
+			<real>20.0</real>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>reverieWakeLevel</string>
+			<key>label</key>
+			<string>唤醒电量</string>
+			<key>max</key>
+			<real>99.0</real>
+			<key>min</key>
+			<real>1.0</real>
+			<key>showValue</key>
+			<true/>
+			<key>valueFormat</key>
+			<string>%.0f%%</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
 			<string>方向锁状态上岛显示。</string>
 		</dict>
 		<dict>

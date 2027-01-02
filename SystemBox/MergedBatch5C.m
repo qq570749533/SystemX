@@ -1752,6 +1752,12 @@ static NSDictionary *B5CReveriePrefs(void) {
             break;
         }
     }
+    // 系统增强设置页汉化项覆盖(Reverie 全部功能)
+    prefs[@"canFastCharge"] = @(MMOn(@"reverieFastChargeEnabled"));
+    prefs[@"sleepLevel"] =
+        @((NSInteger)MMNumberOr(@"reverieSleepLevel", 7));
+    prefs[@"wakeLevel"] =
+        @((NSInteger)MMNumberOr(@"reverieWakeLevel", 20));
     return prefs;
 }
 static void *B5CIOKitFn(const char *name) {
