@@ -68,8 +68,18 @@ static id B5AProp(id obj, NSString *name) {
 }
 static id B5AIvarId(id obj, const char *name) {
     if (!obj || !name) return nil;
-    Ivar ivar = class_getInstanceVariable([obj class], name);
-    return ivar ? object_getIvar(obj, ivar) : nil;
+    Class cls = object_getClass(obj);
+    Ivar ivar = class_getInstanceVariable(cls, name);
+    if (!ivar) return nil;
+    const char *type = ivar_getTypeEncoding(ivar);
+    if (!type || (type[0] != '@' && type[0] != '#')) return nil;
+    ptrdiff_t offset = ivar_getOffset(ivar);
+    if (offset < 0 || (size_t)offset + sizeof(void *) >
+        class_getInstanceSize(cls)) return nil;
+    __unsafe_unretained id v = *(__unsafe_unretained id *)
+        ((char *)(__bridge void *)obj + offset);
+    return (v && (uintptr_t)(__bridge const void *)v >= 0x10000)
+        ? v : nil;
 }
 
 #pragma mark - 1. 右滑清通知 (LockScreenHelper pfClearNotification)

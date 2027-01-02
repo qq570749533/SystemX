@@ -119,11 +119,21 @@ static double FMsgDouble(id obj, SEL sel) {
 // 对象型 ivar(类型编码以 @ 开头才读,防标量/结构体误读)。
 static id FIvarObject(id obj, const char *name) {
     if (!obj || !name) return nil;
-    Ivar ivar = class_getInstanceVariable([obj class], name);
+    Class cls = object_getClass(obj);
+    Ivar ivar = class_getInstanceVariable(cls, name);
     if (!ivar) return nil;
     const char *type = ivar_getTypeEncoding(ivar);
     if (!type || type[0] != '@') return nil;
-    return object_getIvar(obj, ivar);
+    // 偏移越界/标量小整数误读不交 ARC retain(CI #205 同类)。
+    ptrdiff_t offset = ivar_getOffset(ivar);
+    if (offset < 0 ||
+        (size_t)offset + sizeof(void *) > class_getInstanceSize(cls))
+        return nil;
+    __unsafe_unretained id value = *(__unsafe_unretained id *)
+        ((char *)(__bridge void *)obj + offset);
+    if (!value || (uintptr_t)(__bridge const void *)value < 0x10000)
+        return nil;
+    return value;
 }
 static BOOL FClassNameContains(id obj, NSString *needleLower) {
     if (!obj) return NO;
@@ -1859,41 +1869,94 @@ static void FKbrcLayoutHost(UIView *host) {
         MAX(0, radius - 0.25), 0).CGPath;
     [CATransaction commit];
 }
-static void FKbrcHostLayoutSubviews(id self, SEL _cmd) {
-    // 按具体类找原 IMP(子类 override 时原 IMP 是子类自己的,
-    // 不能共用基类槽,否则递归/漏调)。
-    IMP orig = NULL;
-    Class cls = [self class];
-    while (cls && !orig) {
-        NSValue *v = gKbrcLayoutOrigByClass[NSStringFromClass(cls)];
-        if (v) orig = (IMP)[v pointerValue];
-        cls = class_getSuperclass(cls);
-    }
-    if (!orig || orig == (IMP)FKbrcHostLayoutSubviews)
-        orig = gKbrcOrigHostLayout;
-    if (orig && orig != (IMP)FKbrcHostLayoutSubviews)
-        ((void (*)(id, SEL))orig)(self, _cmd);
-    if ([self isKindOfClass:[UIView class]]) {
-        // 原版懒 hook 具体子类 layoutSubviews(子类 override
-        // 不调 super 时基类 hook 触发不了,玻璃失效)。
-        Class concrete = [self class];
-        Class hostClass = objc_getClass("UIInputSetHostView");
-        if (hostClass && concrete != hostClass &&
-            [concrete isSubclassOfClass:hostClass] &&
-            !gKbrcLayoutOrigByClass[NSStringFromClass(concrete)] &&
-            FSignatureMatches(concrete, @selector(layoutSubviews),
-                              @[@"v"])) {
-            IMP subOrig = NULL;
-            if (MMSwizzle(concrete, @selector(layoutSubviews),
-                          (IMP)FKbrcHostLayoutSubviews, &subOrig) &&
-                subOrig) {
-                if (!gKbrcLayoutOrigByClass)
-                    gKbrcLayoutOrigByClass = [NSMutableDictionary dictionary];
-                gKbrcLayoutOrigByClass[NSStringFromClass(concrete)] =
-                    [NSValue valueWithPointer:(void *)subOrig];
-            }
+// CI #205 栈溢出根因:懒 hook 具体子类时,若子类只是继承
+// UIInputSetHostView 的 layoutSubviews,class_addMethod 捕获的
+// "orig" 是宿主链顶端 IMP(可能是 SquidExtender/其它 hook,
+// 其 orig 又指回本函数),子类入口直达本函数后按类查 orig
+// 再调链顶,形成 FKbrc<->Squid 互调无限递归。修:只懒 hook
+// 自行覆写 layoutSubviews 的子类(继承者宿主 hook 已覆盖);
+// 另加同 host 重入守卫兜底(super 回调/外来链成环/玻璃布局
+// 同步触发 layout),重入时只补调宿主 orig 一次,不再查表。
+static BOOL FKbrcOwnsLayoutSubviews(Class cls) {
+    unsigned int count = 0;
+    Method *list = class_copyMethodList(cls, &count);
+    BOOL own = NO;
+    for (unsigned int i = 0; i < count; i++)
+        if (method_getName(list[i]) == @selector(layoutSubviews)) {
+            own = YES;
+            break;
         }
-        FKbrcLayoutHost((UIView *)self);
+    if (list) free(list);
+    return own;
+}
+static void FKbrcHostLayoutSubviews(id self, SEL _cmd) {
+    // 同 host 重入栈(主线程 layout;thread-local 防跨线程误判)。
+    static __thread void *inLayout[16];
+    static __thread BOOL fallbackDone[16];
+    static __thread int inLayoutDepth;
+    for (int i = 0; i < inLayoutDepth; i++) {
+        if (inLayout[i] != (__bridge void *)self) continue;
+        if (!fallbackDone[i]) {
+            fallbackDone[i] = YES;
+            IMP hostOrig = gKbrcOrigHostLayout;
+            if (hostOrig &&
+                hostOrig != (IMP)FKbrcHostLayoutSubviews)
+                ((void (*)(id, SEL))hostOrig)(self, _cmd);
+        }
+        return;
+    }
+    BOOL pushed = inLayoutDepth < 16;
+    int slot = inLayoutDepth;
+    if (pushed) {
+        inLayout[slot] = (__bridge void *)self;
+        fallbackDone[slot] = NO;
+        inLayoutDepth++;
+    }
+    @try {
+        // 按具体类找原 IMP(子类 override 时原 IMP 是子类自己的,
+        // 不能共用基类槽,否则递归/漏调)。
+        IMP orig = NULL;
+        Class cls = [self class];
+        while (cls && !orig) {
+            NSValue *v = gKbrcLayoutOrigByClass[NSStringFromClass(cls)];
+            if (v) orig = (IMP)[v pointerValue];
+            cls = class_getSuperclass(cls);
+        }
+        if (!orig || orig == (IMP)FKbrcHostLayoutSubviews)
+            orig = gKbrcOrigHostLayout;
+        if (orig && orig != (IMP)FKbrcHostLayoutSubviews)
+            ((void (*)(id, SEL))orig)(self, _cmd);
+        if ([self isKindOfClass:[UIView class]]) {
+            // 懒 hook 自行覆写的具体子类(不调 super 时基类
+            // hook 触发不了);仅继承者不 hook,防 orig 链成环。
+            Class concrete = [self class];
+            Class hostClass = objc_getClass("UIInputSetHostView");
+            if (hostClass && concrete != hostClass &&
+                [concrete isSubclassOfClass:hostClass] &&
+                FKbrcOwnsLayoutSubviews(concrete) &&
+                !gKbrcLayoutOrigByClass[NSStringFromClass(concrete)] &&
+                FSignatureMatches(concrete, @selector(layoutSubviews),
+                                  @[@"v"])) {
+                IMP subOrig = NULL;
+                if (MMSwizzle(concrete, @selector(layoutSubviews),
+                              (IMP)FKbrcHostLayoutSubviews, &subOrig) &&
+                    subOrig &&
+                    subOrig != (IMP)FKbrcHostLayoutSubviews) {
+                    if (!gKbrcLayoutOrigByClass)
+                        gKbrcLayoutOrigByClass =
+                            [NSMutableDictionary dictionary];
+                    gKbrcLayoutOrigByClass[NSStringFromClass(concrete)] =
+                        [NSValue valueWithPointer:(void *)subOrig];
+                }
+            }
+            FKbrcLayoutHost((UIView *)self);
+        }
+    } @finally {
+        if (pushed) {
+            inLayoutDepth--;
+            inLayout[slot] = NULL;
+            fallbackDone[slot] = NO;
+        }
     }
 }
 static void FInstallKbrc(void) {

@@ -42,12 +42,18 @@ static void MM2VoidBool(id obj, SEL sel, BOOL v) {
     @try { ((void (*)(id, SEL, BOOL))objc_msgSend)(obj, sel, v); } @catch (__unused NSException *e) {}
 }
 static id MM2Ivar(id obj, const char *name) {
-    if (!obj) return nil;
-    for (Class c = object_getClass(obj); c; c = class_getSuperclass(c)) {
-        Ivar iv = class_getInstanceVariable(c, name);
-        if (iv) { @try { return object_getIvar(obj, iv); } @catch (__unused NSException *e) { return nil; } }
-    }
-    return nil;
+    if (!obj || !name) return nil;
+    Ivar iv = class_getInstanceVariable(object_getClass(obj), name);
+    if (!iv) return nil;
+    const char *type = ivar_getTypeEncoding(iv);
+    if (!type || (type[0] != '@' && type[0] != '#')) return nil;
+    ptrdiff_t offset = ivar_getOffset(iv);
+    if (offset < 0 || (size_t)offset + sizeof(void *) >
+        class_getInstanceSize(object_getClass(obj))) return nil;
+    __unsafe_unretained id v = *(__unsafe_unretained id *)
+        ((char *)(__bridge void *)obj + offset);
+    return (v && (uintptr_t)(__bridge const void *)v >= 0x10000)
+        ? v : nil;
 }
 static id MM2Shared(NSString *clsName) {
     Class c = NSClassFromString(clsName);

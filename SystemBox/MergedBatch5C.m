@@ -2121,9 +2121,19 @@ static void B5CCCShowAlert(id vc, NSInteger type) {
 
 // ---- MenuSleep 菜单确保逻辑(作用于自有菜单 VC) ----
 static id B5CIvarObject(id obj, const char *name) {
-    if (!obj) return nil;
-    Ivar ivar = class_getInstanceVariable(object_getClass(obj), name);
-    return ivar ? object_getIvar(obj, ivar) : nil;
+    if (!obj || !name) return nil;
+    Class cls = object_getClass(obj);
+    Ivar ivar = class_getInstanceVariable(cls, name);
+    if (!ivar) return nil;
+    const char *type = ivar_getTypeEncoding(ivar);
+    if (!type || (type[0] != '@' && type[0] != '#')) return nil;
+    ptrdiff_t offset = ivar_getOffset(ivar);
+    if (offset < 0 || (size_t)offset + sizeof(void *) >
+        class_getInstanceSize(cls)) return nil;
+    __unsafe_unretained id v = *(__unsafe_unretained id *)
+        ((char *)(__bridge void *)obj + offset);
+    return (v && (uintptr_t)(__bridge const void *)v >= 0x10000)
+        ? v : nil;
 }
 static NSString *B5CMenuItemTitle(id item) {
     if (!item) return nil;
@@ -2408,15 +2418,27 @@ static BOOL B5CCCShouldBeginTransition(id self, SEL _cmd) {
     B5CCCPopulateActions(self, NSSelectorFromString(@"populateActions"));
     return YES;
 }
+// weak 语义(模块持有 VC,不可强引用成环):用 weak 盒子存,
+// 原 NSValue 裸指针在模块释放后成野指针,getter 返回即
+// ARC retain 垃圾(CI #205 DynamicX 同类)。
+@interface B5CWeakBox : NSObject
+@property (nonatomic, weak) id object;
+@end
+@implementation B5CWeakBox
+@end
 static id B5CCCModuleGetter(id self, SEL _cmd) {
-    NSValue *value = objc_getAssociatedObject(self, @selector(module));
-    return value ? value.pointerValue : nil;
+    B5CWeakBox *box = objc_getAssociatedObject(self,
+        @selector(module));
+    return [box isKindOfClass:[B5CWeakBox class]]
+        ? box.object : nil;
 }
 static void B5CCCModuleSetter(id self, SEL _cmd, id module) {
-    // weak 语义:只存指针不 retain(模块持有 VC)
-    objc_setAssociatedObject(self, @selector(module),
-        module ? [NSValue valueWithPointer:(__bridge void *)module]
-               : nil,
+    B5CWeakBox *box = nil;
+    if (module) {
+        box = [[B5CWeakBox alloc] init];
+        box.object = module;
+    }
+    objc_setAssociatedObject(self, @selector(module), box,
         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 static BOOL B5CEnsureCCClasses(void) {

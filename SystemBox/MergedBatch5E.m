@@ -69,13 +69,29 @@ static id MM5EMsgObj(id obj, SEL sel, id arg) {
     @try { return ((id (*)(id, SEL, id))objc_msgSend)(obj, sel, arg); }
     @catch (NSException *e) { return nil; }
 }
+// 对象 ivar 安全读(CI #205 DynamicX 野指针崩):类型须 @、偏移
+// 须落在实例尺寸内;先 __unsafe_unretained 裸读指针值校验,
+// 小整数/标量误读(<64K,如 layoutMode=2)绝不交 ARC retain。
+// 真对象的所有权由 setter 强引用/dealloc 释放保证(见 element)。
+static BOOL MM5EPlausibleObjectPtr(const void *ptr) {
+    return ptr && (uintptr_t)ptr >= 0x10000;
+}
 static id MM5EIvar(id obj, const char *name) {
     if (!obj || !name) return nil;
-    Ivar ivar = class_getInstanceVariable([obj class], name);
+    Class cls = object_getClass(obj);
+    Ivar ivar = class_getInstanceVariable(cls, name);
     if (!ivar) return nil;
     const char *type = ivar_getTypeEncoding(ivar);
     if (!type || type[0] != '@') return nil;
-    return object_getIvar(obj, ivar);
+    ptrdiff_t offset = ivar_getOffset(ivar);
+    if (offset < 0 ||
+        (size_t)offset + sizeof(void *) > class_getInstanceSize(cls))
+        return nil;
+    __unsafe_unretained id value = *(__unsafe_unretained id *)
+        ((char *)(__bridge void *)obj + offset);
+    if (!MM5EPlausibleObjectPtr((__bridge const void *)value))
+        return nil;
+    return value;
 }
 static NSArray<NSString *> *MM5EEncodingTokens(const char *enc) {
     if (!enc) return nil;
@@ -1289,10 +1305,56 @@ static MM5EDXModule MM5EDXModuleForElement(id element) {
         @selector(mm5eModuleIndex));
     return n ? (MM5EDXModule)n.integerValue : MM5EDXOrientation;
 }
+// CI #205 根因:element 对象 ivar 原用 object_setIvar 裸写指针
+// 不 retain、且动态类无 dealloc 释放,clientStorage/视图/标识
+// 被系统释放后 Hide/Tick 读回野指针,ARC retain 崩 SpringBoard。
+// 修:setter 强引用(object_setIvarWithStrongDefault,动态 ivar
+// 无 ownership 元数据时按 strong),layoutHost/elementHost 用
+// objc_storeWeak 防与宿主成环且宿主死后自动置 nil;dealloc
+// 逐个释放。getter 先裸读校验再返回,标量误读不 retain。
+static BOOL MM5EDXElemIvarSlot(id self, const char *name,
+                               char type, Ivar *ivarOut,
+                               void **slotOut) {
+    if (!self || !name) return NO;
+    Class cls = object_getClass(self);
+    Ivar ivar = class_getInstanceVariable(cls, name);
+    if (!ivar) return NO;
+    const char *enc = ivar_getTypeEncoding(ivar);
+    if (!enc || !enc[0]) return NO;
+    BOOL typeOK = (type == '@')
+        ? (enc[0] == '@')
+        : (type == 'q' ? (enc[0] == 'q' || enc[0] == 'Q' ||
+                          enc[0] == 'l' || enc[0] == 'L')
+        : (type == 'B' ? (enc[0] == 'B' || enc[0] == 'c')
+        : (enc[0] == type)));
+    if (!typeOK) return NO;
+    ptrdiff_t offset = ivar_getOffset(ivar);
+    size_t size = (type == 'B') ? 1 : (type == 'f' ? 4 : 8);
+    if (offset < 0 ||
+        (size_t)offset + size > class_getInstanceSize(cls))
+        return NO;
+    if (ivarOut) *ivarOut = ivar;
+    if (slotOut)
+        *slotOut = (char *)(__bridge void *)self + offset;
+    return YES;
+}
+static BOOL MM5EDXElemIsWeakIvar(NSString *name) {
+    return [name isEqualToString:@"_layoutHost"] ||
+           [name isEqualToString:@"_elementHost"];
+}
 static id MM5EDXElemIvarGet(id self, SEL _cmd) {
     NSString *name = [@"_" stringByAppendingString:
         NSStringFromSelector(_cmd)];
-    return MM5EIvar(self, name.UTF8String);
+    Ivar ivar = NULL; void *slot = NULL;
+    if (!MM5EDXElemIvarSlot(self, name.UTF8String, '@',
+                            &ivar, &slot))
+        return nil;
+    if (MM5EDXElemIsWeakIvar(name))
+        return objc_loadWeak((id *)slot);
+    __unsafe_unretained id value = *(__unsafe_unretained id *)slot;
+    if (!MM5EPlausibleObjectPtr((__bridge const void *)value))
+        return nil;
+    return value;
 }
 static void MM5EDXElemIvarSet(id self, SEL _cmd, id value) {
     NSString *sel = NSStringFromSelector(_cmd); // setXxx:
@@ -1304,78 +1366,109 @@ static void MM5EDXElemIvarSet(id self, SEL _cmd, id value) {
         : [NSString stringWithFormat:@"_%@%@",
             [[base substringToIndex:1] lowercaseString],
             [base substringFromIndex:1]];
-    Ivar ivar = class_getInstanceVariable([self class],
-                                          name.UTF8String);
-    if (ivar) object_setIvar(self, ivar, value);
+    Ivar ivar = NULL; void *slot = NULL;
+    if (!MM5EDXElemIvarSlot(self, name.UTF8String, '@',
+                            &ivar, &slot))
+        return;
+    if (value && !MM5EPlausibleObjectPtr(
+            (__bridge const void *)value))
+        return;
+    if (MM5EDXElemIsWeakIvar(name))
+        objc_storeWeak((id *)slot, value);
+    else
+        object_setIvarWithStrongDefault(self, ivar, value);
+}
+static NSString *MM5EDXElemSetterIvarName(SEL _cmd) {
+    NSString *sel = NSStringFromSelector(_cmd);
+    if (sel.length < 5) return nil;
+    NSString *base = [sel substringWithRange:
+        NSMakeRange(3, sel.length - 4)];
+    return [NSString stringWithFormat:@"_%@%@",
+        [[base substringToIndex:1] lowercaseString],
+        [base substringFromIndex:1]];
 }
 static NSInteger MM5EDXElemIntGet(id self, SEL _cmd) {
     NSString *name = [@"_" stringByAppendingString:
         NSStringFromSelector(_cmd)];
-    Ivar ivar = class_getInstanceVariable([self class],
-                                          name.UTF8String);
-    if (!ivar) return 0;
-    return *(NSInteger *)((char *)(__bridge void *)self +
-                          ivar_getOffset(ivar));
+    void *slot = NULL;
+    if (!MM5EDXElemIvarSlot(self, name.UTF8String, 'q',
+                            NULL, &slot))
+        return 0;
+    return *(NSInteger *)slot;
 }
 static void MM5EDXElemIntSet(id self, SEL _cmd, NSInteger value) {
-    NSString *sel = NSStringFromSelector(_cmd);
-    if (sel.length < 5) return;
-    NSString *base = [sel substringWithRange:
-        NSMakeRange(3, sel.length - 4)];
-    NSString *name = [NSString stringWithFormat:@"_%@%@",
-        [[base substringToIndex:1] lowercaseString],
-        [base substringFromIndex:1]];
-    Ivar ivar = class_getInstanceVariable([self class],
-                                          name.UTF8String);
-    if (ivar)
-        *(NSInteger *)((char *)(__bridge void *)self +
-                       ivar_getOffset(ivar)) = value;
+    NSString *name = MM5EDXElemSetterIvarName(_cmd);
+    void *slot = NULL;
+    if (!name || !MM5EDXElemIvarSlot(self, name.UTF8String, 'q',
+                                     NULL, &slot))
+        return;
+    *(NSInteger *)slot = value;
 }
 static BOOL MM5EDXElemBoolGet(id self, SEL _cmd) {
     NSString *name = [@"_" stringByAppendingString:
         NSStringFromSelector(_cmd)];
-    Ivar ivar = class_getInstanceVariable([self class],
-                                          name.UTF8String);
-    if (!ivar) return NO;
-    return *(unsigned char *)((char *)(__bridge void *)self +
-                              ivar_getOffset(ivar)) != 0;
+    void *slot = NULL;
+    if (!MM5EDXElemIvarSlot(self, name.UTF8String, 'B',
+                            NULL, &slot))
+        return NO;
+    return *(unsigned char *)slot != 0;
 }
 static void MM5EDXElemBoolSet(id self, SEL _cmd, BOOL value) {
-    NSString *sel = NSStringFromSelector(_cmd);
-    if (sel.length < 5) return;
-    NSString *base = [sel substringWithRange:
-        NSMakeRange(3, sel.length - 4)];
-    NSString *name = [NSString stringWithFormat:@"_%@%@",
-        [[base substringToIndex:1] lowercaseString],
-        [base substringFromIndex:1]];
-    Ivar ivar = class_getInstanceVariable([self class],
-                                          name.UTF8String);
-    if (ivar)
-        *(unsigned char *)((char *)(__bridge void *)self +
-                           ivar_getOffset(ivar)) = value ? 1 : 0;
+    NSString *name = MM5EDXElemSetterIvarName(_cmd);
+    void *slot = NULL;
+    if (!name || !MM5EDXElemIvarSlot(self, name.UTF8String, 'B',
+                                     NULL, &slot))
+        return;
+    *(unsigned char *)slot = value ? 1 : 0;
 }
 static float MM5EDXElemFloatGet(id self, SEL _cmd) {
     NSString *name = [@"_" stringByAppendingString:
         NSStringFromSelector(_cmd)];
-    Ivar ivar = class_getInstanceVariable([self class],
-                                          name.UTF8String);
-    if (!ivar) return 0;
-    return *(float *)((char *)(__bridge void *)self +
-                      ivar_getOffset(ivar));
+    void *slot = NULL;
+    if (!MM5EDXElemIvarSlot(self, name.UTF8String, 'f',
+                            NULL, &slot))
+        return 0;
+    return *(float *)slot;
 }
 static void MM5EDXElemFloatSet(id self, SEL _cmd, float value) {
-    NSString *sel = NSStringFromSelector(_cmd);
-    if (sel.length < 5) return;
-    NSString *base = [sel substringWithRange:
-        NSMakeRange(3, sel.length - 4)];
-    NSString *name = [NSString stringWithFormat:@"_%@%@",
-        [[base substringToIndex:1] lowercaseString],
-        [base substringFromIndex:1]];
-    Ivar ivar = class_getInstanceVariable([self class],
-                                          name.UTF8String);
-    if (ivar)
-        *(float *)((char *)(__bridge void *)self +
-                   ivar_getOffset(ivar)) = value;
+    NSString *name = MM5EDXElemSetterIvarName(_cmd);
+    void *slot = NULL;
+    if (!name || !MM5EDXElemIvarSlot(self, name.UTF8String, 'f',
+                                     NULL, &slot))
+        return;
+    *(float *)slot = value;
+}
+static BOOL MM5EDXElemMarker(id self, SEL _cmd) { return YES; }
+// dealloc:self 必须 __unsafe_unretained 防 ARC 复活已释放对象;
+// 强 ivar 逐个置 nil 释放,weak 槽注销,再调 NSObject dealloc。
+static void MM5EDXElemDealloc(__unsafe_unretained id self,
+                              SEL _cmd) {
+    static NSString *const kStrong[] = {
+        @"_clientStorage", @"_scene", @"_clientIdentifier",
+        @"_elementIdentifier", @"_leadingView", @"_trailingView",
+        @"_minimalView", @"_detachedMinimalView",
+        @"_UCS14IEnaSVdnmFCQzkkVMkRDOO", @"_appicon",
+        @"_notifiymvc", @"_imgview", @"_imgview2", @"_imgview3",
+        @"_imgview4"};
+    for (NSUInteger i = 0;
+         i < sizeof(kStrong) / sizeof(kStrong[0]); i++) {
+        Ivar ivar = NULL; void *slot = NULL;
+        if (MM5EDXElemIvarSlot(self, kStrong[i].UTF8String, '@',
+                               &ivar, &slot) &&
+            MM5EPlausibleObjectPtr(*(void **)slot))
+            object_setIvarWithStrongDefault(self, ivar, nil);
+        else if (slot)
+            *(void **)slot = NULL;
+    }
+    for (NSString *name in @[@"_layoutHost", @"_elementHost"]) {
+        void *slot = NULL;
+        if (MM5EDXElemIvarSlot(self, name.UTF8String, '@',
+                               NULL, &slot))
+            objc_storeWeak((id *)slot, nil);
+    }
+    struct objc_super sup = { self, [NSObject class] };
+    ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)
+        (&sup, @selector(dealloc));
 }
 static id MM5EDXElemInit(id self, SEL _cmd) {
     struct objc_super sup = { self, [NSObject class] };
@@ -1400,7 +1493,7 @@ static id MM5EDXElemView(id self, SEL _cmd) {
         [sel isEqualToString:@"trailingView"] ? 1 :
         [sel isEqualToString:@"minimalView"] ? 2 : 3;
     id cached = MM5EDXElemIvarGet(self, _cmd);
-    if (cached) return cached;
+    if ([cached isKindOfClass:[UIView class]]) return cached;
     UIView *view = MM5EDXBuildView(MM5EDXModuleForElement(self), kind);
     if (view) {
         NSString *setter = [NSString stringWithFormat:@"set%@%@:",
@@ -1448,9 +1541,11 @@ static UIEdgeInsets MM5EDXElemOutsets(id self, SEL _cmd,
     return out;
 }
 static id MM5EDXElemScene(id self, SEL _cmd) {
-    id scene = MM5EIvar(self, "_scene");
-    if (scene) return scene;
     Class sceneCls = objc_getClass("FBScene");
+    id scene = MM5EIvar(self, "_scene");
+    if (scene)
+        return (!sceneCls || [scene isKindOfClass:sceneCls])
+            ? scene : nil;
     Class settingsCls = objc_getClass("FBSSceneSettings");
     if (!sceneCls || !settingsCls) return nil;
     @try {
@@ -1459,8 +1554,7 @@ static id MM5EDXElemScene(id self, SEL _cmd) {
         [settings setValue:@NO forKey:@"_invalidated"];
         scene = [[sceneCls alloc] init];
         [scene setValue:settings forKey:@"_settings"];
-        Ivar ivar = class_getInstanceVariable([self class], "_scene");
-        if (ivar) object_setIvar(self, ivar, scene);
+        MM5EDXElemIvarSet(self, @selector(setScene:), scene);
     } @catch (NSException *e) { return nil; }
     return scene;
 }
@@ -1473,7 +1567,20 @@ static Class MM5EDXElementClass(MM5EDXModule m) {
     };
     NSString *name = kClassNames[m];
     Class cls = objc_getClass(name.UTF8String);
-    if (cls) return cls;
+    if (cls) {
+        // 同名类已存在:只认本模块建的(带 marker 且父类 NSObject);
+        // 原版 DynamicX 等外来同名类布局未知,冒充写入会写坏
+        // ivar(CI #195/#205 同类),宁可本模块不显示。
+        Method marker = class_getInstanceMethod(cls,
+            NSSelectorFromString(@"mm5eDynamicXElementMarker"));
+        return (marker &&
+                method_getImplementation(marker) ==
+                    (IMP)MM5EDXElemMarker &&
+                class_getSuperclass(cls) == [NSObject class])
+            ? cls : nil;
+    }
+    // 父类恒 NSObject(原版即 NSObject 子类挂 SAElement 协议,
+    // 不冒充任何未加载私有基类)。
     cls = objc_allocateClassPair([NSObject class], name.UTF8String, 0);
     if (!cls) return nil;
     struct { const char *name; const char *type; NSUInteger size;
@@ -1500,9 +1607,13 @@ static Class MM5EDXElementClass(MM5EDXModule m) {
         {"_standardCompact", "B", 1, 0},
         {"_notificationSecondary", "B", 1, 0},
     };
-    for (NSUInteger i = 0; i < sizeof(ivars) / sizeof(ivars[0]); i++)
-        class_addIvar(cls, ivars[i].name, ivars[i].size,
-                      ivars[i].align, ivars[i].type);
+    for (NSUInteger i = 0; i < sizeof(ivars) / sizeof(ivars[0]); i++) {
+        if (!class_addIvar(cls, ivars[i].name, ivars[i].size,
+                           ivars[i].align, ivars[i].type)) {
+            objc_disposeClassPair(cls);
+            return nil;
+        }
+    }
     struct { const char *sel; IMP imp; const char *types; } methods[] = {
         {"init", (IMP)MM5EDXElemInit, "@16@0:8"},
         {"ojbkflc", (IMP)MM5EDXElemNoop, "v16@0:8"},
@@ -1595,10 +1706,17 @@ static Class MM5EDXElementClass(MM5EDXModule m) {
         {"setImgview3:", (IMP)MM5EDXElemIvarSet, "v24@0:8@16"},
         {"imgview4", (IMP)MM5EDXElemIvarGet, "@16@0:8"},
         {"setImgview4:", (IMP)MM5EDXElemIvarSet, "v24@0:8@16"},
+        {"dealloc", (IMP)MM5EDXElemDealloc, "v16@0:8"},
+        {"mm5eDynamicXElementMarker", (IMP)MM5EDXElemMarker,
+         "B16@0:8"},
     };
-    for (NSUInteger i = 0; i < sizeof(methods) / sizeof(methods[0]); i++)
-        class_addMethod(cls, sel_registerName(methods[i].sel),
-                        methods[i].imp, methods[i].types);
+    for (NSUInteger i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
+        if (!class_addMethod(cls, sel_registerName(methods[i].sel),
+                             methods[i].imp, methods[i].types)) {
+            objc_disposeClassPair(cls);
+            return nil;
+        }
+    }
     for (NSString *protoName in @[@"SAElement",
         @"SAElementIdentifying", @"SAElementViewProviding",
         @"SAUIElementViewProviding", @"SAUILayoutSpecifying",
@@ -1878,7 +1996,15 @@ static void MM5EDXRefreshViews(MM5EDXModule m) {
 
 // ---- 显示/隐藏(原版 register/invalidate 流程) ----
 static void MM5EDXHide(MM5EDXModule m) {
+    // 重入守卫:invalidate 可能同步回调 tick/preempt 再进 Hide。
+    static BOOL hiding[MM5EDXCount];
+    if (m < 0 || m >= MM5EDXCount || hiding[m]) return;
+    hiding[m] = YES;
+    // 先摘槽再 invalidate,防回调读到半隐藏 element 重复处理;
+    // 本地强引用保活到清理完。
     id element = mm5eDXElements[m];
+    mm5eDXElements[m] = nil;
+    mm5eDXExpireAt[m] = 0;
     if (element) {
         @try {
             id storage = MM5EMsg(element,
@@ -1887,19 +2013,23 @@ static void MM5EDXHide(MM5EDXModule m) {
                     NSSelectorFromString(@"isValid"))) {
                 SEL sel = NSSelectorFromString(
                     @"invalidateWithReason:layoutModeChangeReason:");
-                if ([storage respondsToSelector:sel])
+                if (MM5ESignatureMatches(object_getClass(storage),
+                        sel, @[@"v", @"q", @"q"]))
                     ((void (*)(id, SEL, NSInteger, NSInteger))
                         objc_msgSend)(storage, sel, 11, 0);
             }
-            ((void (*)(id, SEL, id))objc_msgSend)(element,
+            MM5EDXElemIvarSet(element,
                 @selector(setClientStorage:), nil);
+            MM5EDXElemIvarSet(element,
+                @selector(setLayoutHost:), nil);
+            MM5EDXElemIvarSet(element,
+                @selector(setElementHost:), nil);
         } @catch (NSException *e) {}
-        mm5eDXElements[m] = nil;
     }
     NSString *fuse = MM5EDXFusePath(m);
     if (fuse) unlink(fuse.UTF8String);
     MM5EDXRelease(m);
-    mm5eDXExpireAt[m] = 0;
+    hiding[m] = NO;
 }
 static void MM5EDXPreemptOrientation(void) { MM5EDXHide(MM5EDXOrientation); }
 static void MM5EDXPreemptDownload(void) { MM5EDXHide(MM5EDXDownload); }
@@ -1931,8 +2061,8 @@ static BOOL MM5EDXShow(MM5EDXModule m, NSTimeInterval duration) {
     id controller = mm5eDXController;
     if (!controller) return NO;
     SEL regSel = @selector(registerElement:);
-    if (![controller respondsToSelector:regSel] ||
-        !MM5EReturnsObject(controller, regSel))
+    if (!MM5ESignatureMatches(object_getClass(controller),
+            regSel, @[@"@", @"@"]))
         return NO;
     NSString *fuse = MM5EDXFusePath(m);
     if (fuse && access(fuse.UTF8String, F_OK) == 0) return NO;
@@ -1971,7 +2101,12 @@ static BOOL MM5EDXShow(MM5EDXModule m, NSTimeInterval duration) {
             @selector(setElementIdentifier:), elementID);
         id storage = ((id (*)(id, SEL, id))objc_msgSend)
             (controller, regSel, element);
-        if (!storage) { MM5EDXHide(m); return NO; }
+        if (!storage ||
+            !MM5EPlausibleObjectPtr((__bridge const void *)storage) ||
+            ![storage isKindOfClass:[NSObject class]]) {
+            MM5EDXHide(m);
+            return NO;
+        }
         ((void (*)(id, SEL, id))objc_msgSend)(element,
             @selector(setClientStorage:), storage);
         mm5eDXElements[m] = element;
@@ -2019,12 +2154,11 @@ static void MM5EDXTickOrientation(void) {
     // 图标随方向变:清已建 leading/minimal 视图重建。
     id element = mm5eDXElements[MM5EDXOrientation];
     if (element) {
-        for (NSString *name in @[@"_leadingView", @"_minimalView",
-                                 @"_detachedMinimalView"]) {
-            Ivar ivar = class_getInstanceVariable([element class],
-                                                  name.UTF8String);
-            if (ivar) object_setIvar(element, ivar, nil);
-        }
+        for (NSString *setter in @[@"setLeadingView:",
+                                   @"setMinimalView:",
+                                   @"setDetachedMinimalView:"])
+            MM5EDXElemIvarSet(element,
+                NSSelectorFromString(setter), nil);
     }
     MM5EDXShow(MM5EDXOrientation, 10);
 }
@@ -2366,23 +2500,31 @@ static void MM5EDXNotifQueue(id self, SEL _cmd, id request, id coalesced) {
 // ---- tick / controller 捕获 / install ----
 static NSTimer *mm5eDXTimer;
 static void MM5EDXTick(void) {
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    for (NSInteger i = 0; i < MM5EDXCount; i++) {
-        if (!MM5EDXEnabled((MM5EDXModule)i) && mm5eDXElements[i])
-            MM5EDXHide((MM5EDXModule)i);
-        else if (mm5eDXElements[i] && mm5eDXExpireAt[i] > 0 &&
-                 now >= mm5eDXExpireAt[i])
-            MM5EDXHide((MM5EDXModule)i);
-    }
-    MM5EDXTickOrientation();
-    MM5EDXTickDownload();
-    MM5EDXTickBluetooth();
-    MM5EDXTickFlashlight();
-    if (!MM5EDXEnabled(MM5EDXNotification))
-        MM5EDXHide(MM5EDXNotification);
-    MM5EDXTickTemperature();
-    MM5EDXTickLowPower();
-    MM5EDXTickFPS();
+    // 重入守卫:Show/Hide 同步触发的回调不得嵌套跑完整 tick。
+    static BOOL ticking;
+    if (ticking) return;
+    ticking = YES;
+    @try {
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        for (NSInteger i = 0; i < MM5EDXCount; i++) {
+            if (!MM5EDXEnabled((MM5EDXModule)i) && mm5eDXElements[i])
+                MM5EDXHide((MM5EDXModule)i);
+            else if (mm5eDXElements[i] && mm5eDXExpireAt[i] > 0 &&
+                     now >= mm5eDXExpireAt[i])
+                MM5EDXHide((MM5EDXModule)i);
+        }
+        // 单模块异常不拖垮其余模块/定时器。
+        @try { MM5EDXTickOrientation(); } @catch (NSException *e) {}
+        @try { MM5EDXTickDownload(); } @catch (NSException *e) {}
+        @try { MM5EDXTickBluetooth(); } @catch (NSException *e) {}
+        @try { MM5EDXTickFlashlight(); } @catch (NSException *e) {}
+        if (!MM5EDXEnabled(MM5EDXNotification))
+            MM5EDXHide(MM5EDXNotification);
+        @try { MM5EDXTickTemperature(); } @catch (NSException *e) {}
+        @try { MM5EDXTickLowPower(); } @catch (NSException *e) {}
+        @try { MM5EDXTickFPS(); } @catch (NSException *e) {}
+    } @catch (NSException *e) {}
+    ticking = NO;
 }
 static void MM5EDXApertureAppear(id self, SEL _cmd, BOOL animated) {
     if (mm5eOrigApertureAppear)
@@ -2432,6 +2574,13 @@ static void MM5EInstallDynamicX(void) {
                                      block:^(NSTimer *timer) {
                                          MM5EDXTick();
                                      }];
+        // 首次 install 可能在 ctor 同步路径:tick 会读私有
+        // manager/建视图,SB 未启动完同步跑有断言风险
+        // (CI #195/#204 同类),首 tick 异步到主队列。
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MM5EDXTick();
+        });
+        return;
     }
     MM5EDXTick();
 }

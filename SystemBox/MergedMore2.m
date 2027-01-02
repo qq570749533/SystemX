@@ -36,8 +36,18 @@
 
 static id MM2Ivar(id obj, const char *name) {
     if (!obj || !name) return nil;
-    Ivar iv = class_getInstanceVariable(object_getClass(obj), name);
-    return iv ? object_getIvar(obj, iv) : nil;
+    Class cls = object_getClass(obj);
+    Ivar iv = class_getInstanceVariable(cls, name);
+    if (!iv) return nil;
+    const char *type = ivar_getTypeEncoding(iv);
+    if (!type || (type[0] != '@' && type[0] != '#')) return nil;
+    ptrdiff_t offset = ivar_getOffset(iv);
+    if (offset < 0 || (size_t)offset + sizeof(void *) >
+        class_getInstanceSize(cls)) return nil;
+    __unsafe_unretained id v = *(__unsafe_unretained id *)
+        ((char *)(__bridge void *)obj + offset);
+    return (v && (uintptr_t)(__bridge const void *)v >= 0x10000)
+        ? v : nil;
 }
 static void MM2Dlopen(const char *path) {
     if (path) dlopen(path, RTLD_LAZY);
