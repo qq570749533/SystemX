@@ -1604,7 +1604,14 @@ static NSString *const kMM5EDXFuseNames[] = {
 static BOOL MM5EDXEnabled(MM5EDXModule m) {
     // 通知上岛/帧率上岛已删除:恒关,不装钩子
     if (m == MM5EDXNotification || m == MM5EDXFPS) return NO;
-    return MMOnDefaultOff(kMM5EDXSwitchKeys[m]);
+    if (MMOnDefaultOff(kMM5EDXSwitchKeys[m])) return YES;
+    // 门控快照在 SpringBoard 可能恒关(开关后开、prefschanged
+    // 未刷新到本批次):直读偏好文件/域兜底,显式值优先。
+    id v = MM5EPrefs()[kMM5EDXSwitchKeys[m]];
+    if ([v isKindOfClass:[NSNumber class]] ||
+        [v isKindOfClass:[NSString class]])
+        return [v boolValue];
+    return NO;
 }
 static NSString *MM5EDXFusePath(MM5EDXModule m) {
     if (!kMM5EDXFuseNames[m]) return nil;
@@ -2485,10 +2492,50 @@ static BOOL MM5EDXShow(MM5EDXModule m, NSTimeInterval duration) {
     }
     id controller = mm5eDXController;
     if (!controller) {
-        // controller 未捕获:补装捕获 hook 等下个 tick/布局,
-        // 不在本轮猜测其他对象注册。
+        // controller 未捕获(viewDidAppear 已过/捕获 hook 签名
+        // 不匹配):先补装捕获 hook,再遍历窗口 VC 树找
+        // SBSystemApertureViewController 实例直接捕获,
+        // 否则五模块永不上岛。
         MM5EDXInstallCaptureHooks();
-        return NO;
+        Class apertureCls =
+            objc_getClass("SBSystemApertureViewController");
+        if (apertureCls) {
+            for (NSString *selName in @[@"sharedInstance",
+                                        @"sharedController"]) {
+                id shared = MM5EMsg(apertureCls,
+                    NSSelectorFromString(selName));
+                if ([shared isKindOfClass:apertureCls]) {
+                    controller = shared;
+                    break;
+                }
+            }
+            if (!controller) {
+                NSMutableArray *stack = [NSMutableArray array];
+                for (UIScene *scene in [UIApplication
+                        sharedApplication].connectedScenes) {
+                    if (![scene isKindOfClass:
+                            [UIWindowScene class]]) continue;
+                    for (UIWindow *win in
+                            ((UIWindowScene *)scene).windows)
+                        if (win.rootViewController)
+                            [stack addObject:win.rootViewController];
+                }
+                while (stack.count && !controller) {
+                    UIViewController *vc = stack.lastObject;
+                    [stack removeLastObject];
+                    if ([vc isKindOfClass:apertureCls]) {
+                        controller = vc;
+                        break;
+                    }
+                    [stack addObjectsFromArray:
+                        vc.childViewControllers];
+                    if (vc.presentedViewController)
+                        [stack addObject:vc.presentedViewController];
+                }
+            }
+            if (controller) mm5eDXController = controller;
+        }
+        if (!controller) return NO;
     }
     SEL regSel = @selector(registerElement:);
     if (!MM5ESignatureMatches(object_getClass(controller),
@@ -2586,7 +2633,8 @@ static void MM5EDXTickOrientation(void) {
     if (state == mm5eDXLastOrientationState) return;
     BOOL first = mm5eDXLastOrientationState == -1;
     mm5eDXLastOrientationState = state;
-    if (first) return;
+    // 首次且未锁定不弹;已锁定时开开关/注销后应立即上岛。
+    if (first && !userLocked && !locked) return;
     // userLockOrientation:1 portrait,3/4 landscape(UIInterfaceOrientation)。
     mm5eDXTrailingText[MM5EDXOrientation] =
         (orientation == 3 || orientation == 4)
