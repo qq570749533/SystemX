@@ -769,8 +769,8 @@ static void B5CRefreshCraneGestures(void);
     config.performsFirstActionWithFullSwipe = NO;
     return config;
 }
-// 右滑进插件设置(面板设置两开关保留:向下滑动图标/切换后
-// 自动打开应用)。
+// 右滑进 Crane 该应用设置页(截图页):打开设置 Crane 面板。
+// 面板内齿轮设置两开关保留不变。
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView
     leadingSwipeActionsConfigurationForRowAtIndexPath:
         (NSIndexPath *)indexPath {
@@ -783,8 +783,27 @@ static void B5CRefreshCraneGestures(void);
                   __unused UIView *source,
                   void (^completion)(BOOL)) {
             __strong __typeof(weakSelf) self = weakSelf;
-            if (self && !self.isShowingSettings)
-                [self settingsButtonTapped:nil];
+            if (self) {
+                NSString *bid = self.bundleID ?: @"";
+                [self dismissAnimated:YES];
+                // Crane 设置页深链候选:带应用标识优先,
+                // 逐个试 prefs root,打不开退到 Crane 主页。
+                NSArray<NSString *> *urls = @[
+                    [NSString stringWithFormat:
+                        @"prefs:root=Crane&path=%@", bid],
+                    @"prefs:root=Crane",
+                    @"prefs:root=Tweaks&path=Crane",
+                ];
+                UIApplication *app = [UIApplication sharedApplication];
+                for (NSString *s in urls) {
+                    NSURL *url = [NSURL URLWithString:s];
+                    if (url && [app canOpenURL:url]) {
+                        [app openURL:url options:@{}
+                           completionHandler:nil];
+                        break;
+                    }
+                }
+            }
             completion(YES);
         }];
     settings.backgroundColor = [UIColor systemBlueColor];
