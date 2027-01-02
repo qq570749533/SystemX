@@ -1342,6 +1342,24 @@ static BOOL MM5EDXElemIsWeakIvar(NSString *name) {
     return [name isEqualToString:@"_layoutHost"] ||
            [name isEqualToString:@"_elementHost"];
 }
+// CI #208 卡注销:SAUISystemApertureManager
+// _reevaluatePromotedElements insertObject:nil 异常。Hide 新增
+// 清 layoutHost/elementHost/clientStorage 后,系统布局重算仍
+// 把已 invalidate 的 element 当 promoted 候选,插入其 host/
+// storage/标识(nil)崩。修:Hide 不清这三槽、element 退役强
+// 引用延迟释放、标识 getter 永不 nil、promoted 重算异常兜底。
+static NSMutableArray *mm5eDXRetired;
+static void MM5EDXRetire(id element) {
+    if (!element) return;
+    if (!mm5eDXRetired) mm5eDXRetired = [NSMutableArray array];
+    if (![mm5eDXRetired containsObject:element])
+        [mm5eDXRetired addObject:element];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+        (int64_t)(10 * NSEC_PER_SEC)),
+        dispatch_get_main_queue(), ^{
+            [mm5eDXRetired removeObject:element];
+        });
+}
 static id MM5EDXElemIvarGet(id self, SEL _cmd) {
     NSString *name = [@"_" stringByAppendingString:
         NSStringFromSelector(_cmd)];
@@ -1353,7 +1371,16 @@ static id MM5EDXElemIvarGet(id self, SEL _cmd) {
         return ((id (*)(void *))objc_loadWeak)(slot);
     __unsafe_unretained id value = *(__unsafe_unretained id *)slot;
     if (!MM5EPlausibleObjectPtr((__bridge const void *)value))
-        return nil;
+        value = nil;
+    if (!value) {
+        // 标识类 getter 永不 nil:系统 promoted 重算会把标识
+        // insertObject 进数组,nil 即 NSInvalidArgument 崩注销。
+        NSString *selName = NSStringFromSelector(_cmd);
+        if ([selName isEqualToString:@"elementIdentifier"])
+            return @"com.dynamicx.element";
+        if ([selName isEqualToString:@"clientIdentifier"])
+            return @"com.apple.springboard";
+    }
     return value;
 }
 static void MM5EDXElemIvarSet(id self, SEL _cmd, id value) {
@@ -2018,13 +2045,12 @@ static void MM5EDXHide(MM5EDXModule m) {
                     ((void (*)(id, SEL, NSInteger, NSInteger))
                         objc_msgSend)(storage, sel, 11, 0);
             }
-            MM5EDXElemIvarSet(element,
-                @selector(setClientStorage:), nil);
-            MM5EDXElemIvarSet(element,
-                @selector(setLayoutHost:), nil);
-            MM5EDXElemIvarSet(element,
-                @selector(setElementHost:), nil);
+            // 不清 clientStorage/layoutHost/elementHost:
+            // invalidate 后系统布局重算仍可能读这三槽并
+            // insertObject,nil 即崩(CI #208)。由系统摘除,
+            // element 退役强引用 10 秒防 dealloc 清标识。
         } @catch (NSException *e) {}
+        MM5EDXRetire(element);
     }
     NSString *fuse = MM5EDXFusePath(m);
     if (fuse) unlink(fuse.UTF8String);
@@ -2099,6 +2125,9 @@ static BOOL MM5EDXShow(MM5EDXModule m, NSTimeInterval duration) {
             elementID = [[NSUUID UUID] UUIDString];
         ((void (*)(id, SEL, id))objc_msgSend)(element,
             @selector(setElementIdentifier:), elementID);
+        // 注册前先占槽:register 同步触发布局/回调读 element,
+        // 失败走 Hide 时也能摘到并退役,不留已注册裸 element。
+        mm5eDXElements[m] = element;
         id storage = ((id (*)(id, SEL, id))objc_msgSend)
             (controller, regSel, element);
         if (!storage ||
@@ -2109,7 +2138,6 @@ static BOOL MM5EDXShow(MM5EDXModule m, NSTimeInterval duration) {
         }
         ((void (*)(id, SEL, id))objc_msgSend)(element,
             @selector(setClientStorage:), storage);
-        mm5eDXElements[m] = element;
         mm5eDXExpireAt[m] = duration > 0
             ? [NSDate timeIntervalSinceReferenceDate] + duration : 0;
         return YES;
@@ -2532,6 +2560,23 @@ static void MM5EDXApertureAppear(id self, SEL _cmd, BOOL animated) {
             (self, _cmd, animated);
     mm5eDXController = self;
 }
+static IMP mm5eOrigReevaluatePromoted;
+static void MM5EDXReevaluatePromoted(id self, SEL _cmd) {
+    if (!mm5eOrigReevaluatePromoted) return;
+    @try {
+        ((void (*)(id, SEL))mm5eOrigReevaluatePromoted)(self, _cmd);
+    } @catch (NSException *e) {
+        // promoted 候选含已失效 element 时系统 insertObject:nil
+        // 崩注销循环(CI #208 实锤);吞异常保注销,下轮布局重算。
+    }
+}
+static IMP mm5eOrigHostWillLayout;
+static void MM5EDXHostWillLayout(id self, SEL _cmd) {
+    if (!mm5eOrigHostWillLayout) return;
+    @try {
+        ((void (*)(id, SEL))mm5eOrigHostWillLayout)(self, _cmd);
+    } @catch (NSException *e) {}
+}
 static BOOL mm5eDXFuseCleared;
 static void MM5EInstallDynamicX(void) {
     if (!MM5EInSpringBoard()) return;
@@ -2556,6 +2601,14 @@ static void MM5EInstallDynamicX(void) {
              @selector(viewDidAppear:),
              (IMP)MM5EDXApertureAppear, &mm5eOrigApertureAppear,
              @[@"v", @"B"]);
+    MM5EHook(objc_getClass("SAUISystemApertureManager"),
+             NSSelectorFromString(@"_reevaluatePromotedElements"),
+             (IMP)MM5EDXReevaluatePromoted,
+             &mm5eOrigReevaluatePromoted, @[@"v"]);
+    MM5EHook(objc_getClass("SAUISystemApertureManager"),
+             NSSelectorFromString(@"hostWillPerformLayout"),
+             (IMP)MM5EDXHostWillLayout,
+             &mm5eOrigHostWillLayout, @[@"v"]);
     if (MM5EDXEnabled(MM5EDXNotification)) {
         MM5EHook(objc_getClass("NCNotificationDispatcher"),
                  NSSelectorFromString(@"postNotificationWithRequest:"),
