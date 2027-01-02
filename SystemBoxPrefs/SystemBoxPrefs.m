@@ -767,10 +767,12 @@ static IMP sbxSliderOrigLayout = NULL;
 // 滚轮 tick 声 1157 + selection 触感,同闹钟滚轮。
 static const void *kSBXSliderTickKey = &kSBXSliderTickKey;
 static const void *kSBXSliderLastKey = &kSBXSliderLastKey;
-@interface SBXSliderTickTarget : NSObject
+@interface SBXSliderTickTarget : NSObject <UIGestureRecognizerDelegate>
 @property (nonatomic, strong) UISelectionFeedbackGenerator *feedback;
+@property (nonatomic, strong) UIImpactFeedbackGenerator *impact;
 + (instancetype)shared;
 - (void)sliderChanged:(UISlider *)slider;
+- (void)sliderPanned:(UIPanGestureRecognizer *)gesture;
 @end
 @implementation SBXSliderTickTarget
 + (instancetype)shared {
@@ -780,6 +782,9 @@ static const void *kSBXSliderLastKey = &kSBXSliderLastKey;
         inst = [SBXSliderTickTarget new];
         inst.feedback = [[UISelectionFeedbackGenerator alloc] init];
         [inst.feedback prepare];
+        inst.impact = [[UIImpactFeedbackGenerator alloc]
+            initWithStyle:UIImpactFeedbackStyleLight];
+        [inst.impact prepare];
     });
     return inst;
 }
@@ -797,6 +802,20 @@ static const void *kSBXSliderLastKey = &kSBXSliderLastKey;
     AudioServicesPlaySystemSound(1157);
     [self.feedback selectionChanged];
     [self.feedback prepare];
+    [self.impact impactOccurred];
+    [self.impact prepare];
+}
+// PSSliderCell 可能在 refresh 时清掉 slider 的 target,
+// ValueChanged 不派发到我们。pan 手势并行观察拖动,
+// 值跨格同样 tick,不拦截 slider 本身触摸。
+- (void)sliderPanned:(UIPanGestureRecognizer *)gesture {
+    if ([gesture.view isKindOfClass:[UISlider class]])
+        [self sliderChanged:(UISlider *)gesture.view];
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:
+        (UIGestureRecognizer *)other {
+    return YES;
 }
 @end
 static void SBXSliderCollect(UIView *view, NSMutableArray *sliders,
@@ -849,6 +868,14 @@ static void SBXSliderLayout(id self, SEL _cmd) {
                        action:@selector(sliderChanged:)
              forControlEvents:UIControlEventValueChanged |
                               UIControlEventTouchDragInside];
+            UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc]
+                initWithTarget:[SBXSliderTickTarget shared]
+                        action:@selector(sliderPanned:)];
+            pan.delegate = [SBXSliderTickTarget shared];
+            pan.cancelsTouchesInView = NO;
+            pan.delaysTouchesBegan = NO;
+            pan.delaysTouchesEnded = NO;
+            [slider addGestureRecognizer:pan];
         }
     }
     CGRect bounds = cell.contentView.bounds;
