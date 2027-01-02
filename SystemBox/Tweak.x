@@ -5112,7 +5112,7 @@ static void SBXApplyFolderTitleBackground(id tf) {
 %new - (unsigned long long)maximumIconCount { // IMP 0x2c300 ctor 0x16304 type Q@:
     // %new 覆盖了继承来的父类方法:关开关/取不到配置一律走父类原值,
     // 绝不返回 16 压低桌面上限
-    Class superCls = class_getSuperclass([self class]);
+    Class superCls = class_getSuperclass(objc_getClass("SBIconListFlowExtendedLayout")); // 固定类防递归
     SEL sel = @selector(maximumIconCount);
     unsigned long long superCount = 0;
     BOOL hasSuper = superCls &&

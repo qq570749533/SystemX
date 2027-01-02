@@ -157,7 +157,7 @@ static Class FDynamicSubclass(const char *name, Class superclass) {
     return cls;
 }
 static void FCallSuperVoid(id self, SEL sel) {
-    Class superclass = class_getSuperclass([self class]);
+    Class superclass = objc_getClass("SBSecureWindow") ?: [UIWindow class]; // 固定类,防动态子类 super 递归
     if (!superclass) return;
     struct objc_super sup = { self, superclass };
     ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&sup, sel);
@@ -538,7 +538,7 @@ static BOOL FPopShouldAutorotate(id self, SEL _cmd) { return NO; }
 static BOOL FPopCanShowWhileLocked(id self, SEL _cmd) { return YES; }
 static void FPopSetAutorotates(id self, SEL _cmd, BOOL autorotates) {
     // 原版拦截:setAutorotates: 一律按 NO 处理(不转发原值)。
-    Class superclass = class_getSuperclass([self class]);
+    Class superclass = objc_getClass("SBSecureWindow") ?: [UIWindow class]; // 固定类,防动态子类 super 递归
     Method m = superclass
         ? class_getInstanceMethod(superclass, _cmd) : NULL;
     if (m) ((void (*)(id, SEL, BOOL))method_getImplementation(m))

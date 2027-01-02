@@ -1811,7 +1811,10 @@ __attribute__((constructor)) static void MMInit(void) {
     if ([[NSProcessInfo processInfo].processName isEqualToString:@"replayd"]) return;
     @autoreleasepool {
         MMGateInit();
-        MMInstallBatch1Ctor(); MMInstallBatch2Ctor(); MMInstallBatch3Ctor(); MMInstallBatch4Ctor();
+        if (![MMBundleID() isEqualToString:@"com.tencent.xin"]) {
+            MMInstallBatch1Ctor(); MMInstallBatch3Ctor();
+        }
+        MMInstallBatch2Ctor(); MMInstallBatch4Ctor();
         MMInstallAll();
         MMCallOptionalInstalls();
         // 私有类晚加载补装
