@@ -1717,6 +1717,7 @@ static BOOL gKbrcHostDone = NO;
 static NSHashTable *gKbrcHosts = nil; // weak,关开关时逐个恢复
 static const void *kKbrcGlassKey = &kKbrcGlassKey;
 static const void *kKbrcSavedBgKey = &kKbrcSavedBgKey;
+static const void *kKbrcSavedHiddenKey = &kKbrcSavedHiddenKey;
 static const void *kKbrcMaskKey = &kKbrcMaskKey;
 
 static void FKbrcSetRoundRectRadius(id self, SEL _cmd, double radius) {
@@ -1762,6 +1763,12 @@ static void FKbrcRestoreHost(UIView *host) {
             sub.backgroundColor =
                 [saved isKindOfClass:[UIColor class]] ? saved : nil;
             objc_setAssociatedObject(sub, kKbrcSavedBgKey, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        id savedHidden = objc_getAssociatedObject(sub, kKbrcSavedHiddenKey);
+        if (savedHidden) {
+            sub.hidden = [savedHidden boolValue];
+            objc_setAssociatedObject(sub, kKbrcSavedHiddenKey, nil,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }
@@ -1884,10 +1891,18 @@ static void FKbrcLayoutHost(UIView *host) {
         BOOL isAssistant = assistantClass &&
             [sub isKindOfClass:assistantClass];
         if (!isBackdrop && !isAssistant) continue;
-        if (sub.hidden || sub.alpha < 0.01) continue;
+        // 被我们藏掉的 backdrop 仍是面板候选,不然下轮布局
+        // 面板塌掉/玻璃被 restore。
+        if ((sub.hidden &&
+             !objc_getAssociatedObject(sub, kKbrcSavedHiddenKey)) ||
+            sub.alpha < 0.01) continue;
         CGRect r = [sub convertRect:sub.bounds toView:host];
-        // 原版面板候选阈值:宽高均 >150。
-        if (r.size.height <= 150 || r.size.width <= 150)
+        // 面板候选:backdrop 高>150;候选栏(assistant)高>30
+        // 也并入,玻璃圆角顶贴候选栏顶,不然中文键盘玻璃
+        // 只盖按键区看不出加上。
+        if (r.size.width <= 150 ||
+            (isBackdrop && r.size.height <= 150) ||
+            (isAssistant && r.size.height <= 30))
             continue;
         [candidates addObject:sub];
         panel = CGRectIsNull(panel) ? r : CGRectUnion(panel, r);
@@ -1924,6 +1939,15 @@ static void FKbrcLayoutHost(UIView *host) {
                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             sub.backgroundColor = [UIColor clearColor];
         }
+        sub.layer.backgroundColor = [UIColor clearColor].CGColor;
+        // backdrop 本体是材质层,清背景色盖不住它:直接藏掉
+        // (按键不在 backdrop 内),玻璃才露出来;恢复时还原。
+        if (backdropClass && [sub isKindOfClass:backdropClass]) {
+            if (!objc_getAssociatedObject(sub, kKbrcSavedHiddenKey))
+                objc_setAssociatedObject(sub, kKbrcSavedHiddenKey,
+                    @(sub.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            sub.hidden = YES;
+        }
     }
     // 玻璃容器:blur + tint,置于 host 最底层。
     UIView *glass = objc_getAssociatedObject(host, kKbrcGlassKey);
@@ -1931,8 +1955,17 @@ static void FKbrcLayoutHost(UIView *host) {
         glass = [[UIView alloc] initWithFrame:CGRectZero];
         glass.userInteractionEnabled = NO;
         glass.backgroundColor = [UIColor clearColor];
-        // 液态玻璃(QPBatteryGlass 配方):backdrop 高斯磨砂 +
-        // 白 tint 0.12 + 对角高光描边,替代原系统材质 blur。
+        // 液态玻璃:系统薄材质磨砂打底(键盘窗内 backdrop
+        // 采不到窗外内容时也看得见)+ QPBatteryGlass 配方
+        // 高斯 backdrop/对角高光描边 + 白 tint。
+        UIVisualEffectView *material = [[UIVisualEffectView alloc]
+            initWithEffect:[UIBlurEffect
+                effectWithStyle:UIBlurEffectStyleSystemThinMaterial]];
+        material.tag = 90212;
+        material.userInteractionEnabled = NO;
+        material.autoresizingMask =
+            UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [glass addSubview:material];
         SBXKBGlassView *liquid = [[SBXKBGlassView alloc]
             initWithFrame:CGRectZero];
         liquid.tag = 90211;
@@ -1943,7 +1976,7 @@ static void FKbrcLayoutHost(UIView *host) {
         tint.userInteractionEnabled = NO;
         tint.autoresizingMask =
             UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        tint.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+        tint.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.18];
         [glass addSubview:tint];
         objc_setAssociatedObject(host, kKbrcGlassKey, glass,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);

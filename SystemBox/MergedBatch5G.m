@@ -289,8 +289,31 @@ static void MM5GBoardSwipeUp(id self, SEL _cmd, UISwipeGestureRecognizer *gestur
     if (ctrl && [modes isKindOfClass:[NSArray class]] && modes.count > 1 &&
         [ctrl respondsToSelector:@selector(setCurrentInputMode:)]) {
         NSUInteger idx = current ? [modes indexOfObject:current] : NSNotFound;
-        id next = (idx == NSNotFound) ? modes.firstObject
-                                      : modes[(idx + 1) % modes.count];
+        // 中文有拼音/手写等同语言子模式占位:逐个跳过与当前
+        // 同主语言的模式,一次上滑直接切到英文(原先中文滑
+        // 两次、英文一次)。
+        NSString * (^langOf)(id) = ^NSString *(id mode) {
+            id lang = MM5GMsg(mode, @selector(primaryLanguage));
+            if (![lang isKindOfClass:[NSString class]] || ![lang length])
+                lang = MM5GMsg(mode, @selector(identifier));
+            if (![lang isKindOfClass:[NSString class]]) return @"";
+            return [[lang componentsSeparatedByString:@"-"].firstObject
+                lowercaseString] ?: @"";
+        };
+        NSString *curLang = current ? langOf(current) : @"";
+        id next = nil;
+        if (idx != NSNotFound && curLang.length) {
+            for (NSUInteger step = 1; step < modes.count; step++) {
+                id cand = modes[(idx + step) % modes.count];
+                if (![langOf(cand) isEqualToString:curLang]) {
+                    next = cand;
+                    break;
+                }
+            }
+        }
+        if (!next)
+            next = (idx == NSNotFound) ? modes.firstObject
+                                       : modes[(idx + 1) % modes.count];
         if (next && next != current) {
             ((void (*)(id, SEL, id))objc_msgSend)(ctrl,
                 @selector(setCurrentInputMode:), next);
