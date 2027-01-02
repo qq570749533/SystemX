@@ -517,8 +517,43 @@ static id B5ASanitize(id self, SEL _cmd, id identifier,
     if (alertType == 13) b5aAlarmType13 = YES; // orig 后置,非13不清
     return result;
 }
+// 闹钟判定在 mobiletimerd:快照/缓存门控在守护进程可能恒关
+// (ctor 时偏好未就绪、prefschanged 通知守护进程收不到),
+// 表现为开关开了闹钟仍不震。should* 调用不频繁,每次直读
+// 偏好文件候选路径+CFPreferences 域+notify 显式状态,不走
+// 缓存;显式关任一路都关,缺键默认关。
+static BOOL B5AAlarmGateOn(void) {
+    for (NSString *path in @[
+            @"/var/jb/var/mobile/Library/Preferences/"
+             "com.systembox.plist",
+            @"/var/mobile/Library/Preferences/com.systembox.plist"]) {
+        id dict = [NSDictionary dictionaryWithContentsOfFile:path];
+        id v = [dict isKindOfClass:[NSDictionary class]]
+            ? dict[kB5AAlarmVibrate] : nil;
+        if ([v isKindOfClass:[NSNumber class]] ||
+            [v isKindOfClass:[NSString class]])
+            return [v boolValue];
+    }
+    CFPreferencesAppSynchronize(CFSTR("com.systembox"));
+    CFPropertyListRef value = CFPreferencesCopyAppValue(
+        (__bridge CFStringRef)kB5AAlarmVibrate,
+        CFSTR("com.systembox"));
+    if (value) {
+        BOOL on = NO;
+        if (CFGetTypeID(value) == CFBooleanGetTypeID())
+            on = CFBooleanGetValue((CFBooleanRef)value);
+        else if (CFGetTypeID(value) == CFNumberGetTypeID()) {
+            int v = 0;
+            CFNumberGetValue((CFNumberRef)value, kCFNumberIntType, &v);
+            on = v != 0;
+        }
+        CFRelease(value);
+        return on;
+    }
+    return B5AGateOn(kB5AAlarmVibrate);
+}
 static BOOL B5AShouldVibrateOnRing(id self, SEL _cmd) {
-    if (!B5AGateOn(kB5AAlarmVibrate)) {
+    if (!B5AAlarmGateOn()) {
         b5aAlarmType13 = NO;
     } else if (b5aAlarmType13) {
         return YES; // 不清旗
@@ -528,7 +563,7 @@ static BOOL B5AShouldVibrateOnRing(id self, SEL _cmd) {
         : NO;
 }
 static BOOL B5AShouldVibrateForSwitch(id self, SEL _cmd) {
-    BOOL forced = B5AGateOn(kB5AAlarmVibrate) && b5aAlarmType13;
+    BOOL forced = B5AAlarmGateOn() && b5aAlarmType13;
     b5aAlarmType13 = NO;
     if (forced) return YES;
     return b5aOrigShouldVibrateForSwitch
