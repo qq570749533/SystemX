@@ -377,19 +377,27 @@ static void MM5BRefreshKeys(UIView *dock) {
         return;
     }
     if (!button.mm5bAction.length) return;
-    [[[UIImpactFeedbackGenerator alloc]
-        initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    static UIImpactFeedbackGenerator *lightGen;
+    static dispatch_once_t lightOnce;
+    dispatch_once(&lightOnce, ^{
+        lightGen = [[UIImpactFeedbackGenerator alloc]
+            initWithStyle:UIImpactFeedbackStyleLight];
+        [lightGen prepare];
+    });
+    [lightGen impactOccurred];
+    [lightGen prepare];
     [[UIApplication sharedApplication]
         sendAction:NSSelectorFromString(button.mm5bAction) to:nil
               from:self forEvent:nil];
 }
 - (void)mm5b_buttonTouchDown:(MM5BQuickButton *)button {
+    _longPressFired = NO;
     [self mm5b_cancelPendingLongPress];
     __weak MM5BQuickTapHandler *weakSelf = self;
     __weak MM5BQuickButton *weakButton = button;
     dispatch_block_t block = dispatch_block_create(0, ^{
         MM5BQuickTapHandler *strongSelf = weakSelf;
-        if (!strongSelf) return;
+        if (!strongSelf || !weakButton) return;
         strongSelf->_longPressFired = YES;
         [strongSelf mm5b_longPressFiredForButton:weakButton];
     });
@@ -405,14 +413,33 @@ static void MM5BRefreshKeys(UIView *dock) {
     // 原包空实现。
 }
 - (void)mm5b_longPressFiredForButton:(MM5BQuickButton *)button {
-    [[[UIImpactFeedbackGenerator alloc]
-        initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
+    static UIImpactFeedbackGenerator *mediumGen;
+    static dispatch_once_t mediumOnce;
+    dispatch_once(&mediumOnce, ^{
+        mediumGen = [[UIImpactFeedbackGenerator alloc]
+            initWithStyle:UIImpactFeedbackStyleMedium];
+        [mediumGen prepare];
+    });
+    [mediumGen impactOccurred];
+    [mediumGen prepare];
     [self mm5b_dismissKeyboard];
 }
 // 原包 dismiss:收集 app.windows+scene windows,找 _firstResponder
 // resign;UIKeyboardImpl sharedInstance _dismissKeyboard;sendAction
 // 兜底;各 window endEditing:YES。
 - (void)mm5b_dismissKeyboard {
+    // 原版 either/or:dismissKeyboard 优先,成功直接返回;
+    // 兜底 resign -> sendAction -> endEditing,任一 YES 即停。
+    Class keyboardImpl = objc_getClass("UIKeyboardImpl");
+    SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+    SEL dismissSel = NSSelectorFromString(@"dismissKeyboard");
+    if (keyboardImpl && [keyboardImpl respondsToSelector:sharedSel]) {
+        id impl = MM5BMsg(keyboardImpl, sharedSel);
+        if ([impl respondsToSelector:dismissSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(impl, dismissSel);
+            return;
+        }
+    }
     UIApplication *app = [UIApplication sharedApplication];
     NSMutableArray<UIWindow *> *windows = [NSMutableArray array];
     [windows addObjectsFromArray:app.windows];
@@ -423,19 +450,17 @@ static void MM5BRefreshKeys(UIView *dock) {
     for (UIWindow *window in windows) {
         if ([window respondsToSelector:firstResponderSel]) {
             id responder = MM5BMsg(window, firstResponderSel);
-            if ([responder respondsToSelector:@selector(resignFirstResponder)])
-                [responder resignFirstResponder];
+            if ([responder respondsToSelector:
+                    @selector(resignFirstResponder)] &&
+                [responder resignFirstResponder])
+                return;
         }
     }
-    Class keyboardImpl = objc_getClass("UIKeyboardImpl");
-    SEL sharedSel = NSSelectorFromString(@"sharedInstance");
-    SEL dismissSel = NSSelectorFromString(@"_dismissKeyboard");
-    if (keyboardImpl && [keyboardImpl respondsToSelector:sharedSel]) {
-        id impl = MM5BMsg(keyboardImpl, sharedSel);
-        if ([impl respondsToSelector:dismissSel])
-            ((void (*)(id, SEL))objc_msgSend)(impl, dismissSel);
-    }
-    for (UIWindow *window in windows) [window endEditing:YES];
+    if ([app sendAction:@selector(resignFirstResponder) to:nil
+                   from:self forEvent:nil])
+        return;
+    for (UIWindow *window in windows)
+        if ([window endEditing:YES]) return;
 }
 @end
 
@@ -546,10 +571,13 @@ static void MM5BRefreshQuickBar(UIView *dock) {
                             CGRectGetMidY(rightInner)) / 2;
             CGFloat buttonWidth = floor(
                 (CGRectGetMinX(rightmost.frame) -
-                 CGRectGetMaxX(leftmost.frame) - 24) * 0.25);
+                 CGRectGetMaxX(leftmost.frame) - 40) * 0.25);
             if (buttonWidth < 44) buttonWidth = 44;
-            bar.frame = CGRectMake(CGRectGetMaxX(leftmost.frame) + 8,
-                                   midY - 22, 24 + 4 * buttonWidth, 36);
+            CGRect barFrame = CGRectMake(
+                CGRectGetMaxX(leftmost.frame) + 8, midY - 22,
+                24 + 4 * buttonWidth, 36);
+            if (!CGRectEqualToRect(bar.frame, barFrame))
+                bar.frame = barFrame;
             NSUInteger i = 0;
             for (UIView *sub in bar.subviews) {
                 if (![sub isKindOfClass:[MM5BQuickButton class]]) continue;
@@ -562,12 +590,14 @@ static void MM5BRefreshQuickBar(UIView *dock) {
                 i++;
             }
         } else {
-            CGFloat x = 8, y = dock.bounds.size.height - 30;
+            CGFloat x = 8, y = dock.bounds.size.height - 48;
             if (leftmost) {
                 x = CGRectGetMaxX(leftmost.frame) + 8;
                 y = CGRectGetMidY(MM5BInnerRect(leftmost, dock)) - 22;
             }
-            bar.frame = CGRectMake(x, y, 216, 36);
+            CGRect barFrame = CGRectMake(x, y, 216, 36);
+            if (!CGRectEqualToRect(bar.frame, barFrame))
+                bar.frame = barFrame;
         }
     } @catch (__unused NSException *e) {
     }

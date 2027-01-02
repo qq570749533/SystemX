@@ -801,12 +801,19 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
     }
     [roots addObject:@"/var/jb"];
     [roots addObject:@""];
-    NSString *rel = @"Library/PreferenceBundles/Flashlight18Prefs.bundle/"
-                    @"Flashlight27.bundle/Flashlight-Dynamic.ca";
-    for (NSString *root in roots) {
-        NSString *path = [root stringByAppendingPathComponent:rel];
-        if ([[NSFileManager defaultManager] fileExistsAtPath:path])
-            return [NSURL fileURLWithPath:path isDirectory:YES];
+    // 方案B:.ca 随包落 SystemBoxPrefs.bundle 内;旧
+    // Flashlight18Prefs.bundle 路径保留 fallback(同装原版时)。
+    NSArray<NSString *> *rels = @[
+        @"Library/PreferenceBundles/SystemBoxPrefs.bundle/"
+        @"Flashlight27.bundle/Flashlight-Dynamic.ca",
+        @"Library/PreferenceBundles/Flashlight18Prefs.bundle/"
+        @"Flashlight27.bundle/Flashlight-Dynamic.ca"];
+    for (NSString *rel in rels) {
+        for (NSString *root in roots) {
+            NSString *path = [root stringByAppendingPathComponent:rel];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:path])
+                return [NSURL fileURLWithPath:path isDirectory:YES];
+        }
     }
     NSURL *bundled = [[NSBundle mainBundle] URLForResource:@"Flashlight27"
                                              withExtension:@"bundle"];
@@ -3183,180 +3190,14 @@ static void MM5IInstallStateHooks(void) {
           origPostLevel != NULL);
 }
 
-#pragma mark - mediaserverd 光束段(原 Flashlight18BeamMedia)
-// 仅进程名为 mediaserverd 时运行;宿主主 dylib 不应注入该进程,
-// 见文件头前提 3。此段不碰 UIKit 对象(类虽已链接但不实例化)。
-
-typedef int (*MM5ISetIndividualFn)(void *self, unsigned int a,
-                                   unsigned int b);
-typedef int (*MM5ISetSegmentFn)(void *self, unsigned int a,
-                                unsigned char b, unsigned char c,
-                                unsigned char d, const unsigned short *levels,
-                                const unsigned long long *extra);
-typedef int (*MM5IDisableTorchFn)(void *self, unsigned int a);
-typedef int (*MM5ICloseFn)(void *self);
-
-static MM5ISetIndividualFn origSetIndividual;
-static MM5ISetSegmentFn origSetSegment;
-static MM5IDisableTorchFn origDisableTorch;
-static MM5ICloseFn origISPClose;
-static volatile float mm5iBeamWidth = 0.5f;
-static volatile int mm5iBeamActive = 0;
-static volatile int mm5iBeamConfirmed = 0;
-static pthread_mutex_t mm5iBeamLock = PTHREAD_MUTEX_INITIALIZER;
-
-// 宽度 -> 分段电平缩放:窄=中心段亮、边缘段暗;宽=均匀。
-// levels 为 9 段(原版 segment 数组长度未实锤,按调用方传入
-// 的前 9 个处理并保留其余;缩放只降不升,防过流)。
-static void MM5IScaleSegmentLevels(unsigned short *levels, float width) {
-    if (!levels || !mm5iBeamActive) return;
-    float w = MM5IClampF(width, 0, 1);
-    for (int i = 0; i < 9; i++) {
-        float distance = fabsf((float)i - 4.0f) / 4.0f; // 0 中心 1 边缘
-        float factor = 1.0f - (1.0f - w) * distance * 0.85f;
-        levels[i] = (unsigned short)lroundf(levels[i] * factor);
-    }
-}
-static int MM5IHookSetIndividual(void *self, unsigned int a,
-                                 unsigned int b) {
-    // 单 LED 电平无法表达宽度,原样透传(原版在此记录状态)。
-    return origSetIndividual ? origSetIndividual(self, a, b) : 0;
-}
-static int MM5IHookSetSegment(void *self, unsigned int a, unsigned char b,
-                              unsigned char c, unsigned char d,
-                              const unsigned short *levels,
-                              const unsigned long long *extra) {
-    if (!origSetSegment) return 0;
-    if (!mm5iBeamActive || !levels)
-        return origSetSegment(self, a, b, c, d, levels, extra);
-    // levels 已知只有 9 段:只拷 9 段防越界读,其余清零。
-    unsigned short scaled[16] = {0};
-    memcpy(scaled, levels, 9 * sizeof(unsigned short));
-    MM5IScaleSegmentLevels(scaled, mm5iBeamWidth);
-    int result = origSetSegment(self, a, b, c, d, scaled, extra);
-    if (result == 0) mm5iBeamConfirmed = 1;
-    return result;
-}
-static int MM5IHookDisableTorch(void *self, unsigned int a) {
-    mm5iBeamConfirmed = 0;
-    return origDisableTorch ? origDisableTorch(self, a) : 0;
-}
-static int MM5IHookISPClose(void *self) {
-    mm5iBeamConfirmed = 0;
-    return origISPClose ? origISPClose(self) : 0;
-}
-
-static void MM5IBeamMediaHandleRequest(void) {
-    int fd = MM5IBeamOpenChannel(YES);
-    if (fd < 0) return;
-    MM5IBeamPacket packet;
-    memset(&packet, 0, sizeof(packet));
-    if (pread(fd, &packet, sizeof(packet), 0x40) ==
-            (ssize_t)sizeof(packet) &&
-        packet.magic == 0x42383146 && packet.version == 1 &&
-        packet.widthMilli <= 1000) {
-        pthread_mutex_lock(&mm5iBeamLock);
-        switch (packet.op) {
-            case 2: // 设宽度
-                mm5iBeamWidth = packet.widthMilli / 1000.0f;
-                mm5iBeamActive = 1;
-                break;
-            case 3: // 恢复
-                mm5iBeamActive = 0;
-                mm5iBeamWidth = 0.5f;
-                mm5iBeamConfirmed = 0;
-                break;
-            default:
-                break;
-        }
-        packet.widthMilli =
-            (uint32_t)lroundf(mm5iBeamWidth * 1000.0f);
-        packet.status = mm5iBeamConfirmed ? 2 : 1;
-        pthread_mutex_unlock(&mm5iBeamLock);
-        if (pwrite(fd, &packet, sizeof(packet), 0x80) ==
-            (ssize_t)sizeof(packet))
-            notify_post("iya.banana.flashlight18/beam-reply");
-    }
-    close(fd);
-}
-
-static void MM5IInstallBeamMedia(void) {
-    static BOOL installed;
-    static BOOL notifyRegistered;
-    if (installed) return;
-    if (!MM5IBeamEligibleHardware()) return; // 不置 flag,条件变了可重试
-    char build[64] = {0};
-    size_t buildSize = sizeof(build);
-    sysctlbyname("kern.osversion", build, &buildSize, NULL, 0);
-    NSLog(@"[Flashlight18Beam] candidate=%s build=%s; awaiting active "
-          @"beam client",
-          MM5IMachine().UTF8String, build[0] ? build : "unknown");
-    if (!notifyRegistered) {
-        notifyRegistered = YES;
-        dispatch_queue_t queue =
-            dispatch_queue_create("iya.banana.flashlight18.media",
-                                  DISPATCH_QUEUE_SERIAL);
-        int token = 0;
-        notify_register_dispatch("iya.banana.flashlight18/beam-wake", &token,
-                                 queue, ^(int t) {
-                                     MM5IBeamMediaHandleRequest();
-                                 });
-    }
-    // ISP 镜像可能晚加载:dlopen 两个候选,符号存在才 hook。
-    void (*hookFunction)(void *, void *, void **) =
-        (void (*)(void *, void *, void **))dlsym(RTLD_DEFAULT,
-                                                 "MSHookFunction");
-    if (!hookFunction) return;
-    const char *paths[] = {"/System/Library/MediaCapture/"
-                           "H13ISP.mediacapture",
-                           "/System/Library/MediaCapture/"
-                           "H16ISP.mediacapture"};
-    for (int i = 0; i < 2; i++) {
-        void *handle = dlopen(paths[i], RTLD_LAZY);
-        if (!handle) continue;
-        int generation = (i == 0) ? 13 : 16;
-        char symbol[160];
-        snprintf(symbol, sizeof(symbol),
-                 "_ZN6H%dISP12H%dISPDevice27SetIndividualTorchLEDLevelsEjj",
-                 generation, generation);
-        void *fn = dlsym(handle, symbol);
-        if (fn && !origSetIndividual)
-            hookFunction(fn, (void *)MM5IHookSetIndividual,
-                         (void **)&origSetIndividual);
-        snprintf(symbol, sizeof(symbol),
-                 "_ZN6H%dISP12H%dISPDevice24SetSegmentTorchLEDLevelsEjhhhPKtPKy",
-                 generation, generation);
-        fn = dlsym(handle, symbol);
-        if (fn && !origSetSegment)
-            hookFunction(fn, (void *)MM5IHookSetSegment,
-                         (void **)&origSetSegment);
-        snprintf(symbol, sizeof(symbol),
-                 "_ZN6H%dISP12H%dISPDevice12DisableTorchEj", generation,
-                 generation);
-        fn = dlsym(handle, symbol);
-        if (fn && !origDisableTorch)
-            hookFunction(fn, (void *)MM5IHookDisableTorch,
-                         (void **)&origDisableTorch);
-        snprintf(symbol, sizeof(symbol),
-                 "_ZN6H%dISP12H%dISPDevice17ISPDeviceCloseEv", generation,
-                 generation);
-        fn = dlsym(handle, symbol);
-        if (fn && !origISPClose)
-            hookFunction(fn, (void *)MM5IHookISPClose,
-                         (void **)&origISPClose);
-    }
-    // ISP 符号/hook 就绪才置 flag;未就绪留待重复调用补装
-    // (notify 已单独防重,不会重复注册)。
-    if (origSetSegment) installed = YES;
-}
+#pragma mark - mediaserverd 光束段
+// 已抽到独立瘦 dylib SystemBoxBeam.m(Foundation only,Filter
+// mediaserverd),主 dylib 不再含守护段、永不注入 mediaserverd。
 
 #pragma mark - 安装入口
 
 void MMInstallBatch5I(void) {
-    if (MM5IIsMediaServer()) {
-        MM5IInstallBeamMedia();
-        return;
-    }
+    if (MM5IIsMediaServer()) return; // 光束守护在 SystemBoxBeam
     if (!MM5IIsSpringBoard()) return;
     // hook 只装一次且关时走原 IMP;开关变化靠每次调用本函数
     // (宿主 prefschanged)刷新呈现与光束客户端。

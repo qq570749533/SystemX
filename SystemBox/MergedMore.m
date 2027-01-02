@@ -1459,10 +1459,114 @@ static void MMSyncCCMute(void) {
     });
 }
 
-// 临时绕过面容模块显隐:同静音模块 managed plist 方式。
-// 开关关 -> SBIconVisibility=NO 且从 ModuleConfiguration 摘除,
-// 注销后磁贴消失;开 -> SBIconVisibility=YES(需在控制中心添加)。
+// 临时绕过面容模块显隐。根因(CI238 仍在):第三方 CC 模块由
+// CCSupport 把 jbroot /Library/ControlCenter/Bundles 加进
+// CCSModuleRepository 目录扫描发现,managed plist
+// SBIconVisibility 只管原生模块(静音有效、PassBy 无效),且
+// CCSupport 配置文件是 ModuleConfiguration_CCSupport.plist
+// 而非 ModuleConfiguration.plist。有效路径:关时 hook
+// CCSModuleRepository _queue_loadAllModuleMetadata 过滤掉
+// com.systembox.passbycc 的 metadata(添加列表不再出现),
+// 并从两个 ModuleConfiguration 文件摘除;managed plist 照
+// 静音路径同步(开=YES,关=删键/删文件不留显式 NO)。
+static IMP mmOrigLoadAllMetadata;
+static IMP mmOrigLoadAllMetadataLegacy;
+static NSArray *MMFilterPassByMetadata(NSArray *orig) {
+    if (MMOnDefaultOff(@"passByCCSEnabled")) return orig;
+    if (![orig isKindOfClass:[NSArray class]]) return orig;
+    NSMutableArray *filtered = [NSMutableArray array];
+    for (id meta in orig) {
+        NSString *ident = nil;
+        @try {
+            SEL sel = NSSelectorFromString(@"moduleIdentifier");
+            if ([meta respondsToSelector:sel]) {
+                id v = ((id (*)(id, SEL))objc_msgSend)(meta, sel);
+                if ([v isKindOfClass:[NSString class]]) ident = v;
+            }
+        } @catch (NSException *e) {}
+        if ([ident isEqualToString:@"com.systembox.passbycc"])
+            continue;
+        [filtered addObject:meta];
+    }
+    return filtered;
+}
+static id MMLoadAllMetadata(id self, SEL _cmd) {
+    id orig = mmOrigLoadAllMetadata
+        ? ((id (*)(id, SEL))mmOrigLoadAllMetadata)(self, _cmd) : nil;
+    return MMFilterPassByMetadata(orig);
+}
+static id MMLoadAllMetadataLegacy(id self, SEL _cmd) {
+    id orig = mmOrigLoadAllMetadataLegacy
+        ? ((id (*)(id, SEL))mmOrigLoadAllMetadataLegacy)(self, _cmd)
+        : nil;
+    return MMFilterPassByMetadata(orig);
+}
+static BOOL MMRemovePassByFromPlistObject(id obj) {
+    BOOL changed = NO;
+    if ([obj isKindOfClass:[NSMutableArray class]]) {
+        NSMutableArray *arr = obj;
+        for (NSInteger i = (NSInteger)arr.count - 1; i >= 0; i--) {
+            id item = arr[i];
+            if ([item isKindOfClass:[NSString class]] &&
+                [item isEqualToString:@"com.systembox.passbycc"]) {
+                [arr removeObjectAtIndex:(NSUInteger)i];
+                changed = YES;
+            } else if ([item isKindOfClass:[NSDictionary class]] &&
+                       [item[@"identifier"]
+                           isEqualToString:@"com.systembox.passbycc"]) {
+                [arr removeObjectAtIndex:(NSUInteger)i];
+                changed = YES;
+            } else if (MMRemovePassByFromPlistObject(item)) {
+                changed = YES;
+            }
+        }
+    } else if ([obj isKindOfClass:[NSMutableDictionary class]]) {
+        NSMutableDictionary *dict = obj;
+        if (dict[@"com.systembox.passbycc"]) {
+            [dict removeObjectForKey:@"com.systembox.passbycc"];
+            changed = YES;
+        }
+        for (id key in dict.allKeys)
+            if (MMRemovePassByFromPlistObject(dict[key]))
+                changed = YES;
+    }
+    return changed;
+}
+static id MMMutablePlistCopy(id obj) {
+    if ([obj isKindOfClass:[NSDictionary class]]) {
+        NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+        for (id key in obj) dict[key] = MMMutablePlistCopy(obj[key]);
+        return dict;
+    }
+    if ([obj isKindOfClass:[NSArray class]]) {
+        NSMutableArray *arr = [NSMutableArray array];
+        for (id item in obj) [arr addObject:MMMutablePlistCopy(item)];
+        return arr;
+    }
+    return obj;
+}
+static void MMInstallPassByMetadataFilter(void) {
+    Class cls = objc_getClass("CCSModuleRepository");
+    if (!cls) return;
+    SEL sel = NSSelectorFromString(@"_queue_loadAllModuleMetadata");
+    Method m = class_getInstanceMethod(cls, sel);
+    if (m) {
+        const char *enc = method_getTypeEncoding(m);
+        if (enc && enc[0] == '@')
+            MMSwizzle(cls, sel, (IMP)MMLoadAllMetadata,
+                      &mmOrigLoadAllMetadata);
+    }
+    SEL legacy = NSSelectorFromString(@"_loadAllModuleMetadata");
+    Method lm = class_getInstanceMethod(cls, legacy);
+    if (lm) {
+        const char *enc = method_getTypeEncoding(lm);
+        if (enc && enc[0] == '@')
+            MMSwizzle(cls, legacy, (IMP)MMLoadAllMetadataLegacy,
+                      &mmOrigLoadAllMetadataLegacy);
+    }
+}
 static void MMSyncPassByCC(void) {
+    MMInstallPassByMetadataFilter();
     dispatch_async(dispatch_get_main_queue(), ^{
         BOOL want = MMOnDefaultOff(@"passByCCSEnabled");
         NSString *path = @"/var/Managed Preferences/mobile/"
@@ -1472,36 +1576,85 @@ static void MMSyncPassByCC(void) {
             dictionaryWithContentsOfFile:path] mutableCopy]
             ?: [NSMutableDictionary dictionary];
         BOOL changed = NO;
-        if ([dict[@"SBIconVisibility"] boolValue] != want ||
-            !dict[@"SBIconVisibility"]) {
-            dict[@"SBIconVisibility"] = @(want);
-            [fm createDirectoryAtPath:[path stringByDeletingLastPathComponent]
-                withIntermediateDirectories:YES attributes:nil error:nil];
-            NSData *data = [NSPropertyListSerialization
-                dataWithPropertyList:dict
-                              format:NSPropertyListBinaryFormat_v1_0
-                             options:0 error:nil];
-            if (data && [data writeToFile:path
-                                  options:NSDataWritingAtomic error:nil]) {
-                chmod(path.UTF8String, 0644);
-                changed = YES;
+        if (want) {
+            if (![dict[@"SBIconVisibility"] boolValue]) {
+                dict[@"SBIconVisibility"] = @YES;
+                [fm createDirectoryAtPath:
+                        [path stringByDeletingLastPathComponent]
+                    withIntermediateDirectories:YES
+                                     attributes:nil error:nil];
+                NSData *data = [NSPropertyListSerialization
+                    dataWithPropertyList:dict
+                                  format:NSPropertyListBinaryFormat_v1_0
+                                 options:0 error:nil];
+                if (data && [data writeToFile:path
+                                      options:NSDataWritingAtomic
+                                        error:nil]) {
+                    chmod(path.UTF8String, 0644);
+                    changed = YES;
+                }
+            }
+        } else if ([fm fileExistsAtPath:path]) {
+            // 照静音卸载路径:删键,空则删文件,不留显式 NO
+            [dict removeObjectForKey:@"SBIconVisibility"];
+            if (dict.count == 0) {
+                if ([fm removeItemAtPath:path error:nil])
+                    changed = YES;
+            } else {
+                NSData *data = [NSPropertyListSerialization
+                    dataWithPropertyList:dict
+                                  format:NSPropertyListBinaryFormat_v1_0
+                                 options:0 error:nil];
+                if (data && [data writeToFile:path
+                                      options:NSDataWritingAtomic
+                                        error:nil]) {
+                    chmod(path.UTF8String, 0644);
+                    changed = YES;
+                }
             }
         }
         if (!want) {
-            for (NSString *cfg in @[
-                @"/var/mobile/Library/ControlCenter/ModuleConfiguration.plist",
-                @"/var/jb/var/mobile/Library/ControlCenter/ModuleConfiguration.plist"]) {
-                NSMutableArray *mods = [[NSArray arrayWithContentsOfFile:cfg] mutableCopy];
-                if (!mods) continue;
-                NSUInteger before = mods.count;
-                [mods filterUsingPredicate:[NSPredicate predicateWithBlock:
-                    ^BOOL(id obj, NSDictionary *bindings) {
-                        NSString *ident = [obj isKindOfClass:[NSDictionary class]]
-                            ? obj[@"identifier"] : nil;
-                        return ![ident isEqualToString:@"com.systembox.passbycc"];
-                    }]];
-                if (mods.count != before && [mods writeToFile:cfg atomically:YES])
-                    changed = YES;
+            NSMutableArray<NSString *> *cfgs = [NSMutableArray array];
+            for (NSString *base in @[
+                     @"", @"/var/jb",
+                     @"/var/containers/Bundle/Application"]) {
+                if ([base hasSuffix:@"Application"]) {
+                    for (NSString *entry in [fm
+                             contentsOfDirectoryAtPath:base error:nil])
+                        if ([entry hasPrefix:@".jbroot-"])
+                            [cfgs addObject:[NSString stringWithFormat:
+                                @"%@/%@/var/mobile/Library/ControlCenter/",
+                                base, entry]];
+                } else {
+                    [cfgs addObject:[base stringByAppendingString:
+                        @"/var/mobile/Library/ControlCenter/"]];
+                }
+            }
+            for (NSString *dir in cfgs) {
+                for (NSString *name in @[
+                         @"ModuleConfiguration_CCSupport.plist",
+                         @"ModuleConfiguration.plist"]) {
+                    NSString *cfg = [dir stringByAppendingString:name];
+                    NSData *raw = [NSData dataWithContentsOfFile:cfg];
+                    if (!raw) continue;
+                    id plist = [NSPropertyListSerialization
+                        propertyListWithData:raw options:0
+                                      format:NULL error:nil];
+                    if (!plist) continue;
+                    id mutable = MMMutablePlistCopy(plist);
+                    if (!MMRemovePassByFromPlistObject(mutable))
+                        continue;
+                    NSData *data = [NSPropertyListSerialization
+                        dataWithPropertyList:mutable
+                                      format:NSPropertyListBinaryFormat_v1_0
+                                     options:0 error:nil];
+                    if (data && [data writeToFile:cfg
+                                          options:NSDataWritingAtomic
+                                            error:nil]) {
+                        chmod(cfg.UTF8String, 0644);
+                        changed = YES;
+                    }
+                }
             }
         }
         if (changed) MMKillCfprefsd();

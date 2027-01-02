@@ -600,8 +600,8 @@ static void B5DInstallGradient(void) {
 }
 
 #pragma mark - 2. StayPut 主过滤 stayPutEnabled
-// 原版钩子全表(AppStore 侧 12 / appstored 侧 10,两边分开装):
-// AppStore:
+// 原版钩子全表(appstored 侧 D 类 12 / AppStore 侧 C 类 10,两边分开装):
+// appstored(D 类):
 //  AppUpdatesDatabaseTransaction mergeAvailableUpdates:withReason:
 //   updatableApps:expectedCodeSignatureUpdateEvidForItemID:
 //   availableCount:notifyChanges:bundleIDs: (7 参,id 返回)
@@ -618,7 +618,7 @@ static void B5DInstallGradient(void) {
 //   reloadFromServerWithReplyHandler: /
 //   reloadFromServerInBackgroundWithCompletionBlock: /
 //   updateAllWithOrder:replyHandler: (同上,无 token)。
-// appstored:ASDUpdatesService 与 ASDSoftwareUpdatesStore 各装
+// AppStore(C 类):ASDUpdatesService 与 ASDSoftwareUpdatesStore 各装
 //  getUpdatesWithCompletionBlock: /
 //  getUpdatesIncludingMetricsWithCompletionBlock: /
 //  reloadFromServerWithCompletionBlock: /
@@ -1064,7 +1064,8 @@ static void B5DSPInitState(void) {
 static void B5DInstallStayPutCore(void) {
     if (!B5DIsAppStore() && !B5DIsAppStored()) return;
     B5DSPInitState();
-    if (B5DIsAppStore()) {
+    // 两分支对调对齐原版:appstored 装 D 类 12 钩,AppStore 装 C 类 10 钩
+    if (B5DIsAppStored()) {
         B5DSPHook(@"AppUpdatesDatabaseTransaction",
             @"mergeAvailableUpdates:withReason:updatableApps:"
             @"expectedCodeSignatureUpdateEvidForItemID:availableCount:"
@@ -1130,13 +1131,15 @@ static void B5DInstallStayPutCore(void) {
     if (!b5dSPNotifyRegistered) {
         b5dSPNotifyRegistered = YES;
         int token = 0;
+        // Darwin 通知立即投递到全局队列:appstored 无主队列
+        // runloop 保障,挂主队列会延迟/永不投递。
         notify_register_dispatch(
             "com.tsangbaby.stayput/changed", &token,
-            dispatch_get_main_queue(),
+            dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
             ^(int t) { B5DSPConfigChanged(); });
     }
+    B5DSPLoadConfig(); // 无条件 loadConfig:关时也须读配置供热开
     if (B5DStayPutOn()) {
-        B5DSPLoadConfig();
         NSLog(@"[StayPut] %@: %lu hooks, %lu blocked",
               b5dSPProcessLabel, (unsigned long)b5dSPHooks.count,
               (unsigned long)b5dSPBlocked.count);

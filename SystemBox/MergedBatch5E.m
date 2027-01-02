@@ -1269,8 +1269,10 @@ static NSString *mm5eDXLeadingText[MM5EDXCount];
 static NSString *mm5eDXTrailingText[MM5EDXCount];
 static UIImage *mm5eDXLeadingImage[MM5EDXCount];
 static double mm5eDXProgress[MM5EDXCount];
-static __weak id mm5eDXController;
+static id mm5eDXController; // 强引用:weak 时 controller 被系统回收后捕获失效,模块永不上岛
 static IMP mm5eOrigApertureAppear;
+static IMP mm5eOrigRegisterElement;
+static IMP mm5eOrigApertureLayout;
 
 static void MM5EDXHide(MM5EDXModule m);
 static UIView *MM5EDXBuildView(MM5EDXModule m, NSInteger kind);
@@ -1554,10 +1556,14 @@ static id MM5EDXElemScene(id self, SEL _cmd) {
     if (!sceneCls || !settingsCls) return nil;
     @try {
         id settings = [[settingsCls alloc] init];
-        [settings setValue:@YES forKey:@"_active"];
-        [settings setValue:@NO forKey:@"_invalidated"];
+        [settings setValue:@NO forKey:@"_active"];
+        [settings setValue:@YES forKey:@"_invalidated"];
         scene = [[sceneCls alloc] init];
         [scene setValue:settings forKey:@"_settings"];
+        @try {
+            [scene setValue:@NO forKey:@"_active"];
+            [scene setValue:@YES forKey:@"_invalidated"];
+        } @catch (NSException *e) {}
         MM5EDXElemIvarSet(self, @selector(setScene:), scene);
     } @catch (NSException *e) { return nil; }
     return scene;
@@ -2017,10 +2023,17 @@ static void MM5EDXHide(MM5EDXModule m) {
                     NSSelectorFromString(@"isValid"))) {
                 SEL sel = NSSelectorFromString(
                     @"invalidateWithReason:layoutModeChangeReason:");
+                // 原版实参 (@"11", 1),签名 v,@,q;兼容旧 v,q,q
+                // 编码,两种都守卫匹配才调用,防标量/对象误传。
                 if (MM5ESignatureMatches(object_getClass(storage),
-                        sel, @[@"v", @"q", @"q"]))
+                        sel, @[@"v", @"@", @"q"]))
+                    ((void (*)(id, SEL, id, NSInteger))
+                        objc_msgSend)(storage, sel, @"11", 1);
+                else if (MM5ESignatureMatches(
+                             object_getClass(storage), sel,
+                             @[@"v", @"q", @"q"]))
                     ((void (*)(id, SEL, NSInteger, NSInteger))
-                        objc_msgSend)(storage, sel, 11, 0);
+                        objc_msgSend)(storage, sel, 11, 1);
             }
             // 不清 clientStorage/layoutHost/elementHost:
             // invalidate 后系统布局重算仍可能读这三槽并
@@ -2373,14 +2386,10 @@ static void MM5EDXTickTemperature(void) {
     mm5eDXProgress[MM5EDXTemperature] = temp;
     mm5eDXTrailingText[MM5EDXTemperature] =
         [NSString stringWithFormat:@"%.0f°", temp];
-    BOOL persistent = [MM5EPrefs()[@"TemperaturePersistentEnabled"]
-        boolValue];
-    if (persistent || temp >= 38) {
-        MM5EDXShow(MM5EDXTemperature, 0);
-        MM5EDXRefreshViews(MM5EDXTemperature);
-    } else {
-        MM5EDXHide(MM5EDXTemperature);
-    }
+    // TemperaturePersistentEnabled 无设置键:温度开关开即常显,
+    // 不再只 >=38 才上岛(原判定致常温永不显示)。
+    MM5EDXShow(MM5EDXTemperature, 0);
+    MM5EDXRefreshViews(MM5EDXTemperature);
 }
 static void MM5EDXTickLowPower(void) {
     if (!MM5EDXEnabled(MM5EDXLowPower)) {
@@ -2544,6 +2553,42 @@ static void MM5EDXApertureAppear(id self, SEL _cmd, BOOL animated) {
             (self, _cmd, animated);
     mm5eDXController = self;
 }
+static void MM5EDXApertureLayout(id self, SEL _cmd) {
+    if (mm5eOrigApertureLayout)
+        ((void (*)(id, SEL))mm5eOrigApertureLayout)(self, _cmd);
+    mm5eDXController = self;
+}
+// registerElement: 捕获:强引用 controller,orig 返回原样透传;
+// 不 swizzle 外国 element 仲裁,只借注册时机拿到 controller。
+static id MM5EDXRegisterElement(id self, SEL _cmd, id element) {
+    mm5eDXController = self;
+    if (!mm5eOrigRegisterElement) return nil;
+    return ((id (*)(id, SEL, id))mm5eOrigRegisterElement)
+        (self, _cmd, element);
+}
+static void MM5EDXReevaluatePromoted(id, SEL);
+static void MM5EDXHostWillLayout(id, SEL);
+static void MM5EDXInstallCaptureHooks(void) {
+    Class cls = objc_getClass("SBSystemApertureViewController");
+    if (!cls) return;
+    MM5EHook(cls, @selector(viewDidAppear:),
+             (IMP)MM5EDXApertureAppear, &mm5eOrigApertureAppear,
+             @[@"v", @"B"]);
+    MM5EHook(cls, @selector(viewDidLayoutSubviews),
+             (IMP)MM5EDXApertureLayout, &mm5eOrigApertureLayout,
+             @[@"v"]);
+    MM5EHook(cls, @selector(registerElement:),
+             (IMP)MM5EDXRegisterElement, &mm5eOrigRegisterElement,
+             @[@"@", @"@"]);
+    MM5EHook(objc_getClass("SAUISystemApertureManager"),
+             NSSelectorFromString(@"_reevaluatePromotedElements"),
+             (IMP)MM5EDXReevaluatePromoted,
+             &mm5eOrigReevaluatePromoted, @[@"v"]);
+    MM5EHook(objc_getClass("SAUISystemApertureManager"),
+             NSSelectorFromString(@"hostWillPerformLayout"),
+             (IMP)MM5EDXHostWillLayout,
+             &mm5eOrigHostWillLayout, @[@"v"]);
+}
 static IMP mm5eOrigReevaluatePromoted;
 static void MM5EDXReevaluatePromoted(id self, SEL _cmd) {
     if (!mm5eOrigReevaluatePromoted) return;
@@ -2564,6 +2609,9 @@ static void MM5EDXHostWillLayout(id self, SEL _cmd) {
 static BOOL mm5eDXFuseCleared;
 static void MM5EInstallDynamicX(void) {
     if (!MM5EInSpringBoard()) return;
+    // 捕获 hook 无条件装:开关全关时也要先捕获 controller,
+    // 否则之后开开关时 viewDidAppear 已过、永不上岛。
+    MM5EDXInstallCaptureHooks();
     BOOL anyEnabled = NO;
     for (NSInteger i = 0; i < MM5EDXCount; i++)
         if (MM5EDXEnabled((MM5EDXModule)i)) anyEnabled = YES;
@@ -2581,18 +2629,6 @@ static void MM5EInstallDynamicX(void) {
             if (fuse) unlink(fuse.UTF8String);
         }
     }
-    MM5EHook(objc_getClass("SBSystemApertureViewController"),
-             @selector(viewDidAppear:),
-             (IMP)MM5EDXApertureAppear, &mm5eOrigApertureAppear,
-             @[@"v", @"B"]);
-    MM5EHook(objc_getClass("SAUISystemApertureManager"),
-             NSSelectorFromString(@"_reevaluatePromotedElements"),
-             (IMP)MM5EDXReevaluatePromoted,
-             &mm5eOrigReevaluatePromoted, @[@"v"]);
-    MM5EHook(objc_getClass("SAUISystemApertureManager"),
-             NSSelectorFromString(@"hostWillPerformLayout"),
-             (IMP)MM5EDXHostWillLayout,
-             &mm5eOrigHostWillLayout, @[@"v"]);
     if (MM5EDXEnabled(MM5EDXNotification)) {
         MM5EHook(objc_getClass("NCNotificationDispatcher"),
                  NSSelectorFromString(@"postNotificationWithRequest:"),

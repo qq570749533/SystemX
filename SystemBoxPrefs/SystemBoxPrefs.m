@@ -14,6 +14,7 @@
 #import <Foundation/Foundation.h>
 #import <notify.h>
 #import <UIKit/UIKit.h>
+#import <AudioToolbox/AudioToolbox.h>
 #import <objc/runtime.h>
 #import <CoreGraphics/CoreGraphics.h>
 #include <spawn.h>
@@ -684,14 +685,9 @@ static const NSInteger kSBXLoopRepeat = 8;
     NSInteger row = (NSInteger)llround(scrollView.contentOffset.y / kSBXRowHeight);
     if (row != self.lastTickRows[component]) {
         self.lastTickRows[component] = row;
-        // 1157 = 原生滚轮每格 tick 声;AudioToolbox 未链入设置页,动态解析防未定义符号
-        static void (*playSound)(unsigned int) = NULL;
-        static dispatch_once_t once;
-        dispatch_once(&once, ^{
-            dlopen("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox", RTLD_LAZY);
-            playSound = (void (*)(unsigned int))dlsym(RTLD_DEFAULT, "AudioServicesPlaySystemSound");
-        });
-        if (playSound) playSound(1157);
+        // 1157 = 原生滚轮每格 tick 声;照 AutoLockSchedule 滚轮:
+        // 设置页硬链 AudioToolbox 直接调用(dlopen+dlsym 路径真机无声)
+        AudioServicesPlaySystemSound(1157);
         [self.feedback selectionChanged];
         [self.feedback prepare];
     }
@@ -772,6 +768,7 @@ static IMP sbxSliderOrigLayout = NULL;
 static const void *kSBXSliderTickKey = &kSBXSliderTickKey;
 static const void *kSBXSliderLastKey = &kSBXSliderLastKey;
 @interface SBXSliderTickTarget : NSObject
+@property (nonatomic, strong) UISelectionFeedbackGenerator *feedback;
 + (instancetype)shared;
 - (void)sliderChanged:(UISlider *)slider;
 @end
@@ -779,7 +776,11 @@ static const void *kSBXSliderLastKey = &kSBXSliderLastKey;
 + (instancetype)shared {
     static SBXSliderTickTarget *inst;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ inst = [SBXSliderTickTarget new]; });
+    dispatch_once(&once, ^{
+        inst = [SBXSliderTickTarget new];
+        inst.feedback = [[UISelectionFeedbackGenerator alloc] init];
+        [inst.feedback prepare];
+    });
     return inst;
 }
 - (void)sliderChanged:(UISlider *)slider {
@@ -790,18 +791,12 @@ static const void *kSBXSliderLastKey = &kSBXSliderLastKey;
     if (last && last.integerValue == tick) return;
     objc_setAssociatedObject(slider, kSBXSliderLastKey, @(tick),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (!last) return; // 首次只记位不发声
-    static void (*playSound)(unsigned int) = NULL;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        dlopen("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox", RTLD_LAZY);
-        playSound = (void (*)(unsigned int))dlsym(RTLD_DEFAULT, "AudioServicesPlaySystemSound");
-    });
-    if (playSound) playSound(1157);
-    static UISelectionFeedbackGenerator *feedback;
-    if (!feedback) { feedback = [UISelectionFeedbackGenerator new]; [feedback prepare]; }
-    [feedback selectionChanged];
-    [feedback prepare];
+    if (!last) return; // 首次只记位不发声(layout 已种子,正常不走)
+    // 照 AutoLockSchedule 滚轮逐行:硬链 AudioToolbox 直接播
+    // 1157 + 预创建 prepare 的 selection generator。
+    AudioServicesPlaySystemSound(1157);
+    [self.feedback selectionChanged];
+    [self.feedback prepare];
 }
 @end
 static void SBXSliderCollect(UIView *view, NSMutableArray *sliders,
@@ -837,6 +832,10 @@ static void SBXSliderLayout(id self, SEL _cmd) {
             : MAX(0.0001, (slider.maximumValue - slider.minimumValue) / 20.0);
         objc_setAssociatedObject(slider, kSBXSliderTickKey, @(step),
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!objc_getAssociatedObject(slider, kSBXSliderLastKey))
+            objc_setAssociatedObject(slider, kSBXSliderLastKey,
+                @((NSInteger)llround(slider.value / step)),
+                OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         slider.continuous = YES;
         [slider removeTarget:[SBXSliderTickTarget shared]
                       action:@selector(sliderChanged:)

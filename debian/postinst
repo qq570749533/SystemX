@@ -56,4 +56,42 @@ else
   fi
 fi
 killall -9 cfprefsd 2>/dev/null || true
+
+# StayPut:照原版安装后杀 appstored/AppStore 使钩子重装
+killall -9 appstored 2>/dev/null || true
+killall -9 AppStore 2>/dev/null || true
+# PassBy 模块显隐:照静音路径按开关预写 managed plist
+# (开=YES,关=删键/删文件),注销前就位。缺键默认关。
+PASSBY="$MUTE_DIR/com.systembox.passbycc.plist"
+PWANT="false"
+for prefs in /var/jb/var/mobile/Library/Preferences/com.systembox.plist \
+             /var/containers/Bundle/Application/.jbroot-*/var/mobile/Library/Preferences/com.systembox.plist \
+             /var/mobile/Library/Preferences/com.systembox.plist; do
+  [ -f "$prefs" ] || continue
+  if [ -n "$PLUTIL" ]; then
+    v="$("$PLUTIL" -extract passByCCSEnabled raw -o - "$prefs" 2>/dev/null)"
+    [ "$v" = "true" ] && PWANT="true"
+  fi
+  break
+done
+if [ "$PWANT" = "true" ]; then
+  mkdir -p "$MUTE_DIR" 2>/dev/null || true
+  if [ -n "$PLUTIL" ]; then
+    [ -f "$PASSBY" ] || "$PLUTIL" -create binary1 "$PASSBY" 2>/dev/null || true
+    "$PLUTIL" -replace SBIconVisibility -bool true "$PASSBY" 2>/dev/null || true
+  elif [ ! -f "$PASSBY" ]; then
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n\t<key>SBIconVisibility</key>\n\t<true/>\n</dict>\n</plist>\n' > "$PASSBY" 2>/dev/null || true
+  fi
+  chmod 644 "$PASSBY" 2>/dev/null || true
+else
+  if [ -f "$PASSBY" ] && [ -n "$PLUTIL" ]; then
+    "$PLUTIL" -remove SBIconVisibility "$PASSBY" 2>/dev/null || true
+    if [ "$("$PLUTIL" -p "$PASSBY" 2>/dev/null)" = "{}" ]; then
+      rm -f "$PASSBY" 2>/dev/null || true
+    fi
+  elif [ -f "$PASSBY" ]; then
+    rm -f "$PASSBY" 2>/dev/null || true
+  fi
+fi
+killall -9 cfprefsd 2>/dev/null || true
 exit 0

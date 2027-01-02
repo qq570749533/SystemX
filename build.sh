@@ -32,10 +32,29 @@ build_tweak SystemBox SystemBox/Tweak.x build/gen/fishhook.o -x objective-c++ Sy
   -weak_framework AVFoundation -weak_framework AVKit -weak_framework CoreMedia
 cp SystemBox/SystemBox.plist \
    build/root/Library/MobileSubstrate/DynamicLibraries/
+# 光束瘦 dylib:Foundation only,Filter mediaserverd,不链 UIKit
+# shellcheck disable=SC2086
+clang $CFLAGS -dynamiclib SystemBox/SystemBoxBeam.m $LDFLAGS \
+  -framework Foundation \
+  -o build/root/Library/MobileSubstrate/DynamicLibraries/SystemBoxBeam.dylib
+codesign -f -s - --digest-algorithm sha256 -i "SystemBoxBeam.dylib" \
+  build/root/Library/MobileSubstrate/DynamicLibraries/SystemBoxBeam.dylib
+cp SystemBox/SystemBoxBeam.plist \
+   build/root/Library/MobileSubstrate/DynamicLibraries/
+# Flashlight18 .ca 随包(方案B):仓内 base64 归档(二进制无法经
+# 快照推送),解包落 SystemBoxPrefs.bundle/Flashlight27.bundle/
+CA_DIR="build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/Flashlight27.bundle"
+mkdir -p "$CA_DIR"
+base64 -d "$CA_DIR/Flashlight-Dynamic.ca.tar.xz.b64" | tar -xJf - -C "$CA_DIR"
+rm -f "$CA_DIR/Flashlight-Dynamic.ca.tar.xz.b64"
+test "$(find "$CA_DIR/Flashlight-Dynamic.ca" -type f | wc -l | tr -d ' ')" -eq 18 || { echo "Flashlight-Dynamic.ca file count != 18"; exit 1; }
+test -s "$CA_DIR/Flashlight-Dynamic.ca/main.caml"
+test -s "$CA_DIR/Flashlight-Dynamic.ca/index.xml"
+test -s "$CA_DIR/Flashlight-Dynamic.ca/assetManifest.caml"
 
 # shellcheck disable=SC2086
 clang $CFLAGS -bundle SystemBoxPrefs/SystemBoxPrefs.m $LDFLAGS \
-  -framework UIKit -framework CoreGraphics \
+  -framework UIKit -framework CoreGraphics -framework AudioToolbox \
   -o build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs
 codesign -f -s - build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs
 cp SystemBoxPrefs/Resources/* build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/
@@ -115,9 +134,11 @@ done
 # 主 dylib 私有类引用断言:出现即沙盒 App/Preferences dlopen 静默失败
 priv=$(nm -u build/root/Library/MobileSubstrate/DynamicLibraries/SystemBox.dylib 2>/dev/null | grep -E '_OBJC_CLASS_\$_(_?(CS|NC|SB|WG|CC|ST|MT|PX|PU|PH|PG|RP|BC|MRU|PL)|AVSystem|CB|DND|MC)' || true)
 if [ -n "$priv" ]; then echo "private classrefs in SystemBox.dylib (dlopen fails in apps):"; echo "$priv"; exit 1; fi
-# 包内只剩 1 个 dylib + 1 个注入 plist(replayd 靠 Executables 过滤)
-test "$(ls build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib | wc -l)" -eq 1
-test "$(ls build/root/Library/MobileSubstrate/DynamicLibraries/*.plist | wc -l)" -eq 1
+# 包内 2 个 dylib(主 + 光束瘦)+ 2 个注入 plist
+test "$(ls build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib | wc -l)" -eq 2
+test "$(ls build/root/Library/MobileSubstrate/DynamicLibraries/*.plist | wc -l)" -eq 2
+test -s build/root/Library/MobileSubstrate/DynamicLibraries/SystemBoxBeam.dylib
+grep -q mediaserverd build/root/Library/MobileSubstrate/DynamicLibraries/SystemBoxBeam.plist
 
 DEB="com.systembox_${VER}_iphoneos-arm64e.deb"
 bash scripts/pack-deb.sh build/root control "$DEB"
@@ -164,7 +185,15 @@ assert fields.get('Version') == ver and ver, fields
 with tarfile.open(fileobj=io.BytesIO(members['data.tar.xz']), mode='r:xz') as tf:
     names = set(tf.getnames())
 for required in ('./Library/MobileSubstrate/DynamicLibraries/SystemBox.dylib',
-                 './Library/MobileSubstrate/DynamicLibraries/SystemBox.plist'):
+                 './Library/MobileSubstrate/DynamicLibraries/SystemBox.plist',
+                 './Library/MobileSubstrate/DynamicLibraries/SystemBoxBeam.dylib',
+                 './Library/MobileSubstrate/DynamicLibraries/SystemBoxBeam.plist',
+                 './Library/PreferenceBundles/SystemBoxPrefs.bundle/Flashlight27.bundle/Flashlight-Dynamic.ca/main.caml',
+                 './Library/PreferenceBundles/SystemBoxPrefs.bundle/Flashlight27.bundle/Flashlight-Dynamic.ca/index.xml',
+                 './Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/Info.plist',
+                 './Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/SystemBoxPassByCC',
+                 './Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/Info.plist',
+                 './Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/SystemBoxCCRespring'):
     assert required in names, f'missing {required} in deb'
 for page in ('FeaturesCC', 'FeaturesLock', 'FeaturesDesktop',
              'FeaturesCamera', 'FeaturesKeyboard', 'FeaturesApps',
@@ -175,6 +204,9 @@ for banned in ('KBDefault', 'OledKeyboard', 'InternalStorageSettings_CN', 'Syste
     assert not any(banned in n for n in names), f'{banned} still in deb'
 for old in ('Folder', 'Photos', 'Desktop', 'General', 'Disable', 'Hide'):
     assert f'./Library/PreferenceBundles/SystemBoxPrefs.bundle/{old}.plist' not in names, f'old {old}.plist still in deb'
+ca_files = [n for n in names if 'Flashlight-Dynamic.ca/' in n and not n.endswith('/')]
+assert len(ca_files) == 18, f'Flashlight-Dynamic.ca files {len(ca_files)} != 18'
+assert not any(n.endswith('.b64') for n in names), 'b64 archive leaked into deb'
 print('deb verify ok', deb, len(data))
 PYEOF
 ls -lh *.deb
