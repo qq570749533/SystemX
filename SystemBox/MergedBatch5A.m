@@ -347,12 +347,12 @@ static void B5AInstallRandomPasscode(void) {
 }
 
 #pragma mark - 3. NoMoreDisabled
-// 原包 filter com.apple.springboard,无偏好:只防永久锁定,
-// _isPermanentlyBlocked 恒 NO;临时锁定照原生显示等待时间,
-// 输错多次等约 1 分钟后输正确解锁,等待不延长、不永久禁用。
-// 合并版曾连 _isTemporarilyBlocked 一起恒 NO:等待提示被藏,
-// 底层仍在临时锁定,期间输正确也报错误、必须干等 1 分钟
-// (用户实证)。改回只钩永久锁定,临时锁定走 orig 显示倒计时。
+// 原包 filter com.apple.springboard,无偏好:双钩
+// _isPermanentlyBlocked + _isTemporarilyBlocked 恒 NO
+// (原包字符串实锤)。用户要求:不显示 iPhone 不可用页、
+// 输错多次输正确马上解锁不用等待,故临时+永久都钩,
+// 两类 x 两组名全装(此前只装基类带下划线名时判定不进,
+// 才会出现藏了提示底层仍锁)。
 // 合并版失效点:只钩基类带下划线名,若实际实例是子类
 // (SBUserAuthenticationController)且子类覆写、或 iOS16.5 判定
 // 走公开名 isTemporarilyBlocked/isPermanentlyBlocked,基类钩子
@@ -365,7 +365,7 @@ typedef struct {
     IMP orig;
     BOOL installed;
 } B5ABlockedEntry;
-static B5ABlockedEntry b5aBlockedEntries[8];
+static B5ABlockedEntry b5aBlockedEntries[16];
 static NSInteger b5aBlockedEntryCount;
 
 static BOOL B5ABlocked(id self, SEL _cmd) {
@@ -398,7 +398,7 @@ static void B5AInstallBlockedOn(Class cls, SEL sel) {
                     &b5aBlockedEntries[i].installed);
             return;
         }
-    if (b5aBlockedEntryCount >= 8) return;
+    if (b5aBlockedEntryCount >= 16) return;
     B5ABlockedEntry *entry =
         &b5aBlockedEntries[b5aBlockedEntryCount++];
     entry->cls = cls;
@@ -413,7 +413,11 @@ static void B5AInstallNoMoreDisabled(void) {
         Class cls = objc_getClass(name.UTF8String);
         if (!cls) continue;
         for (NSString *selName in @[@"_isPermanentlyBlocked",
-                                    @"isPermanentlyBlocked"])
+                                    @"isPermanentlyBlocked",
+                                    @"_isTemporarilyBlocked",
+                                    @"isTemporarilyBlocked",
+                                    @"_blockedUntilDate",
+                                    @"blockedUntilDate"])
             B5AInstallBlockedOn(cls, NSSelectorFromString(selName));
     }
 }
