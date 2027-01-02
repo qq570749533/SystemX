@@ -794,15 +794,22 @@ static void B5CRefreshCraneGestures(void);
                     @"prefs:root=Crane",
                     @"prefs:root=Tweaks&path=Crane",
                 ];
+                // prefs: 私有 scheme canOpenURL 在 SpringBoard
+                // 可能恒 NO,不能靠它筛选:直接 openURL,
+                // 失败回调再退下一候选。
                 UIApplication *app = [UIApplication sharedApplication];
-                for (NSString *s in urls) {
-                    NSURL *url = [NSURL URLWithString:s];
-                    if (url && [app canOpenURL:url]) {
-                        [app openURL:url options:@{}
-                           completionHandler:nil];
-                        break;
-                    }
-                }
+                __block NSUInteger attempt = 0;
+                __block void (^tryNext)(void);
+                tryNext = ^{
+                    if (attempt >= urls.count) return;
+                    NSURL *url = [NSURL URLWithString:urls[attempt++]];
+                    if (!url) { tryNext(); return; }
+                    [app openURL:url options:@{}
+                        completionHandler:^(BOOL success) {
+                            if (!success) tryNext();
+                        }];
+                };
+                tryNext();
             }
             completion(YES);
         }];
