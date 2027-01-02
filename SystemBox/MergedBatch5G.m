@@ -96,6 +96,14 @@ static void MM5GSetStringArrayPref(NSString *key, NSArray<NSString *> *value) {
     CFPreferencesSetAppValue((__bridge CFStringRef)key,
         (__bridge CFArrayRef)value, CFSTR("com.systembox"));
     CFPreferencesAppSynchronize(CFSTR("com.systembox"));
+    // 文件双写:域被设置页 prune 时列表不丢
+    for (NSString *path in @[@"/var/jb/var/mobile/Library/Preferences/com.systembox.plist",
+                             @"/var/mobile/Library/Preferences/com.systembox.plist"]) {
+        NSMutableDictionary *d = [[NSDictionary dictionaryWithContentsOfFile:path] mutableCopy]
+            ?: [NSMutableDictionary dictionary];
+        d[key] = value;
+        if ([d writeToFile:path atomically:YES]) break;
+    }
 }
 
 // AppLock 受保护列表:com.systembox 域 appLockProtectedApps 优先
