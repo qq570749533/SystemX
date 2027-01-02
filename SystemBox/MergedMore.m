@@ -1459,6 +1459,55 @@ static void MMSyncCCMute(void) {
     });
 }
 
+// 临时绕过面容模块显隐:同静音模块 managed plist 方式。
+// 开关关 -> SBIconVisibility=NO 且从 ModuleConfiguration 摘除,
+// 注销后磁贴消失;开 -> SBIconVisibility=YES(需在控制中心添加)。
+static void MMSyncPassByCC(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        BOOL want = MMOnDefaultOff(@"passByCCSEnabled");
+        NSString *path = @"/var/Managed Preferences/mobile/"
+                         @"com.systembox.passbycc.plist";
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSMutableDictionary *dict = [[NSDictionary
+            dictionaryWithContentsOfFile:path] mutableCopy]
+            ?: [NSMutableDictionary dictionary];
+        BOOL changed = NO;
+        if ([dict[@"SBIconVisibility"] boolValue] != want ||
+            !dict[@"SBIconVisibility"]) {
+            dict[@"SBIconVisibility"] = @(want);
+            [fm createDirectoryAtPath:[path stringByDeletingLastPathComponent]
+                withIntermediateDirectories:YES attributes:nil error:nil];
+            NSData *data = [NSPropertyListSerialization
+                dataWithPropertyList:dict
+                              format:NSPropertyListBinaryFormat_v1_0
+                             options:0 error:nil];
+            if (data && [data writeToFile:path
+                                  options:NSDataWritingAtomic error:nil]) {
+                chmod(path.UTF8String, 0644);
+                changed = YES;
+            }
+        }
+        if (!want) {
+            for (NSString *cfg in @[
+                @"/var/mobile/Library/ControlCenter/ModuleConfiguration.plist",
+                @"/var/jb/var/mobile/Library/ControlCenter/ModuleConfiguration.plist"]) {
+                NSMutableArray *mods = [[NSArray arrayWithContentsOfFile:cfg] mutableCopy];
+                if (!mods) continue;
+                NSUInteger before = mods.count;
+                [mods filterUsingPredicate:[NSPredicate predicateWithBlock:
+                    ^BOOL(id obj, NSDictionary *bindings) {
+                        NSString *ident = [obj isKindOfClass:[NSDictionary class]]
+                            ? obj[@"identifier"] : nil;
+                        return ![ident isEqualToString:@"com.systembox.passbycc"];
+                    }]];
+                if (mods.count != before && [mods writeToFile:cfg atomically:YES])
+                    changed = YES;
+            }
+        }
+        if (changed) MMKillCfprefsd();
+    });
+}
+
 #pragma mark - 11. 后台内存标签 quickAppsKillEnabled(SpringBoard)
 
 static IMP mmOrigSwitcherDidMove, mmOrigSwitcherLayout, mmOrigSwitcherScroll;
@@ -1576,6 +1625,7 @@ static void MMInstallAll(void) {
         MMInstallOLED();
         MMEnsureRecorderBubble();
         MMSyncCCMute();
+        MMSyncPassByCC();
         MMInstallQuickApps();
         return;
     }
