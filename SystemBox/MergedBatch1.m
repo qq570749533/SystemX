@@ -667,7 +667,14 @@ static void B1BatteryApplyLabel(UIView *view) {
     // 外侧百分比文本(电池视图同级的 % label):系统百分比关时
     // 只留电池内 iOS27 数字,外侧必须隐藏;开时恢复原生显隐。
     static const void *kB1OuterHiddenKey = &kB1OuterHiddenKey;
-    for (UIView *sibling in view.superview.subviews) {
+    // 外侧百分比 label 可能嵌在容器里:同级+同级子视图两层都查
+    NSMutableArray<UIView *> *candidates = [NSMutableArray array];
+    for (UIView *s in view.superview.subviews) {
+        if (s == view) continue; // 不查电池自身子视图(内侧数字)
+        [candidates addObject:s];
+        [candidates addObjectsFromArray:s.subviews];
+    }
+    for (UIView *sibling in candidates) {
         if (sibling == view) continue;
         NSString *text = nil;
         if ([sibling isKindOfClass:[UILabel class]])
@@ -676,7 +683,20 @@ static void B1BatteryApplyLabel(UIView *view) {
             id t = B1Prop(sibling, @"text");
             if ([t isKindOfClass:[NSString class]]) text = t;
         }
-        if (![text containsString:@"%"]) continue;
+        // 状态栏外侧百分比只显示数字不带%(如 90),旧判定
+        // 要求含 % 永远命中不了,关百分比仍显示 90 实锤。
+        NSString *trimmed = [text stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceCharacterSet]];
+        BOOL isPercentText = [trimmed containsString:@"%"];
+        if (!isPercentText && trimmed.length >= 1 &&
+            trimmed.length <= 3) {
+            isPercentText = YES;
+            for (NSUInteger i = 0; i < trimmed.length; i++) {
+                unichar c = [trimmed characterAtIndex:i];
+                if (c < '0' || c > '9') { isPercentText = NO; break; }
+            }
+        }
+        if (!isPercentText) continue;
         if (forced) {
             if (![objc_getAssociatedObject(sibling, kB1OuterHiddenKey)
                     boolValue]) {
