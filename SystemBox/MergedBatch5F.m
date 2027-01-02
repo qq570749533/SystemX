@@ -1919,13 +1919,9 @@ static void FKbrcLayoutHost(UIView *host) {
             (isBackdrop && r.size.height <= 150) ||
             (isAssistant && r.size.height <= 30))
             continue;
-        // assistant被别的插件工具栏撑高(>64)时不并入panel,
-        // 背景不往上延伸影响别的插件,并撤销旧圆角裁剪
-        if (isAssistant && r.size.height > 64) {
-            sub.layer.cornerRadius = 0;
-            sub.layer.masksToBounds = NO;
-            continue;
-        }
+        // assistant含候选栏+插件工具栏时也并入panel:模糊
+        // 面板上移到候选栏顶(旧>64排除使面板没上移,候选栏
+        // 一条不透明背景与玻璃错位)。上延上限在下方钳制。
         [candidates addObject:sub];
         if (isBackdrop)
             backdropRect = CGRectIsNull(backdropRect)
@@ -1942,11 +1938,11 @@ static void FKbrcLayoutHost(UIView *host) {
     CGFloat hostBottom = CGRectGetMaxY(host.bounds);
     if (fabs(CGRectGetMaxY(panel) - hostBottom) <= 2)
         panel.size.height = hostBottom - panel.origin.y;
-    // 顶边最多高出backdrop 64pt(原生候选栏),不许再上延
+    // 顶边最多高出backdrop 120pt(候选栏+工具栏),防无限上延
     if (!CGRectIsNull(backdropRect)) {
         CGFloat panelBottom = CGRectGetMaxY(panel);
         panel.origin.y = MAX(panel.origin.y,
-                             CGRectGetMinY(backdropRect) - 64);
+                             CGRectGetMinY(backdropRect) - 120);
         panel.size.height = panelBottom - panel.origin.y;
     }
     // 清候选背景(存原色以便恢复);候选栏/辅助栏子视图的
@@ -1969,9 +1965,22 @@ static void FKbrcLayoutHost(UIView *host) {
         NSNumber *savedHidden =
             objc_getAssociatedObject(sub, kKbrcSavedHiddenKey);
         if (savedHidden) sub.hidden = savedHidden.boolValue;
-        UIColor *savedBg =
-            objc_getAssociatedObject(sub, kKbrcSavedBgKey);
-        if (savedBg) sub.backgroundColor = savedBg;
+        BOOL isAssistant = assistantClass &&
+            [sub isKindOfClass:assistantClass];
+        if (isAssistant) {
+            // 候选栏/工具栏背景清掉,上移的模糊面板才透得出;
+            // 按钮子视图背景不动,不影响别的插件操作。
+            if (!objc_getAssociatedObject(sub, kKbrcSavedBgKey))
+                objc_setAssociatedObject(sub, kKbrcSavedBgKey,
+                    sub.backgroundColor ?: [NSNull null],
+                    OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            sub.backgroundColor = [UIColor clearColor];
+        } else {
+            UIColor *savedBg =
+                objc_getAssociatedObject(sub, kKbrcSavedBgKey);
+            if (savedBg && [savedBg isKindOfClass:[UIColor class]])
+                sub.backgroundColor = savedBg;
+        }
     }
     // 玻璃容器:blur + tint,置于 host 最底层。
     UIView *glass = objc_getAssociatedObject(host, kKbrcGlassKey);

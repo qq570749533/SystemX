@@ -655,23 +655,32 @@ static BOOL B1BatteryDesired(UIView *view, BOOL *known) {
     return NO;
 }
 static void B1BatteryApplyLabel(UIView *view) {
+    static BOOL applying;
+    if (applying) return;
     BOOL known = NO;
     BOOL show = B1BatteryDesired(view, &known);
     if (!known) return; // 未知系统百分比状态:不碰原生
-    // 只在系统百分比关时套 iOS27 样式;开时完全原生
-    BOOL forced = NO; // 关系统百分比:内侧数字也不显示,只留原生电池
-    // ivar与期望不一致时自愈漏调的setter(开百分比全黑无数字根源:
-    // getter曾撒谎致原生diff跳过setter)。orig触发layout时ivar已等show,不递归。
+    // 用户规格:关百分比也要开百分比时的外框,只是无数字。
+    // 功能开+系统关:内部强制 showsPercentage=YES 保留开时
+    // 外框/宽度,只藏内侧数字标签;系统开:完全原生带数字;
+    // 功能关:完全原生。
+    BOOL forced = B1StatusOn() && !show;
+    BOOL wantIvar = forced ? YES : show;
     NSInteger iv = 0;
     BOOL hasIv = B1IvarInt(view, @"_showsPercentage", &iv) ||
                  B1IvarInt(view, @"showsPercentage", &iv);
-    if (!hasIv || ((iv != 0) != show)) {
+    if (!hasIv || ((iv != 0) != wantIvar)) {
         IMP orig = B1Orig(@"_UIBatteryView", @"setShowsPercentage:");
-        if (orig) ((void (*)(id, SEL, BOOL))orig)(
-            view, NSSelectorFromString(@"setShowsPercentage:"), show);
+        if (orig) {
+            applying = YES;
+            ((void (*)(id, SEL, BOOL))orig)(
+                view, NSSelectorFromString(@"setShowsPercentage:"),
+                wantIvar);
+            applying = NO;
+        }
         [view setNeedsLayout];
     }
-    objc_setAssociatedObject(view, kB1ForcedPctKey, @NO,
+    objc_setAssociatedObject(view, kB1ForcedPctKey, @(forced),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     // 外侧百分比文本(电池视图同级的 % label):系统百分比关时
     // 只留电池内 iOS27 数字,外侧必须隐藏;开时恢复原生显隐。
@@ -732,10 +741,38 @@ static void B1BatteryApplyLabel(UIView *view) {
             sibling.alpha = 1;
         }
     }
-    UIView *label = B1Prop(view, @"percentageLabel");
-    if (![label isKindOfClass:[UIView class]]) return;
-    label.hidden = !forced && !show;
-    label.alpha = label.hidden ? 0 : 1;
+    // 内侧数字:percentageLabel + 电池子树内数字/%标签全藏
+    // (forced 时只留外框与闪电,无数字);系统开时恢复。
+    NSMutableArray<UIView *> *inner =
+        [NSMutableArray arrayWithArray:view.subviews];
+    UIView *pctLabel = B1Prop(view, @"percentageLabel");
+    if ([pctLabel isKindOfClass:[UIView class]] &&
+        ![inner containsObject:pctLabel])
+        [inner addObject:pctLabel];
+    while (inner.count) {
+        UIView *s = inner.lastObject;
+        [inner removeLastObject];
+        [inner addObjectsFromArray:s.subviews];
+        BOOL isPct = (s == pctLabel);
+        if (!isPct && [s isKindOfClass:[UILabel class]]) {
+            NSString *t = [[(UILabel *)s text]
+                stringByTrimmingCharactersInSet:
+                    [NSCharacterSet whitespaceCharacterSet]];
+            if (t.length >= 1 && t.length <= 4) {
+                isPct = YES;
+                for (NSUInteger i = 0; i < t.length; i++) {
+                    unichar c = [t characterAtIndex:i];
+                    if ((c < '0' || c > '9') && c != '%') {
+                        isPct = NO;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!isPct) continue;
+        s.hidden = forced || !show;
+        s.alpha = s.hidden ? 0 : 1;
+    }
 }
 static void B1BatterySetShows(id self, SEL _cmd, BOOL shows) {
     objc_setAssociatedObject(self, kB1DesiredPctKey, @(shows),
@@ -747,10 +784,8 @@ static void B1BatterySetShows(id self, SEL _cmd, BOOL shows) {
         B1BatteryApplyLabel(self);
         return;
     }
-    // 系统百分比关:orig 传 NO,内侧 90 数字不残留
-    objc_setAssociatedObject(self, kB1ForcedPctKey, @NO,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, NO);
+    // 系统百分比关:orig 传 YES 保留开时外框,数字由 Apply 藏
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, YES);
     SEL s1 = NSSelectorFromString(@"_updateBolt");
     SEL s2 = NSSelectorFromString(
         @"_updateLightningBoltAndPercentagePosition");

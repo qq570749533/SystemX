@@ -141,9 +141,13 @@ static NSArray<NSString *> *MM5GStringArrayFromDict(NSDictionary *d,
             [out addObject:item];
     return out;
 }
+static NSMutableSet<NSString *> *mm5gAppLockProtectedCache;
 static NSArray<NSString *> *MM5GAppLockProtectedApps(void) {
-    // 合并所有来源取并集:域里残留空数组/旧值时不再遮蔽文件里
-    // 新写的列表(长按启用后打开不验证实锤)。
+    // 内存集权威:长按切换立即更新内存,不依赖偏好落盘成败
+    // (SB 沙盒写 jbroot plist/CFPreferences 可能落空,选项
+    // 点了没效果)。首次从各来源并集初始化。
+    if (mm5gAppLockProtectedCache)
+        return mm5gAppLockProtectedCache.allObjects;
     NSMutableSet<NSString *> *all = [NSMutableSet set];
     CFPreferencesAppSynchronize(CFSTR("com.systembox"));
     id v = CFBridgingRelease(CFPreferencesCopyAppValue(
@@ -177,7 +181,20 @@ static NSArray<NSString *> *MM5GAppLockProtectedApps(void) {
     v = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("protectedApps"), CFSTR("com.p2kdev.applock")));
     if ([v isKindOfClass:[NSArray class]])
         [all addObjectsFromArray:MM5GStringArrayFromDict(@{@"protectedApps": v}, @"protectedApps") ?: @[]];
+    mm5gAppLockProtectedCache = all;
     return all.allObjects;
+}
+static void MM5GAppLockSetProtected(NSString *bundleID, BOOL protect) {
+    (void)MM5GAppLockProtectedApps(); // 初始化缓存
+    if (protect) [mm5gAppLockProtectedCache addObject:bundleID];
+    else [mm5gAppLockProtectedCache removeObject:bundleID];
+    MM5GSetStringArrayPref(kAppLockApps,
+                           mm5gAppLockProtectedCache.allObjects);
+    // 原版域同步写,防并集初始化时旧值复活已取消保护
+    CFPreferencesSetAppValue(CFSTR("protectedApps"),
+        (__bridge CFArrayRef)mm5gAppLockProtectedCache.allObjects,
+        CFSTR("com.p2kdev.applock"));
+    CFPreferencesAppSynchronize(CFSTR("com.p2kdev.applock"));
 }
 
 #pragma mark - 1. BoardSwipe(UIKit 进程)
@@ -969,11 +986,7 @@ static BOOL MM5GControllerShouldActivate(id self, SEL _cmd, id manager,
 static void MM5GAppLockToggle(NSString *bundleID) {
     BOOL protectedApp = MM5GAppLockIsProtected(bundleID);
     void (^toggle)(void) = ^{
-        NSMutableArray<NSString *> *apps =
-            [MM5GAppLockProtectedApps() mutableCopy];
-        if (protectedApp) [apps removeObject:bundleID];
-        else if (![apps containsObject:bundleID]) [apps addObject:bundleID];
-        MM5GSetStringArrayPref(kAppLockApps, apps);
+        MM5GAppLockSetProtected(bundleID, !protectedApp);
         if (!protectedApp) [MM5GAppLockUnlocked() removeObject:bundleID];
     };
     if (protectedApp) // 取消保护需认证(同原版)
@@ -1014,12 +1027,15 @@ static NSString *MM5GAppLockBundleIDFromTransaction(id transaction) {
     // 时同样放行,不得继续猜测提取。
     Class txnCls = objc_getClass("SBAppToAppWorkspaceTransaction");
     if (!txnCls || ![transaction isKindOfClass:txnCls]) return nil;
-    id request = MM5GMsg(transaction, @selector(transitionRequest));
+    id request = MM5GMsg(transaction, @selector(transitionRequest))
+        ?: MM5GMsg(transaction, NSSelectorFromString(@"request"));
     for (id source in @[request ?: [NSNull null], transaction]) {
         if ([source isKindOfClass:[NSNull class]]) continue;
         NSString *bid = MM5GString(source, @selector(bundleIdentifier));
         if (bid.length) return bid;
-        id entities = MM5GMsg(source, @selector(toApplicationSceneEntities));
+        id entities = MM5GMsg(source, @selector(toApplicationSceneEntities))
+            ?: MM5GMsg(source, NSSelectorFromString(@"applicationSceneEntities"))
+            ?: MM5GMsg(source, NSSelectorFromString(@"toApplicationSceneEntity"));
         NSArray *list = nil;
         if ([entities isKindOfClass:[NSSet class]])
             list = [(NSSet *)entities allObjects];
@@ -1030,9 +1046,16 @@ static NSString *MM5GAppLockBundleIDFromTransaction(id transaction) {
         for (id entity in list) {
             id app = MM5GMsg(entity, @selector(application));
             bid = MM5GString(app, @selector(bundleIdentifier))
-                ?: MM5GString(entity, @selector(bundleIdentifier));
+                ?: MM5GString(entity, @selector(bundleIdentifier))
+                ?: MM5GString(MM5GMsg(entity,
+                       NSSelectorFromString(@"sceneIdentity")),
+                       @selector(bundleIdentifier));
             if (bid.length) return bid;
         }
+        id toApp = MM5GMsg(source, NSSelectorFromString(@"toApplication"))
+            ?: MM5GMsg(source, @selector(application));
+        bid = MM5GString(toApp, @selector(bundleIdentifier));
+        if (bid.length) return bid;
     }
     return nil;
 }

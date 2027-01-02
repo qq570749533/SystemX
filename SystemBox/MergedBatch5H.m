@@ -263,6 +263,7 @@ static BOOL hIndDNDListenerAdded;
 static BOOL hIndWasOn;
 static NSUInteger hIndAnimGen[HIndCount]; // 防 stop 触发 completion 链重启已隐藏圆点
 static int hIndBluetoothState;           // 原版变化检测缓存,初值 0
+static void HIndUpdateCenterConstants(void);
 
 static const void *kHAnimOver = &kHAnimOver;
 static const void *kHAnimNormal = &kHAnimNormal;
@@ -396,6 +397,7 @@ static void HIndSetActive(NSInteger type, BOOL active) {
     hIndActive[type] = active;
     if (!HIndicatorsOn() || !HIndShow(type)) return;
     if (!hIndDots[type]) return;
+    HIndUpdateCenterConstants(); // 可见行居中随 active 数变化
     if (active) HIndShowDot(type);
     else HIndHideDot(type);
 }
@@ -588,12 +590,104 @@ static void HIndRemoveObservers(void) {
 
 #pragma mark - Indicators:建点 / 刷新 / 拆除
 
+// 状态栏带秒时间标签(HH:MM:SS):圆点行以分钟与秒之间的
+// 冒号为中心居中(用户规格),找不到时回退固定 x=100。
+static __weak UILabel *hIndTimeLabel;
+static BOOL HIndIsTimeText(NSString *text) {
+    if (text.length < 7 || text.length > 9) return NO;
+    NSArray<NSString *> *parts =
+        [text componentsSeparatedByString:@":"];
+    if (parts.count != 3) return NO;
+    for (NSString *p in parts) {
+        if (p.length < 1 || p.length > 2) return NO;
+        for (NSUInteger i = 0; i < p.length; i++) {
+            unichar c = [p characterAtIndex:i];
+            if (c < '0' || c > '9') return NO;
+        }
+    }
+    return YES;
+}
+static void HIndFindTimeLabelIn(UIView *view, UILabel **best,
+                                CGFloat *bestWidth) {
+    if ([view isKindOfClass:[UILabel class]]) {
+        UILabel *label = (UILabel *)view;
+        if (HIndIsTimeText(label.text) && label.window) {
+            CGRect r = [label convertRect:label.bounds toView:nil];
+            if (r.origin.y < 60 && r.origin.x < 240 &&
+                r.size.width > 50 && r.size.width > *bestWidth) {
+                *best = label;
+                *bestWidth = r.size.width;
+            }
+        }
+    }
+    for (UIView *sub in view.subviews)
+        HIndFindTimeLabelIn(sub, best, bestWidth);
+}
+static CGFloat HIndTimeBoundaryX(UIView *hostView) {
+    UILabel *label = hIndTimeLabel;
+    if (!label || !label.window || !HIndIsTimeText(label.text)) {
+        // 找不到时节流重搜,layout 热路径不反复遍历窗口树
+        static NSTimeInterval lastSearch;
+        NSTimeInterval now =
+            [NSDate timeIntervalSinceReferenceDate];
+        if (now - lastSearch < 2.0) return 100.0;
+        lastSearch = now;
+        label = nil;
+        CGFloat bestWidth = 0;
+        NSMutableArray<UIWindow *> *windows =
+            [NSMutableArray array];
+        if (hostView.window) [windows addObject:hostView.window];
+        for (UIScene *scene in
+             [UIApplication sharedApplication].connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]])
+                continue;
+            for (UIWindow *w in
+                 ((UIWindowScene *)scene).windows)
+                if (![windows containsObject:w])
+                    [windows addObject:w];
+        }
+        for (UIWindow *w in windows)
+            HIndFindTimeLabelIn(w, &label, &bestWidth);
+        hIndTimeLabel = label;
+    }
+    if (!label || !label.font) return 100.0;
+    NSString *text = label.text;
+    NSRange secondColon =
+        [text rangeOfString:@":" options:0
+                      range:NSMakeRange(3, text.length - 3)];
+    if (secondColon.location == NSNotFound) return 100.0;
+    NSDictionary *attrs = @{NSFontAttributeName: label.font};
+    CGFloat textWidth =
+        [text sizeWithAttributes:attrs].width;
+    NSString *prefix =
+        [text substringToIndex:secondColon.location + 1];
+    CGFloat prefixWidth =
+        [prefix sizeWithAttributes:attrs].width;
+    CGRect r = [label convertRect:label.bounds toView:nil];
+    CGFloat startX = r.origin.x;
+    if (label.textAlignment == NSTextAlignmentCenter)
+        startX = CGRectGetMidX(r) - textWidth / 2.0;
+    else if (label.textAlignment == NSTextAlignmentRight)
+        startX = CGRectGetMaxX(r) - textWidth;
+    return startX + prefixWidth;
+}
+
 static void HIndUpdateCenterConstants(void) {
     id vc = hIndVC;
     UIView *view = HMsg(vc, @selector(view));
     if (![view isKindOfClass:[UIView class]]) return;
     CGPoint center = HIndNativeCenter();
     CGRect bounds = view.bounds;
+    if (!view.window) return; // 未进window不算,layout时重算
+    CGFloat boundaryX = HIndTimeBoundaryX(view);
+    CGFloat multSum = 0;
+    NSInteger activeCount = 0;
+    for (NSInteger j = 0; j < HIndCount; j++) {
+        if (!hIndActive[j]) continue;
+        multSum += HIndSpacingMultiplier(j);
+        activeCount++;
+    }
+    CGFloat avgMult = activeCount ? multSum / activeCount : 4.5;
     for (NSInteger i = 0; i < HIndCount; i++) {
         UIView *dot = hIndDots[i];
         if (!dot) continue;
@@ -611,13 +705,14 @@ static void HIndUpdateCenterConstants(void) {
             (bounds.size.height / 2.0 - center.y);
         // 固化偏移算出屏外时回退时间上方,不让圆点消失
         (void)fx; (void)fy;
-        if (!view.window) continue; // 未进window不算,layout时重算
-        // 屏幕坐标->window->view,不假设window原点;中心y=6.5
-        // 给展开段留余量,不压时间字形(旧y=9且只算一次,
-        // view未定版时convert结果错,圆点下移压数字)。
+        // 屏幕坐标->window->view,不假设window原点。用户规格:
+        // 可见圆点行在时间与秒钟之间(分钟后冒号)居中,再往
+        // 上一点:中心y=4.8(旧6.5压数字上沿)。
         CGPoint target = CGPointMake(
-            54 + HIndSpacing() * (HIndSpacingMultiplier(i) - 1),
-            6.5);
+            boundaryX +
+                HIndSpacing() *
+                    (HIndSpacingMultiplier(i) - avgMult),
+            4.8);
         CGPoint inWindow = [view.window convertPoint:target
                                             fromView:nil];
         CGPoint inView = [view convertPoint:inWindow

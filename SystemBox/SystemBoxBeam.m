@@ -11,10 +11,13 @@
 //    未确认;对端 bundle 校验 com.apple.springboard /
 //    com.apple.Preferences(csops_audittoken)。
 //  - 请求@0x40、回复@0x80,Darwin 通知 beam-wake/beam-reply。
-//  - ISP 三段 LED:SetSegmentTorchLEDLevels 的三个 uchar 为
-//    左/中/右段电平;按原版公式由宽度重映射(中心段分母 90、
-//    两侧段分母 180),并捕获最近一次分段调用参数,宽度请求
-//    到达时立即以新宽度重申(原版 wake 重申行为)。
+//  - ISP 三段 LED(原版 1.3.0 反汇编实锤):只钩
+//    SetIndividualTorchLEDLevels,捕获打包电平 b;激活时不调
+//    orig,按原版整数公式构造 levels/extra 数组调
+//    SetSegmentTorchLEDLevels(self,a,0,0,count,levels,extra)
+//    替代(Segment 只 dlsym 不钩,三 uchar 是 0,0,条目数,
+//    不是左/中/右电平;旧版钩 Segment 等不到调用且把 count
+//    写 0,光束必然不变)。宽度请求到达以捕获参数重申。
 // 守卫:进程名 mediaserverd、机型白名单、dladdr 自身镜像校验、
 // ISP 符号存在才 MSHookFunction(dlsym),析构钩子同原版 D1/D2。
 #import <Foundation/Foundation.h>
@@ -135,10 +138,9 @@ typedef int (*SBDisableTorchFn)(void *, unsigned int);
 typedef int (*SBCloseFn)(void *);
 typedef void (*SBDtorFn)(void *);
 
-// 两代分别存orig:[0]=H13 [1]=H16。旧first-wins先dlopen
-// H13填满槽位,H16(14Pro实际代)全跳过,钩死代码实际不变。
+// 两代分别存orig:[0]=H13 [1]=H16;segmentFn 只 dlsym 不钩。
 static SBSetIndividualFn origSetIndividual[2];
-static SBSetSegmentFn origSetSegment[2];
+static SBSetSegmentFn segmentFn[2];
 static SBDisableTorchFn origDisableTorch[2];
 static SBCloseFn origISPClose[2];
 static SBDtorFn origDtorD1[2];
@@ -149,113 +151,102 @@ static volatile int sbBeamActive = 0;
 static volatile int sbBeamConfirmed = 0;
 static pthread_mutex_t sbBeamLock = PTHREAD_MUTEX_INITIALIZER;
 
-// 最近一次分段调用捕获(原版 wake 重申用)。
+// 最近一次 Individual 调用捕获(原版 wake 重申用)。
 static void *sbCaptureSelf;
-static unsigned int sbCaptureA;
-static unsigned char sbCaptureLeft, sbCaptureCenter, sbCaptureRight;
-static const unsigned short *sbCaptureLevels;
-static const unsigned long long *sbCaptureExtra;
+static unsigned int sbCaptureA, sbCaptureB;
 static volatile int sbCaptureValid = 0;
-static volatile int sbReapplying = 0;
 
-// 原版三段映射:base=min(255,左+右)*0.392;宽度百分比
-// wp=width*100;中心分子 (9000-84*wp)*base、分母 90,两侧
-// 分子 wp*base、分母 180;电平=255*(分子/10000)/分母,封顶
-// 255。width=0 全中心,width=1 两侧为主、中心弱。
-static void SBMapSegmentLevels(unsigned char left, unsigned char center,
-                               unsigned char right, float width,
-                               unsigned char *outLeft,
-                               unsigned char *outCenter,
-                               unsigned char *outRight) {
-    (void)center;
-    double w = width < 0 ? 0 : (width > 1 ? 1 : width);
+// 原版 apply(mode=2)整数公式,逐项照抄反汇编:
+// base=(min(255,((b>>24)&FF)+((b>>8)&FF))*0x323264)>>23
+// wp=trunc(clamp(width,0,1)*100);分子三段
+// {(9000-84wp)*base, wp*base*108, wp*base*80}(两侧不对称),
+// 分母 {90,180,180},extra {16,325,170};分子>>4<625 整段
+// 省略;q=分子*0xd1b71759>>45;level=min(255,ceil(255q/分母))。
+// 持锁调用。count==0 或无 segmentFn 时回退 origIndividual。
+static int SBApplyBeamLocked(int gen, void *self,
+                             unsigned int a, unsigned int b) {
+    if (!segmentFn[gen])
+        return origSetIndividual[gen] ?
+            origSetIndividual[gen](self, a, b) : 0;
+    double w = sbBeamWidth;
     if (!(w >= 0)) w = 0;
-    double base = MIN(255, (int)left + (int)right) * 0.392;
-    double wp = w * 100.0;
-    double centerQ = (9000.0 - 84.0 * wp) * base / 10000.0;
-    double sideQ = wp * base / 10000.0;
-    double centerLevel = 255.0 * centerQ / 90.0;
-    double sideLevel = 255.0 * sideQ / 180.0;
-    *outCenter = (unsigned char)MIN(255.0, MAX(0.0, round(centerLevel)));
-    *outLeft = *outRight =
-        (unsigned char)MIN(255.0, MAX(0.0, round(sideLevel)));
-}
-static int SBReapplySegment(void) {
-    int gen = sbCaptureGen;
-    if (gen < 0 || gen > 1 || !origSetSegment[gen] ||
-        !sbCaptureValid) return -1;
-    unsigned char left, center, right;
-    if (sbBeamActive) {
-        SBMapSegmentLevels(sbCaptureLeft, sbCaptureCenter, sbCaptureRight,
-                           sbBeamWidth, &left, &center, &right);
-    } else {
-        left = sbCaptureLeft;
-        center = sbCaptureCenter;
-        right = sbCaptureRight;
+    if (w > 1) w = 1;
+    long long wp = (long long)(w * 100.0);
+    long long sum = (long long)((b >> 24) & 0xFF) +
+                    (long long)((b >> 8) & 0xFF);
+    if (sum > 255) sum = 255;
+    long long base = (sum * 0x323264LL) >> 23;
+    long long numer[3] = {(9000 - 84 * wp) * base,
+                          wp * base * 108, wp * base * 80};
+    static const long long denom[3] = {90, 180, 180};
+    static const unsigned long long extraIDs[3] = {16, 325, 170};
+    unsigned short levels[3];
+    unsigned long long extra[3];
+    unsigned char count = 0;
+    for (int i = 0; i < 3; i++) {
+        if ((numer[i] >> 4) < 625) continue;
+        long long q = (numer[i] * 0xd1b71759LL) >> 45;
+        long long level = (255 * q + denom[i] - 1) / denom[i];
+        if (level > 255) level = 255;
+        levels[count] = (unsigned short)level;
+        extra[count] = extraIDs[i];
+        count++;
     }
-    sbReapplying = 1;
-    int result = origSetSegment[gen](sbCaptureSelf, sbCaptureA, left, center,
-                                right, sbCaptureLevels, sbCaptureExtra);
-    sbReapplying = 0;
-    if (result == 0 && sbBeamActive) sbBeamConfirmed = 1;
+    if (count == 0)
+        return origSetIndividual[gen] ?
+            origSetIndividual[gen](self, a, b) : 0;
+    int result = segmentFn[gen](self, a, 0, 0, count, levels, extra);
+    if (result == 0) sbBeamConfirmed = 1;
+    static volatile int logged;
+    if (!logged) {
+        logged = 1;
+        NSLog(@"[Flashlight18Beam] apply gen=%d a=%u b=0x%x "
+              @"width=%.3f count=%u levels=%u/%u/%u result=%d",
+              gen, a, b, sbBeamWidth, count,
+              count > 0 ? levels[0] : 0, count > 1 ? levels[1] : 0,
+              count > 2 ? levels[2] : 0, result);
+    }
     return result;
+}
+// wake 重申:op2 以捕获参数构造 segment;op3 调 orig 还原。
+static int SBReapplyBeamLocked(void) {
+    int gen = sbCaptureGen;
+    if (gen < 0 || gen > 1 || !sbCaptureValid) return -1;
+    if (sbBeamActive)
+        return SBApplyBeamLocked(gen, sbCaptureSelf,
+                                 sbCaptureA, sbCaptureB);
+    return origSetIndividual[gen] ?
+        origSetIndividual[gen](sbCaptureSelf, sbCaptureA, sbCaptureB)
+        : -1;
 }
 static int SBHookSetIndividualGen(int gen, void *self,
                                   unsigned int a, unsigned int b) {
-    int r = origSetIndividual[gen] ?
-        origSetIndividual[gen](self, a, b) : 0;
-    // Individual在Segment后调用会覆盖重映射:后重申段位
-    if (sbBeamActive && sbCaptureValid && !sbReapplying &&
-        sbCaptureGen == gen) {
-        pthread_mutex_lock(&sbBeamLock);
-        SBReapplySegment();
-        pthread_mutex_unlock(&sbBeamLock);
+    pthread_mutex_lock(&sbBeamLock);
+    sbCaptureSelf = self;
+    sbCaptureA = a;
+    sbCaptureB = b;
+    sbCaptureGen = gen;
+    sbCaptureValid = (self && b) ? 1 : 0;
+    static volatile int logged;
+    if (!logged) {
+        logged = 1;
+        NSLog(@"[Flashlight18Beam] Individual hit gen=%d a=%u "
+              @"b=0x%x active=%d width=%.3f",
+              gen, a, b, sbBeamActive, sbBeamWidth);
     }
+    int r;
+    if (!sbBeamActive || (b & 0xff00ff00u) == 0)
+        r = origSetIndividual[gen] ?
+            origSetIndividual[gen](self, a, b) : 0;
+    else
+        r = SBApplyBeamLocked(gen, self, a, b); // 替代,不先调 orig
+    pthread_mutex_unlock(&sbBeamLock);
     return r;
-}
-static int SBHookSetSegmentGen(int gen, void *self, unsigned int a,
-                               unsigned char b, unsigned char c,
-                               unsigned char d,
-                               const unsigned short *levels,
-                               const unsigned long long *extra) {
-    if (!origSetSegment[gen]) return 0;
-    if (!sbReapplying) {
-        pthread_mutex_lock(&sbBeamLock);
-        sbCaptureSelf = self;
-        sbCaptureA = a;
-        sbCaptureLeft = b;
-        sbCaptureCenter = c;
-        sbCaptureRight = d;
-        sbCaptureLevels = levels;
-        sbCaptureExtra = extra;
-        sbCaptureGen = gen;
-        sbCaptureValid = (b | c | d) != 0;
-        pthread_mutex_unlock(&sbBeamLock);
-        static volatile int logged;
-        if (!logged) {
-            logged = 1;
-            NSLog(@"[Flashlight18Beam] SetSegment gen=%d "
-                  @"a=%u l=%u c=%u r=%u levels=%p extra=%p",
-                  gen, a, b, c, d, levels, extra);
-        }
-    }
-    if (!sbBeamActive || sbReapplying)
-        return origSetSegment[gen](self, a, b, c, d, levels, extra);
-    unsigned char left, center, right;
-    SBMapSegmentLevels(b, c, d, sbBeamWidth, &left, &center, &right);
-    int result = origSetSegment[gen](self, a, left, center, right,
-                                     levels, extra);
-    if (result == 0) sbBeamConfirmed = 1;
-    return result;
 }
 #define SB_GEN_HOOKS(G) \
 static int SBHookSetIndividual##G(void *s, unsigned int a, \
                                   unsigned int b) { \
     return SBHookSetIndividualGen(G, s, a, b); } \
-static int SBHookSetSegment##G(void *s, unsigned int a, \
-    unsigned char b, unsigned char c, unsigned char d, \
-    const unsigned short *l, const unsigned long long *e) { \
-    return SBHookSetSegmentGen(G, s, a, b, c, d, l, e); } \
 static int SBHookDisableTorch##G(void *s, unsigned int a) { \
     sbBeamConfirmed = 0; sbCaptureValid = 0; \
     return origDisableTorch[G] ? origDisableTorch[G](s, a) : 0; } \
@@ -288,13 +279,13 @@ static void SBBeamHandleRequest(void) {
                 case 2:
                     sbBeamWidth = packet.widthMicro / 1000000.0f;
                     sbBeamActive = 1;
-                    SBReapplySegment();
+                    SBReapplyBeamLocked();
                     break;
                 case 3:
                     sbBeamActive = 0;
                     sbBeamWidth = 0.5f;
                     sbBeamConfirmed = 0;
-                    SBReapplySegment();
+                    SBReapplyBeamLocked();
                     break;
                 default:
                     break;
@@ -338,7 +329,7 @@ static void SBBeamInstall(void) {
     // (旧first-wins钩H13,14Pro实际H16永不触发)。晚加载
     // 由_dyld_register_func_for_add_image补装。
     for (int i = 0; i < 2; i++) {
-        if (origSetSegment[i]) continue;
+        if (origSetIndividual[i]) continue;
         int generation = (i == 0) ? 13 : 16;
         char needle[32];
         snprintf(needle, sizeof(needle), "H%dISP.mediacapture",
@@ -360,8 +351,6 @@ static void SBBeamInstall(void) {
         void *fn;
         void *hooksInd[2] = {(void *)SBHookSetIndividual0,
                              (void *)SBHookSetIndividual1};
-        void *hooksSeg[2] = {(void *)SBHookSetSegment0,
-                             (void *)SBHookSetSegment1};
         void *hooksDis[2] = {(void *)SBHookDisableTorch0,
                              (void *)SBHookDisableTorch1};
         void *hooksClose[2] = {(void *)SBHookISPClose0,
@@ -373,8 +362,6 @@ static void SBBeamInstall(void) {
         struct { const char *fmt; void *hook; void **orig; } table[] = {
             {"_ZN6H%dISP12H%dISPDevice27SetIndividualTorchLEDLevelsEjj",
              hooksInd[i], (void **)&origSetIndividual[i]},
-            {"_ZN6H%dISP12H%dISPDevice24SetSegmentTorchLEDLevelsEjhhhPKtPKy",
-             hooksSeg[i], (void **)&origSetSegment[i]},
             {"_ZN6H%dISP12H%dISPDevice12DisableTorchEj",
              hooksDis[i], (void **)&origDisableTorch[i]},
             {"_ZN6H%dISP12H%dISPDevice17ISPDeviceCloseEv",
@@ -384,13 +371,22 @@ static void SBBeamInstall(void) {
             {"_ZN6H%dISP12H%dISPDeviceD2Ev",
              hooksD2[i], (void **)&origDtorD2[i]},
         };
-        for (int k = 0; k < 6; k++) {
+        for (int k = 0; k < 5; k++) {
             snprintf(symbol, sizeof(symbol), table[k].fmt,
                      generation, generation);
             fn = dlsym(handle, symbol);
             if (fn && !*table[k].orig)
                 hookFunction(fn, table[k].hook, table[k].orig);
         }
+        // Segment 只取指针不钩(原版同);apply 时直接调用。
+        snprintf(symbol, sizeof(symbol),
+                 "_ZN6H%dISP12H%dISPDevice24SetSegmentTorchLEDLevelsEjhhhPKtPKy",
+                 generation, generation);
+        segmentFn[i] = (SBSetSegmentFn)dlsym(handle, symbol);
+        NSLog(@"[Flashlight18Beam] H%d installed ind=%p seg=%p "
+              @"dis=%p close=%p", generation,
+              (void *)origSetIndividual[i], (void *)segmentFn[i],
+              (void *)origDisableTorch[i], (void *)origISPClose[i]);
     }
 }
 

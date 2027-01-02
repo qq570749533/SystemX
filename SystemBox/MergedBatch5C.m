@@ -797,6 +797,18 @@ static void B5CRefreshCraneGestures(void);
                     CFSTR("com.systembox.pending"));
                 CFPreferencesAppSynchronize(
                     CFSTR("com.systembox.pending"));
+                // 文件双写:SB 写 CFPreferences 域可能落空,
+                // Preferences 读不到 pending 就永不导航。
+                NSDictionary *pending = @{
+                    @"pendingBundleID": bid,
+                    @"pendingTime": @([NSDate date]
+                        .timeIntervalSince1970)};
+                for (NSString *path in @[
+                    @"/var/jb/var/mobile/Library/Preferences/"
+                     "com.systembox.pending.plist",
+                    @"/var/mobile/Library/Preferences/"
+                     "com.systembox.pending.plist"])
+                    [pending writeToFile:path atomically:YES];
                 CFNotificationCenterPostNotification(
                     CFNotificationCenterGetDarwinNotifyCenter(),
                     CFSTR("com.systembox.crane.openAppSettings"),
@@ -2848,10 +2860,12 @@ static void B5CSliderTick(UIView *slider, float value) {
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!slider.window) return;
     // 只在手指拖动时:任一 pan 手势处于 changed
-    BOOL dragging = NO;
-    for (UIGestureRecognizer *g in slider.gestureRecognizers)
-        if (g.state == UIGestureRecognizerStateChanged)
-            dragging = YES;
+    BOOL dragging = [slider isKindOfClass:[UIControl class]] &&
+        [(UIControl *)slider isTracking];
+    if (!dragging)
+        for (UIGestureRecognizer *g in slider.gestureRecognizers)
+            if (g.state == UIGestureRecognizerStateChanged)
+                dragging = YES;
     if (!dragging) return;
     static UISelectionFeedbackGenerator *gen;
     if (!gen) gen = [[UISelectionFeedbackGenerator alloc] init];
@@ -2874,7 +2888,24 @@ static void B5CSliderSetValue(id self, SEL _cmd, float value) {
     if ([self isKindOfClass:[UIView class]])
         B5CSliderTick((UIView *)self, value);
 }
+static IMP b5cOrigUISliderSetValue;
+static void B5CUISliderSetValue(id self, SEL _cmd, float value) {
+    if (b5cOrigUISliderSetValue)
+        ((void (*)(id, SEL, float))b5cOrigUISliderSetValue)(
+            self, _cmd, value);
+    UISlider *slider = (UISlider *)self;
+    if (!slider.isTracking || !slider.window) return;
+    float range = slider.maximumValue - slider.minimumValue;
+    if (!(range > 0)) return;
+    // 按 1/24 量程步进 tick(闹钟滚轮感),与 CC 滑条共用发声
+    B5CSliderTick(slider, (value - slider.minimumValue) / range);
+}
+static void B5CInstallUISliderTick(void) {
+    MMSwizzle([UISlider class], @selector(setValue:),
+              (IMP)B5CUISliderSetValue, &b5cOrigUISliderSetValue);
+}
 static void B5CInstallSliderTick(void) {
+    B5CInstallUISliderTick();
     // 只装一类(MRU 多为其子类,双装 orig 槽串扰)
     for (NSString *name in @[@"CCUIContinuousSliderView",
                              @"MRUContinuousSliderView"]) {
@@ -2954,7 +2985,7 @@ static NSString *b5cCraneNavBid;
 static int b5cCraneNavTries;
 static void B5CCraneNavStep(void) {
     if (b5cCraneNavStage >= 3 || !b5cCraneNavBid.length) return;
-    if (++b5cCraneNavTries > 40) { // 超时兜底深链(大写段)
+    if (++b5cCraneNavTries > 60) { // 超时兜底深链(大写段)
         NSString *url = [NSString stringWithFormat:
             @"prefs:root=Crane&path=APPLICATIONS/%@",
             [b5cCraneNavBid stringByAddingPercentEncodingWithAllowedCharacters:
@@ -2978,6 +3009,8 @@ static void B5CCraneNavStep(void) {
     UIViewController *top = nav.topViewController;
     NSArray *specs = B5CMsgId(top, @selector(specifiers));
     BOOL acted = NO;
+    int bestPrio = 0;
+    id bestSpec = nil;
     if ([specs isKindOfClass:[NSArray class]]) {
         for (id spec in specs) {
             NSString *ident = B5CSpecStr(spec, @selector(identifier));
@@ -2989,23 +3022,30 @@ static void B5CCraneNavStep(void) {
             NSString *detailStr = [detailProp isKindOfClass:[NSString class]]
                 ? detailProp : NSStringFromClass([detailProp class]);
             id appId = B5CSpecProp(spec, @"applicationIdentifier");
-            BOOL match = NO;
-            if (b5cCraneNavStage == 0)
-                match = [label isEqualToString:@"Crane"] ||
-                    [bundleStr containsString:@"Crane"];
-            else if (b5cCraneNavStage == 1)
-                match = [detailStr containsString:
-                             @"ApplicationListSubcontroller"] ||
-                    [ident isEqualToString:@"APPLICATIONS"] ||
-                    [ident isEqualToString:@"Applications"];
-            else if (b5cCraneNavStage == 2)
-                match = [ident isEqualToString:b5cCraneNavBid] ||
-                    [appId isEqual:b5cCraneNavBid];
-            if (match) {
-                acted = B5CSelectSpecifier(top, spec, specs);
-                if (acted) b5cCraneNavStage++;
-                break;
+            // 无状态优先级:当前页有该应用 spec 直接点(直达
+            // Gemini 页);否则应用列表入口;否则 Crane 入口。
+            // 旧分阶段在已停 Crane/列表页时找不到入口空转超时。
+            int prio = 0;
+            if ([ident isEqualToString:b5cCraneNavBid] ||
+                [appId isEqual:b5cCraneNavBid])
+                prio = 3;
+            else if ([detailStr containsString:
+                          @"ApplicationListSubcontroller"] ||
+                     [ident isEqualToString:@"APPLICATIONS"] ||
+                     [ident isEqualToString:@"Applications"])
+                prio = 2;
+            else if ([label isEqualToString:@"Crane"] ||
+                     [bundleStr containsString:@"Crane"])
+                prio = 1;
+            if (prio > bestPrio) {
+                bestPrio = prio;
+                bestSpec = spec;
             }
+        }
+        if (bestSpec) {
+            acted = B5CSelectSpecifier(top, bestSpec, specs);
+            if (acted && bestPrio == 3) b5cCraneNavStage = 3;
+            else if (acted) b5cCraneNavStage = bestPrio;
         }
     }
     if (b5cCraneNavStage < 3)
@@ -3020,6 +3060,22 @@ static void B5CCraneCheckPending(void) {
         CFSTR("pendingBundleID"), CFSTR("com.systembox.pending")));
     id ts = CFBridgingRelease(CFPreferencesCopyAppValue(
         CFSTR("pendingTime"), CFSTR("com.systembox.pending")));
+    if (![bid isKindOfClass:[NSString class]] || ![bid length]) {
+        for (NSString *path in @[
+            @"/var/jb/var/mobile/Library/Preferences/"
+             "com.systembox.pending.plist",
+            @"/var/mobile/Library/Preferences/"
+             "com.systembox.pending.plist"]) {
+            NSDictionary *d =
+                [NSDictionary dictionaryWithContentsOfFile:path];
+            if ([d[@"pendingBundleID"] isKindOfClass:[NSString class]] &&
+                [d[@"pendingBundleID"] length]) {
+                bid = d[@"pendingBundleID"];
+                ts = d[@"pendingTime"];
+                break;
+            }
+        }
+    }
     if (![bid isKindOfClass:[NSString class]] ||
         ![bid length]) return;
     if ([ts isKindOfClass:[NSNumber class]] &&
@@ -3028,6 +3084,13 @@ static void B5CCraneCheckPending(void) {
     CFPreferencesSetAppValue(CFSTR("pendingBundleID"), NULL,
                              CFSTR("com.systembox.pending"));
     CFPreferencesAppSynchronize(CFSTR("com.systembox.pending"));
+    for (NSString *path in @[
+        @"/var/jb/var/mobile/Library/Preferences/"
+         "com.systembox.pending.plist",
+        @"/var/mobile/Library/Preferences/"
+         "com.systembox.pending.plist"])
+        [[NSFileManager defaultManager] removeItemAtPath:path
+                                                   error:nil];
     b5cCraneNavBid = [bid copy];
     b5cCraneNavStage = 0;
     b5cCraneNavTries = 0;
@@ -3085,6 +3148,7 @@ void MMInstallBatch5C(void) {
             });
         } else if (B5CIsPreferences()) {
             B5CInstallCraneNav();
+            B5CInstallUISliderTick(); // 设置页滑条声触感
         } else if (B5CIsSafari()) {
             B5CInstallGitFari();
             static dispatch_once_t retryOnce;
