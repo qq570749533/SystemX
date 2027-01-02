@@ -20,8 +20,6 @@
 #import <spawn.h>
 #import <sys/stat.h>
 
-    return defaultOn;
-}
 static id MMCall(id obj, SEL sel) {
     return (obj && [obj respondsToSelector:sel])
         ? ((id (*)(id, SEL))objc_msgSend)(obj, sel) : nil;
@@ -233,7 +231,7 @@ static IMP mmOrigPresent;
 static void MMPresent(id self, SEL _cmd, UIViewController *vc,
                       BOOL animated, void (^completion)(void)) {
     // 弹窗不频繁,判定前强制重读:关开关后缓存/通知丢失也不能再生效。
-    MMReloadGates();
+    MMGateReload();
     // 先判定再呈现:旧版先动画呈现、0.35s 后才关,弹窗必闪一下。
     UIAlertAction *allowOnce = nil;
     if (MMOn(@"allowLocationOnceEnabled") &&
@@ -312,7 +310,7 @@ static BOOL MMIsNetworkAlert(id self, UIAlertAction **firstActionOut) {
     return YES;
 }
 static void MMAlertWillAppear(id self, SEL _cmd, BOOL animated) {
-    MMReloadGates(); // 关开关后缓存/通知丢失也不能再生效
+    MMGateReload(); // 关开关后缓存/通知丢失也不能再生效
     // 对照原包 ghallownetwork:原版也是 orig 后 _setHidden:YES、
     // didAppear 才关,呈现动画期间会闪一下。改 orig 前先隐藏 +
     // 无动画呈现,动画还没跑弹窗已不可见。

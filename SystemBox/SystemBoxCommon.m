@@ -306,3 +306,5 @@ BOOL SBXGateStateOn(NSString *key, BOOL defaultOn) {
         if (state == 1) return NO;
         if (state == 2) return YES;
     }
+    return defaultOn;
+}
