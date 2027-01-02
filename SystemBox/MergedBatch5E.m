@@ -1273,6 +1273,8 @@ static id mm5eDXController; // 强引用:weak 时 controller 被系统回收后�
 static IMP mm5eOrigApertureAppear;
 static IMP mm5eOrigRegisterElement;
 static IMP mm5eOrigApertureLayout;
+static IMP mm5eOrigReevaluatePromoted;
+static IMP mm5eOrigHostWillLayout;
 
 static void MM5EDXHide(MM5EDXModule m);
 static UIView *MM5EDXBuildView(MM5EDXModule m, NSInteger kind);
@@ -2589,7 +2591,6 @@ static void MM5EDXInstallCaptureHooks(void) {
              (IMP)MM5EDXHostWillLayout,
              &mm5eOrigHostWillLayout, @[@"v"]);
 }
-static IMP mm5eOrigReevaluatePromoted;
 static void MM5EDXReevaluatePromoted(id self, SEL _cmd) {
     if (!mm5eOrigReevaluatePromoted) return;
     @try {
@@ -2599,7 +2600,6 @@ static void MM5EDXReevaluatePromoted(id self, SEL _cmd) {
         // 崩注销循环(CI #208 实锤);吞异常保注销,下轮布局重算。
     }
 }
-static IMP mm5eOrigHostWillLayout;
 static void MM5EDXHostWillLayout(id self, SEL _cmd) {
     if (!mm5eOrigHostWillLayout) return;
     @try {

@@ -1948,6 +1948,9 @@ static BOOL b5dWXPreferenceSet;
 static NSHashTable *b5dWXObservers;       // 弱引用,关时摘 proxy
 static NSHashTable *b5dWXCaptureSessions; // 弱引用,关时恢复标记
 static BOOL b5dWXInstalled;
+static volatile int b5dWXOnCached; // 热路径只读,不走 MMOn 锁/分配
+static IMP b5dWXOrigSendEvent;
+static IMP b5dWXOrigPostNotification;
 static BOOL b5dWXSBInstalled;
 
 static void B5DWXStopRingtone(void) {
@@ -2199,7 +2202,9 @@ static void B5DWXCaptureStartRunning(id self, SEL cmd) {
     if (orig) ((void (*)(id, SEL))orig)(self, cmd);
 }
 static void B5DWXSendEvent(id self, SEL cmd, id event) {
-    if (B5DWXOn() && b5dWXRingtone &&
+    // 热路径(每触摸事件):只读 volatile 缓存 + 缓存 orig,
+    // 禁 MMOn 锁/字符串分配/B5DOrigFor 字典查找(微信卡顿源)。
+    if (b5dWXOnCached && b5dWXRingtone &&
         B5DCallInt(event, @"type") == 0) { // UIEventTypeTouches
         for (id touch in B5DCallObj(event, @"allTouches") ?: @[])
             if (B5DCallInt(touch, @"phase") == 0) { // began
@@ -2207,7 +2212,7 @@ static void B5DWXSendEvent(id self, SEL cmd, id event) {
                 break;
             }
     }
-    IMP orig = B5DOrigFor(self, cmd, (IMP)B5DWXSendEvent);
+    IMP orig = b5dWXOrigSendEvent;
     if (orig) ((void (*)(id, SEL, id))orig)(self, cmd, event);
 }
 // CallKit 登记/拒绝
@@ -2353,15 +2358,15 @@ static BOOL B5DWXOverridePort(id self, SEL cmd, NSInteger port,
 // 通知/观察者/电话中心
 static void B5DWXPostNotification(id self, SEL cmd, id name, id object,
                                   id userInfo) {
-    if (B5DWXOn() &&
+    // 热路径(微信内高频):volatile 缓存开关,关时零锁零分配直通。
+    if (b5dWXOnCached &&
         [name isEqual:@"AVAudioSessionInterruptionNotification"] &&
         [userInfo[@"AVAudioSessionInterruptionTypeKey"]
             unsignedIntegerValue] == 1 &&
         B5DWXShouldRing()) {
-        NSLog(@"[WXNI] blocked interruption");
         return;
     }
-    IMP orig = B5DOrigFor(self, cmd, (IMP)B5DWXPostNotification);
+    IMP orig = b5dWXOrigPostNotification;
     if (orig)
         ((void (*)(id, SEL, id, id, id))orig)(self, cmd, name, object,
                                               userInfo);
@@ -2560,6 +2565,11 @@ static void B5DWXRestoreOff(void) {
 static void B5DInstallWXWeChat(void) {
     if (!B5DIsWeChat()) return;
     B5DWXEnsureState();
+    b5dWXOnCached = B5DWXOn() ? 1 : 0;
+    // 开关关时不装任何 WX 钩子(原常驻 27 ObjC+5 C 钩含
+    // sendEvent/postNotification 热路径,关着也拖微信主线程);
+    // 之后开开关经 prefschanged 重装补齐。
+    if (!b5dWXOnCached && !b5dWXInstalled) return;
     if (!b5dWXInstalled) {
         // 原版 dylib 直接链接这些框架;宿主弱链,dlopen 后取类。
         dlopen("/System/Library/Frameworks/AVFoundation.framework/"
@@ -2642,6 +2652,22 @@ static void B5DInstallWXWeChat(void) {
         }
         B5DWXInstallCHooks();
         b5dWXInstalled = all;
+        // 热钩 orig 缓存:sendEvent/postNotification 不再查字典
+        Class appCls = NSClassFromString(@"UIApplication");
+        id app = appCls && [appCls respondsToSelector:
+                                @selector(sharedApplication)]
+            ? ((id (*)(id, SEL))objc_msgSend)(
+                  (id)appCls, @selector(sharedApplication))
+            : nil;
+        if (app)
+            b5dWXOrigSendEvent = B5DOrigFor(
+                app, @selector(sendEvent:), (IMP)B5DWXSendEvent);
+        Class ncCls = NSClassFromString(@"NSNotificationCenter");
+        if (ncCls)
+            b5dWXOrigPostNotification = B5DOrigFor(
+                [ncCls defaultCenter],
+                @selector(postNotificationName:object:userInfo:),
+                (IMP)B5DWXPostNotification);
     }
     if (!B5DWXOn()) {
         B5DWXRestoreOff();

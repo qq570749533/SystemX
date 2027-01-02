@@ -51,6 +51,7 @@ static NSArray<NSString *> *MMDefaultOffKeys(void) {
 // 最近一次 reload 的偏好文件快照(nil=文件读不到,走 notify gate)。
 static NSDictionary *mmPrefsDict;
 static NSMutableDictionary<NSString *, NSNumber *> *mmGateCache;
+static NSMutableDictionary<NSString *, NSNumber *> *mmGateOffCache;
 static NSLock *mmGateLock;
 
 static BOOL MMComputeGate(NSString *key, BOOL defaultOn) {
@@ -147,12 +148,14 @@ static void MMReloadGates(void) {
     [mmGateLock lock];
     mmPrefsDict = dict;
     if (!mmGateCache) mmGateCache = [NSMutableDictionary dictionary];
+    if (!mmGateOffCache)
+        mmGateOffCache = [NSMutableDictionary dictionary];
     [mmGateCache removeAllObjects];
+    [mmGateOffCache removeAllObjects];
     for (NSString *key in MMDefaultOnKeys())
         mmGateCache[key] = @(MMComputeGate(key, YES));
     for (NSString *key in MMDefaultOffKeys())
-        mmGateCache[[@"off:" stringByAppendingString:key]] =
-            @(MMComputeGate(key, NO));
+        mmGateOffCache[key] = @(MMComputeGate(key, NO));
     mmAutoScrollOn = MMComputeGate(@"autoScrollEnabled", YES);
     mmMoreLinesOn = MMComputeGate(@"moreLinesNotificationsEnabled", YES);
     [mmGateLock unlock];
@@ -161,13 +164,17 @@ static void MMReloadGates(void) {
 static BOOL MMGateLookup(NSString *key, BOOL defaultOn) {
     if (!key.length) return defaultOn;
     if (!mmGateLock) MMReloadGates();
-    NSString *cacheKey = defaultOn ? key
-                                   : [@"off:" stringByAppendingString:key];
+    // 热路径(sendEvent/postNotification 等)禁字符串分配:
+    // 默认关用独立缓存字典,key 本身作键。
+    if (!mmGateOffCache)
+        mmGateOffCache = [NSMutableDictionary dictionary];
+    NSMutableDictionary *cache = defaultOn ? mmGateCache
+                                           : mmGateOffCache;
     [mmGateLock lock];
-    NSNumber *v = mmGateCache[cacheKey];
+    NSNumber *v = cache[key];
     if (!v) { // MergedMore2/3 的未知 key:按当前快照现算并缓存
         v = @(MMComputeGate(key, defaultOn));
-        mmGateCache[cacheKey] = v;
+        cache[key] = v;
     }
     [mmGateLock unlock];
     return v.boolValue;

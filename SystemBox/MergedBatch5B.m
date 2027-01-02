@@ -627,6 +627,7 @@ static void MM5BSweepDocksInView(UIView *view) {
     for (UIView *sub in view.subviews) MM5BSweepDocksInView(sub);
 }
 static void MM5BSweepKeyboardViews(void) {
+    if (!MM5BKeyBarOn()) return; // 关时禁全窗口递归扫描(微信视图树大)
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(),
                        ^{ MM5BSweepKeyboardViews(); });
