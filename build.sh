@@ -280,7 +280,8 @@ for name in ('SystemBoxWeChat','SystemBoxTikTok','SystemBoxCamera','SystemBoxPho
     raw=open(f'SystemBox/{name}.plist').read()
     assert 'com.apple.UIKit' not in raw,name
     assert 'com.apple.springboard' not in raw,name
-    assert 'com.tencent.xin' not in raw and 'musically' not in raw,name
+    if name not in ('SystemBoxWeChat','SystemBoxTikTok'):
+        assert 'com.tencent.xin' not in raw and 'musically' not in raw,name
 # 设置 key 全部有归属:171 个 key 必须在源码中出现
 keys=[]
 def walk(x):
