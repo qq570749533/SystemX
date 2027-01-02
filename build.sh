@@ -51,6 +51,13 @@ test "$(find "$CA_DIR/Flashlight-Dynamic.ca" -type f | wc -l | tr -d ' ')" -eq 1
 test -s "$CA_DIR/Flashlight-Dynamic.ca/main.caml"
 test -s "$CA_DIR/Flashlight-Dynamic.ca/index.xml"
 test -s "$CA_DIR/Flashlight-Dynamic.ca/assetManifest.caml"
+# LiquidSiri 原版素材:仓内 base64,解码落 SystemBox.bundle 明文
+SIRI_DIR="build/root/Library/Application Support/SystemBox.bundle"
+for asset in NewSiri.metallib EdgeNoise.r8; do
+  base64 -d -i "$SIRI_DIR/$asset.b64" > "$SIRI_DIR/$asset"
+  rm -f "$SIRI_DIR/$asset.b64"
+  test -s "$SIRI_DIR/$asset"
+done
 
 # shellcheck disable=SC2086
 clang $CFLAGS -bundle SystemBoxPrefs/SystemBoxPrefs.m $LDFLAGS \
