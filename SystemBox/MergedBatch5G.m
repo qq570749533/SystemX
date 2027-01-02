@@ -687,8 +687,33 @@ static void MM5GInstallPassBy(void) {
 #pragma mark - 3. AppLock(SpringBoard,默认关)
 
 static BOOL MM5GAppLockOn(void) {
+    // 权威优先级:当前jbroot文件(设置页实际写的那份)显式值 >
+    // gate快照 > 域 > 其它文件。旧版域显式@NO短路永不看文件,
+    // 域残留旧值时设置显示开、长按永远无入口。
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    Dl_info info;
+    if (dladdr((void *)MMInstallBatch5G, &info) && info.dli_fname) {
+        NSString *image = @(info.dli_fname);
+        NSRange m = [image rangeOfString:@"/.jbroot-"];
+        if (m.location != NSNotFound) {
+            NSRange rest = NSMakeRange(m.location + 1,
+                image.length - m.location - 1);
+            NSRange slash = [image rangeOfString:@"/" options:0
+                                           range:rest];
+            if (slash.location != NSNotFound)
+                [paths addObject:[[image substringToIndex:slash.location]
+                    stringByAppendingString:
+                    @"/var/mobile/Library/Preferences/com.systembox.plist"]];
+        }
+    }
+    for (NSString *path in paths) {
+        id d = [NSDictionary dictionaryWithContentsOfFile:path];
+        id val = [d isKindOfClass:[NSDictionary class]] ? d[kAppLock] : nil;
+        if ([val isKindOfClass:[NSNumber class]] ||
+            [val isKindOfClass:[NSString class]])
+            return [val boolValue];
+    }
     if (MMOnDefaultOff(kAppLock)) return YES;
-    // 门控快照在 SpringBoard 可能恒关:直读偏好域/文件兜底
     CFPreferencesAppSynchronize(CFSTR("com.systembox"));
     id v = CFBridgingRelease(CFPreferencesCopyAppValue(
         (__bridge CFStringRef)kAppLock, CFSTR("com.systembox")));
@@ -833,7 +858,10 @@ static NSString *MM5GAppLockBundleIDForIconView(id iconView) {
 }
 static NSArray *MM5GAppLockAppendItem(NSArray *items, NSString *bundleID) {
     if (!MM5GAppLockOn()) return items;
-    if (MM5GAppLockExempt(bundleID)) return items;
+    // 菜单入口对齐原版不豁免设置(启动拦截豁免保留防锁死)
+    if (!bundleID.length ||
+        [bundleID isEqualToString:@"com.apple.springboard"])
+        return items;
     // 去重:三条菜单路径(getter/controller/setter)可能串联,
     // 先摘旧的应用锁项再追加,防重复出现两条。
     NSMutableArray *deduped = [NSMutableArray array];
@@ -860,6 +888,10 @@ static NSArray *MM5GAppLockAppendItem(NSArray *items, NSString *bundleID) {
             // 原版传 nil(只触发 activateShortcut,不直接拉起)。
             ((void (*)(id, SEL, NSString *))objc_msgSend)(item,
                 @selector(setBundleIdentifierToLaunch:), nil);
+    } @catch (__unused NSException *e) {
+        return items;
+    }
+    @try { // icon单独失败只丢图标不丢入口
         Class iconCls = objc_getClass("SBSApplicationShortcutCustomImageIcon");
         UIImage *image = [UIImage systemImageNamed:protectedApp ? @"lock.open" : @"lock"];
         NSData *png = image ? UIImagePNGRepresentation(image) : nil;
@@ -873,9 +905,7 @@ static NSArray *MM5GAppLockAppendItem(NSArray *items, NSString *bundleID) {
                     ((void (*)(id, SEL, id))objc_msgSend)(item, @selector(setIcon:), icon);
             }
         }
-    } @catch (__unused NSException *e) {
-        return items;
-    }
+    } @catch (__unused NSException *e) {}
     return items.count ? [items arrayByAddingObject:item] : @[item];
 }
 // iOS16 长按菜单三条路径都接:SBIconView getter(原版)、
@@ -1172,8 +1202,9 @@ static void MM5GInstallTikTok(void) {
 
 void MMInstallBatch5G(void) {
     MMGateInit();
-    MM5GInstallBoardSwipe();
-    MM5GInstallPassBy();
-    MM5GInstallAppLock();
-    MM5GInstallTikTok();
+    // AppLock第一且四子项各自隔离:前置子项抛异常不再整批跳过
+    @try { MM5GInstallAppLock(); } @catch (__unused NSException *e) {}
+    @try { MM5GInstallBoardSwipe(); } @catch (__unused NSException *e) {}
+    @try { MM5GInstallPassBy(); } @catch (__unused NSException *e) {}
+    @try { MM5GInstallTikTok(); } @catch (__unused NSException *e) {}
 }

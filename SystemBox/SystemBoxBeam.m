@@ -135,12 +135,15 @@ typedef int (*SBDisableTorchFn)(void *, unsigned int);
 typedef int (*SBCloseFn)(void *);
 typedef void (*SBDtorFn)(void *);
 
-static SBSetIndividualFn origSetIndividual;
-static SBSetSegmentFn origSetSegment;
-static SBDisableTorchFn origDisableTorch;
-static SBCloseFn origISPClose;
-static SBDtorFn origDtorD1;
-static SBDtorFn origDtorD2;
+// 两代分别存orig:[0]=H13 [1]=H16。旧first-wins先dlopen
+// H13填满槽位,H16(14Pro实际代)全跳过,钩死代码实际不变。
+static SBSetIndividualFn origSetIndividual[2];
+static SBSetSegmentFn origSetSegment[2];
+static SBDisableTorchFn origDisableTorch[2];
+static SBCloseFn origISPClose[2];
+static SBDtorFn origDtorD1[2];
+static SBDtorFn origDtorD2[2];
+static volatile int sbCaptureGen = -1;
 static volatile float sbBeamWidth = 0.5f;
 static volatile int sbBeamActive = 0;
 static volatile int sbBeamConfirmed = 0;
@@ -178,7 +181,9 @@ static void SBMapSegmentLevels(unsigned char left, unsigned char center,
         (unsigned char)MIN(255.0, MAX(0.0, round(sideLevel)));
 }
 static int SBReapplySegment(void) {
-    if (!origSetSegment || !sbCaptureValid) return -1;
+    int gen = sbCaptureGen;
+    if (gen < 0 || gen > 1 || !origSetSegment[gen] ||
+        !sbCaptureValid) return -1;
     unsigned char left, center, right;
     if (sbBeamActive) {
         SBMapSegmentLevels(sbCaptureLeft, sbCaptureCenter, sbCaptureRight,
@@ -189,21 +194,31 @@ static int SBReapplySegment(void) {
         right = sbCaptureRight;
     }
     sbReapplying = 1;
-    int result = origSetSegment(sbCaptureSelf, sbCaptureA, left, center,
+    int result = origSetSegment[gen](sbCaptureSelf, sbCaptureA, left, center,
                                 right, sbCaptureLevels, sbCaptureExtra);
     sbReapplying = 0;
     if (result == 0 && sbBeamActive) sbBeamConfirmed = 1;
     return result;
 }
-static int SBHookSetIndividual(void *self, unsigned int a,
-                               unsigned int b) {
-    return origSetIndividual ? origSetIndividual(self, a, b) : 0;
+static int SBHookSetIndividualGen(int gen, void *self,
+                                  unsigned int a, unsigned int b) {
+    int r = origSetIndividual[gen] ?
+        origSetIndividual[gen](self, a, b) : 0;
+    // Individual在Segment后调用会覆盖重映射:后重申段位
+    if (sbBeamActive && sbCaptureValid && !sbReapplying &&
+        sbCaptureGen == gen) {
+        pthread_mutex_lock(&sbBeamLock);
+        SBReapplySegment();
+        pthread_mutex_unlock(&sbBeamLock);
+    }
+    return r;
 }
-static int SBHookSetSegment(void *self, unsigned int a, unsigned char b,
-                            unsigned char c, unsigned char d,
-                            const unsigned short *levels,
-                            const unsigned long long *extra) {
-    if (!origSetSegment) return 0;
+static int SBHookSetSegmentGen(int gen, void *self, unsigned int a,
+                               unsigned char b, unsigned char c,
+                               unsigned char d,
+                               const unsigned short *levels,
+                               const unsigned long long *extra) {
+    if (!origSetSegment[gen]) return 0;
     if (!sbReapplying) {
         pthread_mutex_lock(&sbBeamLock);
         sbCaptureSelf = self;
@@ -213,40 +228,48 @@ static int SBHookSetSegment(void *self, unsigned int a, unsigned char b,
         sbCaptureRight = d;
         sbCaptureLevels = levels;
         sbCaptureExtra = extra;
+        sbCaptureGen = gen;
         sbCaptureValid = (b | c | d) != 0;
         pthread_mutex_unlock(&sbBeamLock);
+        static volatile int logged;
+        if (!logged) {
+            logged = 1;
+            NSLog(@"[Flashlight18Beam] SetSegment gen=%d "
+                  @"a=%u l=%u c=%u r=%u levels=%p extra=%p",
+                  gen, a, b, c, d, levels, extra);
+        }
     }
     if (!sbBeamActive || sbReapplying)
-        return origSetSegment(self, a, b, c, d, levels, extra);
+        return origSetSegment[gen](self, a, b, c, d, levels, extra);
     unsigned char left, center, right;
     SBMapSegmentLevels(b, c, d, sbBeamWidth, &left, &center, &right);
-    int result = origSetSegment(self, a, left, center, right, levels,
-                                extra);
+    int result = origSetSegment[gen](self, a, left, center, right,
+                                     levels, extra);
     if (result == 0) sbBeamConfirmed = 1;
     return result;
 }
-static int SBHookDisableTorch(void *self, unsigned int a) {
-    sbBeamConfirmed = 0;
-    sbCaptureValid = 0;
-    return origDisableTorch ? origDisableTorch(self, a) : 0;
-}
-static int SBHookISPClose(void *self) {
-    sbBeamConfirmed = 0;
-    sbCaptureValid = 0;
-    return origISPClose ? origISPClose(self) : 0;
-}
-static void SBHookDtorD1(void *self) {
-    sbBeamConfirmed = 0;
-    sbBeamActive = 0;
-    sbCaptureValid = 0;
-    if (origDtorD1) origDtorD1(self);
-}
-static void SBHookDtorD2(void *self) {
-    sbBeamConfirmed = 0;
-    sbBeamActive = 0;
-    sbCaptureValid = 0;
-    if (origDtorD2) origDtorD2(self);
-}
+#define SB_GEN_HOOKS(G) \
+static int SBHookSetIndividual##G(void *s, unsigned int a, \
+                                  unsigned int b) { \
+    return SBHookSetIndividualGen(G, s, a, b); } \
+static int SBHookSetSegment##G(void *s, unsigned int a, \
+    unsigned char b, unsigned char c, unsigned char d, \
+    const unsigned short *l, const unsigned long long *e) { \
+    return SBHookSetSegmentGen(G, s, a, b, c, d, l, e); } \
+static int SBHookDisableTorch##G(void *s, unsigned int a) { \
+    sbBeamConfirmed = 0; sbCaptureValid = 0; \
+    return origDisableTorch[G] ? origDisableTorch[G](s, a) : 0; } \
+static int SBHookISPClose##G(void *s) { \
+    sbBeamConfirmed = 0; sbCaptureValid = 0; \
+    return origISPClose[G] ? origISPClose[G](s) : 0; } \
+static void SBHookDtorD1##G(void *s) { \
+    sbBeamConfirmed = 0; sbBeamActive = 0; sbCaptureValid = 0; \
+    if (origDtorD1[G]) origDtorD1[G](s); } \
+static void SBHookDtorD2##G(void *s) { \
+    sbBeamConfirmed = 0; sbBeamActive = 0; sbCaptureValid = 0; \
+    if (origDtorD2[G]) origDtorD2[G](s); }
+SB_GEN_HOOKS(0)
+SB_GEN_HOOKS(1)
 
 static void SBBeamHandleRequest(void) {
     int fd = SBBeamOpenChannel();
@@ -291,18 +314,16 @@ static void SBBeamHandleRequest(void) {
 }
 
 static void SBBeamInstall(void) {
-    static BOOL installed;
     static BOOL notifyRegistered;
-    if (installed) return;
     if (!SBBeamEligible() || !SBBeamSelfCheck()) return;
-    char build[64] = {0};
-    size_t buildSize = sizeof(build);
-    sysctlbyname("kern.osversion", build, &buildSize, NULL, 0);
-    NSLog(@"[Flashlight18Beam] candidate=1 build=%s; awaiting active "
-          @"beam client",
-          build[0] ? build : "unknown");
     if (!notifyRegistered) {
         notifyRegistered = YES;
+        char build[64] = {0};
+        size_t buildSize = sizeof(build);
+        sysctlbyname("kern.osversion", build, &buildSize, NULL, 0);
+        NSLog(@"[Flashlight18Beam] candidate=loaded build=%s; "
+              @"awaiting active beam client",
+              build[0] ? build : "unknown");
         dispatch_queue_t queue =
             dispatch_queue_create("iya.banana.flashlight18.media",
                                   DISPATCH_QUEUE_SERIAL);
@@ -311,64 +332,66 @@ static void SBBeamInstall(void) {
                                  &token, queue,
                                  ^(int t) { SBBeamHandleRequest(); });
     }
-    // 直接调用链接的 libsubstrate MSHookFunction:dlsym
-    // RTLD_DEFAULT 在 mediaserverd 里找不到依赖库符号时
-    // 钩子永不安装,实际光束不变(动画却能变)。
     extern void MSHookFunction(void *, void *, void **);
     void (*hookFunction)(void *, void *, void **) = MSHookFunction;
-    const char *paths[] = {"/System/Library/MediaCapture/"
-                           "H13ISP.mediacapture",
-                           "/System/Library/MediaCapture/"
-                           "H16ISP.mediacapture"};
+    // 只钩已加载镜像的代际:dlopen磁盘上另一代会钩死代码
+    // (旧first-wins钩H13,14Pro实际H16永不触发)。晚加载
+    // 由_dyld_register_func_for_add_image补装。
     for (int i = 0; i < 2; i++) {
-        void *handle = dlopen(paths[i], RTLD_LAZY);
-        if (!handle) continue;
+        if (origSetSegment[i]) continue;
         int generation = (i == 0) ? 13 : 16;
+        char needle[32];
+        snprintf(needle, sizeof(needle), "H%dISP.mediacapture",
+                 generation);
+        BOOL loaded = NO;
+        for (uint32_t j = 0; j < _dyld_image_count(); j++) {
+            const char *name = _dyld_get_image_name(j);
+            if (name && strstr(name, needle)) { loaded = YES; break; }
+        }
+        if (!loaded) continue;
+        char path[96];
+        snprintf(path, sizeof(path),
+                 "/System/Library/MediaCapture/H%dISP.mediacapture",
+                 generation);
+        void *handle = dlopen(path, RTLD_LAZY | RTLD_NOLOAD);
+        if (!handle) continue;
+        NSLog(@"[Flashlight18Beam] hooking loaded H%dISP", generation);
         char symbol[160];
         void *fn;
-        snprintf(symbol, sizeof(symbol),
-                 "_ZN6H%dISP12H%dISPDevice27SetIndividualTorchLEDLevelsEjj",
-                 generation, generation);
-        fn = dlsym(handle, symbol);
-        if (fn && !origSetIndividual)
-            hookFunction(fn, (void *)SBHookSetIndividual,
-                         (void **)&origSetIndividual);
-        snprintf(symbol, sizeof(symbol),
-                 "_ZN6H%dISP12H%dISPDevice24SetSegmentTorchLEDLevelsEjhhhPKtPKy",
-                 generation, generation);
-        fn = dlsym(handle, symbol);
-        if (fn && !origSetSegment)
-            hookFunction(fn, (void *)SBHookSetSegment,
-                         (void **)&origSetSegment);
-        snprintf(symbol, sizeof(symbol),
-                 "_ZN6H%dISP12H%dISPDevice12DisableTorchEj",
-                 generation, generation);
-        fn = dlsym(handle, symbol);
-        if (fn && !origDisableTorch)
-            hookFunction(fn, (void *)SBHookDisableTorch,
-                         (void **)&origDisableTorch);
-        snprintf(symbol, sizeof(symbol),
-                 "_ZN6H%dISP12H%dISPDevice17ISPDeviceCloseEv",
-                 generation, generation);
-        fn = dlsym(handle, symbol);
-        if (fn && !origISPClose)
-            hookFunction(fn, (void *)SBHookISPClose,
-                         (void **)&origISPClose);
-        // 析构钩子(原版 D1/D2):设备销毁清状态防悬空确认。
-        snprintf(symbol, sizeof(symbol),
-                 "_ZN6H%dISP12H%dISPDeviceD1Ev", generation, generation);
-        fn = dlsym(handle, symbol);
-        if (fn && !origDtorD1)
-            hookFunction(fn, (void *)SBHookDtorD1,
-                         (void **)&origDtorD1);
-        snprintf(symbol, sizeof(symbol),
-                 "_ZN6H%dISP12H%dISPDeviceD2Ev", generation, generation);
-        fn = dlsym(handle, symbol);
-        if (fn && !origDtorD2)
-            hookFunction(fn, (void *)SBHookDtorD2,
-                         (void **)&origDtorD2);
+        void *hooksInd[2] = {(void *)SBHookSetIndividual0,
+                             (void *)SBHookSetIndividual1};
+        void *hooksSeg[2] = {(void *)SBHookSetSegment0,
+                             (void *)SBHookSetSegment1};
+        void *hooksDis[2] = {(void *)SBHookDisableTorch0,
+                             (void *)SBHookDisableTorch1};
+        void *hooksClose[2] = {(void *)SBHookISPClose0,
+                               (void *)SBHookISPClose1};
+        void *hooksD1[2] = {(void *)SBHookDtorD10,
+                            (void *)SBHookDtorD11};
+        void *hooksD2[2] = {(void *)SBHookDtorD20,
+                            (void *)SBHookDtorD21};
+        struct { const char *fmt; void *hook; void **orig; } table[] = {
+            {"_ZN6H%dISP12H%dISPDevice27SetIndividualTorchLEDLevelsEjj",
+             hooksInd[i], (void **)&origSetIndividual[i]},
+            {"_ZN6H%dISP12H%dISPDevice24SetSegmentTorchLEDLevelsEjhhhPKtPKy",
+             hooksSeg[i], (void **)&origSetSegment[i]},
+            {"_ZN6H%dISP12H%dISPDevice12DisableTorchEj",
+             hooksDis[i], (void **)&origDisableTorch[i]},
+            {"_ZN6H%dISP12H%dISPDevice17ISPDeviceCloseEv",
+             hooksClose[i], (void **)&origISPClose[i]},
+            {"_ZN6H%dISP12H%dISPDeviceD1Ev",
+             hooksD1[i], (void **)&origDtorD1[i]},
+            {"_ZN6H%dISP12H%dISPDeviceD2Ev",
+             hooksD2[i], (void **)&origDtorD2[i]},
+        };
+        for (int k = 0; k < 6; k++) {
+            snprintf(symbol, sizeof(symbol), table[k].fmt,
+                     generation, generation);
+            fn = dlsym(handle, symbol);
+            if (fn && !*table[k].orig)
+                hookFunction(fn, table[k].hook, table[k].orig);
+        }
     }
-    if (origSetSegment) installed = YES;
 }
 
 static void SBBeamImageAdded(const struct mach_header *mh,

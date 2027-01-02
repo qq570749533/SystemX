@@ -632,15 +632,15 @@ static BOOL B1SystemShowsPercentage(BOOL *known) {
     return NO;
 }
 static BOOL B1BatteryDesired(UIView *view, BOOL *known) {
+    // setter参数是原生当下权威状态,优先于可能滞后的偏好
+    NSNumber *n = objc_getAssociatedObject(view, kB1DesiredPctKey);
+    if (n) { if (known) *known = YES; return n.boolValue; }
     BOOL sysKnown = NO;
     BOOL sys = B1SystemShowsPercentage(&sysKnown);
     if (sysKnown) {
         if (known) *known = YES;
         return sys;
     }
-    NSNumber *n = objc_getAssociatedObject(view, kB1DesiredPctKey);
-    if (known) *known = n != nil;
-    if (n) return n.boolValue;
     // 已强制内显时 ivar 被写 YES,不能反推系统开百分比
     if ([objc_getAssociatedObject(view, kB1ForcedPctKey) boolValue]) {
         if (known) *known = YES;
@@ -660,15 +660,19 @@ static void B1BatteryApplyLabel(UIView *view) {
     if (!known) return; // 未知系统百分比状态:不碰原生
     // 只在系统百分比关时套 iOS27 样式;开时完全原生
     BOOL forced = NO; // 关系统百分比:内侧数字也不显示,只留原生电池
-    BOOL wasForced = [objc_getAssociatedObject(view, kB1ForcedPctKey) boolValue];
-    if (forced != wasForced) {
-        objc_setAssociatedObject(view, kB1ForcedPctKey, @(forced),
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // ivar与期望不一致时自愈漏调的setter(开百分比全黑无数字根源:
+    // getter曾撒谎致原生diff跳过setter)。orig触发layout时ivar已等show,不递归。
+    NSInteger iv = 0;
+    BOOL hasIv = B1IvarInt(view, @"_showsPercentage", &iv) ||
+                 B1IvarInt(view, @"showsPercentage", &iv);
+    if (!hasIv || ((iv != 0) != show)) {
         IMP orig = B1Orig(@"_UIBatteryView", @"setShowsPercentage:");
         if (orig) ((void (*)(id, SEL, BOOL))orig)(
-            view, NSSelectorFromString(@"setShowsPercentage:"), forced || show);
+            view, NSSelectorFromString(@"setShowsPercentage:"), show);
         [view setNeedsLayout];
     }
+    objc_setAssociatedObject(view, kB1ForcedPctKey, @NO,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     // 外侧百分比文本(电池视图同级的 % label):系统百分比关时
     // 只留电池内 iOS27 数字,外侧必须隐藏;开时恢复原生显隐。
     static const void *kB1OuterHiddenKey = &kB1OuterHiddenKey;
@@ -728,7 +732,6 @@ static void B1BatteryApplyLabel(UIView *view) {
             sibling.alpha = 1;
         }
     }
-    if (show && B1StatusOn()) return; // 百分比开:样式不碰
     UIView *label = B1Prop(view, @"percentageLabel");
     if (![label isKindOfClass:[UIView class]]) return;
     label.hidden = !forced && !show;
@@ -777,11 +780,10 @@ static void B1BatteryTrait(id self, SEL _cmd, id trait) {
     B1BatteryApplyLabel(self);
 }
 static BOOL B1BatteryShows(id self, SEL _cmd) {
-    BOOL known = NO;
-    BOOL desired = B1BatteryDesired(self, &known);
-    if (B1StatusOn() && known) return desired;
+    // getter必须透传真值:撒谎会让原生状态diff以为已切换而跳过
+    // setShowsPercentage:,开百分比全黑无数字/关残留都是它。
     IMP orig = B1Orig(@"_UIBatteryView", NSStringFromSelector(_cmd));
-    return orig ? ((BOOL (*)(id, SEL))orig)(self, _cmd) : desired;
+    return orig ? ((BOOL (*)(id, SEL))orig)(self, _cmd) : NO;
 }
 static UIColor *B1BatteryTextColor(id self, SEL _cmd) {
     IMP orig = B1Orig(@"_UIBatteryView", @"_batteryTextColor");

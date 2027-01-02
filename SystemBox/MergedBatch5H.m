@@ -610,22 +610,22 @@ static void HIndUpdateCenterConstants(void) {
         CGFloat fy = HIndOffsetY() -
             (bounds.size.height / 2.0 - center.y);
         // 固化偏移算出屏外时回退时间上方,不让圆点消失
-        if (YES) {
-            // 位置按窗口坐标定:时间上方一排圆点(起始 x=54,
-            // 间距9,y=9),不依赖 VC view 尺寸/_center/固化偏移
-            // (旧回退按 view bounds 算,view 非全屏时位置全错)。
-            CGPoint viewCenterInWindow = [view convertPoint:
-                CGPointMake(bounds.size.width / 2.0,
-                            bounds.size.height / 2.0)
-                toView:nil];
-            CGFloat targetX = 54 +
-                HIndSpacing() * (HIndSpacingMultiplier(i) - 1);
-            cx.constant = targetX - viewCenterInWindow.x;
-            cy.constant = 9 - viewCenterInWindow.y;
-        } else {
-            cx.constant = fx;
-            cy.constant = fy;
-        }
+        (void)fx; (void)fy;
+        if (!view.window) continue; // 未进window不算,layout时重算
+        // 屏幕坐标->window->view,不假设window原点;中心y=6.5
+        // 给展开段留余量,不压时间字形(旧y=9且只算一次,
+        // view未定版时convert结果错,圆点下移压数字)。
+        CGPoint target = CGPointMake(
+            54 + HIndSpacing() * (HIndSpacingMultiplier(i) - 1),
+            6.5);
+        CGPoint inWindow = [view.window convertPoint:target
+                                            fromView:nil];
+        CGPoint inView = [view convertPoint:inWindow
+                                   fromView:view.window];
+        CGFloat ncx = inView.x - bounds.size.width / 2.0;
+        CGFloat ncy = inView.y - bounds.size.height / 2.0;
+        if (fabs(cx.constant - ncx) > 0.25) cx.constant = ncx;
+        if (fabs(cy.constant - ncy) > 0.25) cy.constant = ncy;
     }
 }
 static BOOL HIndEnsureDots(void) {
@@ -791,6 +791,13 @@ static void HViewDidAppear(id self, SEL _cmd, BOOL animated) {
     HIndEnsureDots();
     HIndQueryDND(); // 原版 viewDidAppear 只查 DND 初始态
 }
+static IMP hOrigViewDidLayout;
+static void HViewDidLayout(id self, SEL _cmd) {
+    if (hOrigViewDidLayout)
+        ((void (*)(id, SEL))hOrigViewDidLayout)(self, _cmd);
+    if (self == hIndVC && HIndicatorsOn())
+        HIndUpdateCenterConstants(); // frame/window定版后自愈
+}
 static void HPostIndicatorNotification(NSString *name) {
     [[NSNotificationCenter defaultCenter]
         postNotificationName:name
@@ -889,6 +896,8 @@ static void HInstallIndicators(void) {
                   (IMP)HViewDidLoad, &hOrigViewDidLoad);
         MMSwizzle(vcCls, @selector(viewWillAppear:),
                   (IMP)HViewWillAppear, &hOrigViewWillAppear);
+        MMSwizzle(vcCls, @selector(viewDidLayoutSubviews),
+                  (IMP)HViewDidLayout, &hOrigViewDidLayout);
     } else missing = YES;
     Class ringerCls = objc_getClass("SBRingerControl");
     if (ringerCls) {

@@ -989,7 +989,13 @@ static void MM5ELSEnableBlending(id att0) {
             @"  float2 q = abs(p) - b + r;\n"
             @"  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }\n"
             @"float3 palette(float t) {\n"
-            @"  return 0.5 + 0.5 * cos(6.28318 * (t + float3(0.0, 0.33, 0.67))); }\n"
+            @"  float3 c1=float3(0.10,0.35,1.00); float3 c2=float3(0.45,0.20,0.95);\n"
+            @"  float3 c3=float3(0.95,0.25,0.55); float3 c4=float3(1.00,0.55,0.15);\n"
+            @"  float x=fract(t)*4.0; int i=int(x);\n"
+            @"  float f=smoothstep(0.0,1.0,fract(x));\n"
+            @"  float3 a=i==0?c1:i==1?c2:i==2?c3:c4;\n"
+            @"  float3 b=i==0?c2:i==1?c3:i==2?c4:c1;\n"
+            @"  return mix(a,b,f); }\n"
             @"fragment float4 lsFragment(V in [[stage_in]],\n"
             @"    constant U &u [[buffer(0)]]) {\n"
             @"  float2 res = u.resolution;\n"
@@ -1001,18 +1007,18 @@ static void MM5ELSEnableBlending(id att0) {
             @"  float fi = fract(ang + u.rotation) * 32.0;\n"
             @"  int i0 = int(fi); int i1 = (i0 + 1) % 33;\n"
             @"  float seed = mix(u.seeds[i0], u.seeds[i1], fract(fi));\n"
-            @"  float wave = 0.55 + 0.45 * sin(u.time * 2.2 +\n"
-            @"      ang * 25.13 + seed * 12.56);\n"
-            @"  float width = 20.0 + 60.0 * u.energy * wave +\n"
-            @"      30.0 * u.power;\n"
+            @"  float wave = 0.75 + 0.25 * sin(u.time * 0.9 +\n"
+            @"      ang * 12.56 + seed * 6.28);\n"
+            @"  float width = 5.0 + 13.0 * u.energy * wave +\n"
+            @"      7.0 * u.power;\n"
             @"  float fall = exp(-max(d, 0.0) / max(width, 1.0));\n"
-            @"  float core = exp(-max(d, 0.0) / 3.5);\n"
-            @"  float intensity = u.glow * (0.35 + 0.85 * u.power +\n"
-            @"      0.45 * u.energy) * wave;\n"
-            @"  float3 col = palette(ang + u.time * 0.03 + seed * 0.25);\n"
-            @"  col = mix(col, float3(1.0), core * 0.55 * u.lightness);\n"
-            @"  float a = clamp(fall * intensity + core * u.glow, 0.0, 1.0);\n"
-            @"  a *= 1.0 - smoothstep(55.0, 105.0, d);\n"
+            @"  float core = exp(-max(d, 0.0) / 2.2);\n"
+            @"  float intensity = u.glow * (0.22 + 0.55 * u.power +\n"
+            @"      0.25 * u.energy) * wave;\n"
+            @"  float3 col = palette(ang + seed * 0.06);\n"
+            @"  col = mix(col, float3(1.0), core * 0.35 * u.lightness);\n"
+            @"  float a = clamp(fall * intensity + core * u.glow * 0.8, 0.0, 1.0);\n"
+            @"  a *= 1.0 - smoothstep(16.0, 30.0, d);\n"
             @"  return float4(col, a); }\n";
         id library = nil;
         SEL libSel = NSSelectorFromString(
@@ -1180,7 +1186,7 @@ static void MM5ELSEnableBlending(id att0) {
     _elapsed += dt;
     float level = [self pollAudioLevel];
     _volume.target = level;
-    _energy.target = 0.35f + 0.65f * level;
+    _energy.target = 0.18f + 0.82f * level;
     _flame.target = 0.6f + 0.4f * level;
     _lightness.target = 0.7f + 0.3f * level;
     MM5ESpringStep(&_flame, dt, 60, 12);

@@ -346,21 +346,26 @@ static UIBezierPath *FPopPath(CGRect frame, BOOL backwards,
     CGFloat h = frame.size.height;
     CGFloat inner = backwards ? 2 : -2;
     CGFloat outer = backwards ? -5 : 5;
-    CGFloat third = h / 3;
-    CGFloat sixth = h / 6;
     UIBezierPath *path = [UIBezierPath bezierPath];
-    // 圆弧肩:控制点贴 inner/outer 两边,凸起上下端成圆弧
-    // 过渡(旧控制点 x 全 0,肩部折角不圆润)。
-    CGFloat trans = MIN(MAX(curvedness * 2.0, 22.0), third);
     CGFloat outX = showing ? outer : 0;
-    [path moveToPoint:CGPointMake(inner, -20)];
-    [path addCurveToPoint:CGPointMake(outX, third)
-            controlPoint1:CGPointMake(inner, third - trans)
-            controlPoint2:CGPointMake(outX, third - trans)];
-    [path addLineToPoint:CGPointMake(outX, h - third)];
-    [path addCurveToPoint:CGPointMake(inner, h + 20)
-            controlPoint1:CGPointMake(outX, h - third + trans)
-            controlPoint2:CGPointMake(inner, h - third + trans)];
+    // 单一平滑凸弧:两段四分之一椭圆(kappa),峰值在h/2,
+    // 无直线中段/无S形拐点(旧三段拼接中间凹陷)。
+    CGFloat pad = MIN(MAX(curvedness * 0.6, 6.0), 20.0);
+    CGFloat ry = h / 2 + pad;
+    const CGFloat kappa = 0.5522847498;
+    CGPoint top = CGPointMake(inner, -pad);
+    CGPoint peak = CGPointMake(outX, h / 2);
+    CGPoint bottom = CGPointMake(inner, h + pad);
+    [path moveToPoint:top];
+    [path addCurveToPoint:peak
+            controlPoint1:CGPointMake(
+                inner + kappa * (outX - inner), -pad)
+            controlPoint2:CGPointMake(outX, h / 2 - kappa * ry)];
+    [path addLineToPoint:peak]; // 退化段保动画元素数
+    [path addCurveToPoint:bottom
+            controlPoint1:CGPointMake(outX, h / 2 + kappa * ry)
+            controlPoint2:CGPointMake(
+                inner + kappa * (outX - inner), h + pad)];
     [path closePath];
     return path;
 }
@@ -806,11 +811,17 @@ static void FStoreShowCopyFeedback(UIView *anchorView);
     CGFloat w = self.bounds.size.width;
     CGFloat captionH = ceil(captionFont.lineHeight);
     CGFloat valueH = ceil(valueFont.lineHeight);
-    // 灰色 Bundle ID 与黑色值并排同一行,黑色在灰色右侧
-    CGFloat captionW = 64;
-    CGFloat y = MAX(0, (self.bounds.size.height - MAX(captionH, valueH)) / 2);
-    self.captionLabel.frame = CGRectMake(0, y, captionW, captionH);
-    self.valueLabel.frame = CGRectMake(captionW + 6, y, MAX(0, w - captionW - 6), valueH);
+    // 灰黑并排按ascender对齐基线(字母对齐),caption实测宽
+    CGFloat captionW = ceil([@"Bundle ID"
+        sizeWithAttributes:@{NSFontAttributeName: captionFont}]
+        .width) + 1;
+    CGFloat valueY = MAX(0, (self.bounds.size.height - valueH) / 2);
+    CGFloat captionY = valueY +
+        (valueFont.ascender - captionFont.ascender);
+    self.captionLabel.frame =
+        CGRectMake(0, captionY, captionW, captionH);
+    self.valueLabel.frame = CGRectMake(captionW + 6, valueY,
+        MAX(0, w - captionW - 6), valueH);
 }
 - (void)setCopiedValue:(NSString *)copyValue {
     _copiedValue = [copyValue copy];
@@ -1188,6 +1199,7 @@ static CGRect FStoreRowFrame(UIView *cell, UIView *content,
                              CGFloat rowHeight) {
     // 右下:下载图标(offerButton)后面/下方,右对齐
     UIEdgeInsets margins = content.layoutMargins;
+    rowHeight = MIN(rowHeight, 20); // 只需文字高
     CGFloat width = MIN(320, content.bounds.size.width * 0.85);
     CGFloat x = content.bounds.size.width - margins.right - width;
     CGFloat y = content.bounds.size.height - rowHeight - 4;
@@ -1199,11 +1211,13 @@ static CGRect FStoreRowFrame(UIView *cell, UIView *content,
             CGRect r = [(UIView *)btn
                 convertRect:[(UIView *)btn bounds] toView:content];
             if (r.size.width > 0) {
-                x = CGRectGetMinX(r); // 只在下载图标下面,不右移
-                CGFloat below = CGRectGetMaxY(r) + 10; // 灰色行下移
-                if (below + rowHeight <=
-                    content.bounds.size.height + 1)
-                    y = below;
+                x = CGRectGetMinX(r); // 左缘与获取按钮轴对齐
+                width = MAX(0, MIN(320,
+                    content.bounds.size.width - margins.right - x));
+                CGFloat below = CGRectGetMaxY(r) + 6;
+                CGFloat maxY = content.bounds.size.height
+                    - 2 - rowHeight; // 分隔横线上方
+                y = MIN(below, MAX(maxY, CGRectGetMaxY(r) + 2));
                 break;
             }
         }
@@ -1827,7 +1841,7 @@ static CALayer *FKbrcNamedLayer(CALayer *parent, NSString *name,
             (unsigned)arc4random()] forKey:@"groupName"];
         [layer setValue:@"dylv.liqlite.kbglass"
                  forKey:@"groupNamespace"];
-        [layer setValue:@YES forKey:@"ignoresScreenClip"];
+        [layer setValue:@NO forKey:@"ignoresScreenClip"]; // 不得渲染到frame外盖上方插件栏
         [layer setValue:@1.0 forKey:@"scale"];
         Class filterCls = NSClassFromString(@"CAFilter");
         id blur = nil;
@@ -1884,6 +1898,7 @@ static void FKbrcLayoutHost(UIView *host) {
     NSMutableArray *subs = [NSMutableArray array];
     FCollectSubviews(host, subs);
     CGRect panel = CGRectNull;
+    CGRect backdropRect = CGRectNull;
     NSMutableArray *candidates = [NSMutableArray array];
     for (UIView *sub in subs) {
         BOOL isBackdrop = backdropClass &&
@@ -1904,7 +1919,17 @@ static void FKbrcLayoutHost(UIView *host) {
             (isBackdrop && r.size.height <= 150) ||
             (isAssistant && r.size.height <= 30))
             continue;
+        // assistant被别的插件工具栏撑高(>64)时不并入panel,
+        // 背景不往上延伸影响别的插件,并撤销旧圆角裁剪
+        if (isAssistant && r.size.height > 64) {
+            sub.layer.cornerRadius = 0;
+            sub.layer.masksToBounds = NO;
+            continue;
+        }
         [candidates addObject:sub];
+        if (isBackdrop)
+            backdropRect = CGRectIsNull(backdropRect)
+                ? r : CGRectUnion(backdropRect, r);
         panel = CGRectIsNull(panel) ? r : CGRectUnion(panel, r);
     }
     if (CGRectIsNull(panel) || !candidates.count) {
@@ -1917,6 +1942,13 @@ static void FKbrcLayoutHost(UIView *host) {
     CGFloat hostBottom = CGRectGetMaxY(host.bounds);
     if (fabs(CGRectGetMaxY(panel) - hostBottom) <= 2)
         panel.size.height = hostBottom - panel.origin.y;
+    // 顶边最多高出backdrop 64pt(原生候选栏),不许再上延
+    if (!CGRectIsNull(backdropRect)) {
+        CGFloat panelBottom = CGRectGetMaxY(panel);
+        panel.origin.y = MAX(panel.origin.y,
+                             CGRectGetMinY(backdropRect) - 64);
+        panel.size.height = panelBottom - panel.origin.y;
+    }
     // 清候选背景(存原色以便恢复);候选栏/辅助栏子视图的
     // 不透明背景一并清(原版清面板内相关视图,否则玻璃被
     // 候选栏背景盖住),类名命中且与面板相交才清。
@@ -1970,6 +2002,7 @@ static void FKbrcLayoutHost(UIView *host) {
             [host insertSubview:glass atIndex:0];
     }
     glass.frame = panel;
+    glass.clipsToBounds = YES;
     glass.hidden = NO;
     glass.layer.shadowOpacity = 0;
     // 键盘面板本身裁顶部圆角(只裁玻璃时 backdrop 方角仍露),
@@ -1989,20 +2022,19 @@ static void FKbrcLayoutHost(UIView *host) {
         [liquidView setNeedsLayout];
     }
     CGRect glassBounds = glass.bounds;
-    // even-odd 遮罩:大矩形挖掉顶部圆角面板外区域(原版做法)。
+    // 遮罩只留面板path:旧even-odd大矩形使面板外可见、
+    // 面板内挖空,玻璃背景渲染到键盘上方盖住插件栏。
     CAShapeLayer *mask = objc_getAssociatedObject(host, kKbrcMaskKey);
     if (!mask) {
         mask = [CAShapeLayer layer];
         mask.fillColor = [UIColor blackColor].CGColor;
-        mask.fillRule = kCAFillRuleEvenOdd;
+        mask.fillRule = kCAFillRuleNonZero;
         objc_setAssociatedObject(host, kKbrcMaskKey, mask,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     // 遮罩只裁玻璃容器本身(原版同理),不裁键盘按键。
-    UIBezierPath *maskPath = [UIBezierPath bezierPathWithRect:
-        CGRectMake(-4000, -4000, glassBounds.size.width + 8000,
-                   glassBounds.size.height + 8000)];
-    [maskPath appendPath:FKbrcTopRoundedPath(glassBounds, radius, 4000)];
+    UIBezierPath *maskPath =
+        FKbrcTopRoundedPath(glassBounds, radius, 4000);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     mask.frame = glassBounds;

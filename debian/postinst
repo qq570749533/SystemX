@@ -1,5 +1,6 @@
 #!/bin/sh
 killall -9 replayd 2>/dev/null || true
+killall -9 mediaserverd 2>/dev/null || true
 # 标识去 wkk:旧偏好迁移到新域(新文件不存在才复制,不覆盖新设置)
 for base in /var/jb /var/containers/Bundle/Application/.jbroot-* ""; do
   for name in com.systembox com.systembox.openprotection com.systembox.iconorder; do

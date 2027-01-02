@@ -786,44 +786,27 @@ static void B5CRefreshCraneGestures(void);
             if (self) {
                 NSString *bid = self.bundleID ?: @"";
                 [self dismissAnimated:YES];
-                // Crane 设置页深链候选:带应用标识优先,
-                // 逐个试 prefs root,打不开退到 Crane 主页。
-                NSArray<NSString *> *urls = @[
-                    [NSString stringWithFormat:
-                        @"prefs:root=Crane&path=Applications/%@", bid],
-                    [NSString stringWithFormat:
-                        @"prefs:root=Tweaks&path=Crane/Applications/%@", bid],
-                    [NSString stringWithFormat:
-                        @"prefs:root=Crane&path=%@", bid],
-                ];
-                // prefs: 私有 scheme canOpenURL 在 SpringBoard
-                // 可能恒 NO,不能靠它筛选:直接 openURL,
-                // 失败回调再退下一候选。
-                // 先拉起设置再深链:SpringBoard 直接 openURL
-                // prefs: 常 success=YES 却不跳转(进设置无效实锤)
+                // 写pending(独立域避prune)+通知+拉起设置,
+                // Preferences进程内程序化导航到该应用页
+                CFPreferencesSetAppValue(CFSTR("pendingBundleID"),
+                    (__bridge CFStringRef)bid,
+                    CFSTR("com.systembox.pending"));
+                CFPreferencesSetAppValue(CFSTR("pendingTime"),
+                    (__bridge CFNumberRef)@([NSDate date]
+                        .timeIntervalSince1970),
+                    CFSTR("com.systembox.pending"));
+                CFPreferencesAppSynchronize(
+                    CFSTR("com.systembox.pending"));
+                CFNotificationCenterPostNotification(
+                    CFNotificationCenterGetDarwinNotifyCenter(),
+                    CFSTR("com.systembox.crane.openAppSettings"),
+                    NULL, NULL, YES);
                 UIApplication *app = [UIApplication sharedApplication];
                 SEL launchSel = @selector(
                     launchApplicationWithIdentifier:suspended:);
                 if ([app respondsToSelector:launchSel])
                     ((BOOL (*)(id, SEL, NSString *, BOOL))objc_msgSend)(
                         app, launchSel, @"com.apple.Preferences", NO);
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                    (int64_t)(0.9 * NSEC_PER_SEC)),
-                    dispatch_get_main_queue(), ^{
-                        __block NSUInteger attempt = 0;
-                        __block void (^tryNext)(void);
-                        tryNext = ^{
-                            if (attempt >= urls.count) return;
-                            NSURL *url = [NSURL
-                                URLWithString:urls[attempt++]];
-                            if (!url) { tryNext(); return; }
-                            [app openURL:url options:@{}
-                                completionHandler:^(BOOL success) {
-                                    if (!success) tryNext();
-                                }];
-                        };
-                        tryNext();
-                    });
             }
             completion(YES);
         }];
@@ -2908,6 +2891,172 @@ static void B5CInstallSliderTick(void) {
     }
 }
 
+#pragma mark - Crane右滑直达该应用设置(程序化导航)
+// 深链path段与Crane Root.plist identifier(无id时取label
+// APPLICATIONS)不匹配且openURL success不代表路径解析,
+// 进设置没进该应用页。改:SB写pending+拉起Preferences,
+// Preferences进程内按specifier结构逐级模拟点选(AltList
+// 应用页specifier identifier=bundleID已实锤)。
+static BOOL B5CIsPreferences(void) {
+    return [MMBundleID() isEqualToString:@"com.apple.Preferences"];
+}
+static NSString *B5CSpecStr(id spec, SEL sel) {
+    return B5CStr(B5CMsgId(spec, sel));
+}
+static id B5CSpecProp(id spec, NSString *key) {
+    return B5CMsgId1(spec, @selector(propertyForKey:), key);
+}
+static UINavigationController *B5CFindNav(UIViewController *vc) {
+    if (!vc) return nil;
+    if ([vc isKindOfClass:[UINavigationController class]])
+        return (UINavigationController *)vc;
+    if (vc.navigationController) return vc.navigationController;
+    for (UIViewController *child in vc.childViewControllers) {
+        UINavigationController *nav = B5CFindNav(child);
+        if (nav) return nav;
+    }
+    return B5CFindNav(vc.presentedViewController);
+}
+static BOOL B5CSelectSpecifier(UIViewController *top, id spec,
+                               NSArray *specs) {
+    NSUInteger idx = [specs indexOfObject:spec];
+    if (idx == NSNotFound) return NO;
+    NSIndexPath *ip = nil;
+    SEL ipSel = @selector(indexPathForIndex:);
+    if ([top respondsToSelector:ipSel] &&
+        B5CReturnType(top, ipSel) == '@')
+        ip = ((id (*)(id, SEL, NSInteger))objc_msgSend)(
+            top, ipSel, (NSInteger)idx);
+    if (!ip) ip = [NSIndexPath indexPathForRow:(NSInteger)idx
+                                     inSection:0];
+    id table = B5CMsgId(top, @selector(table));
+    if (![table isKindOfClass:[UITableView class]]) {
+        // 找子视图里的table
+        NSMutableArray *stack =
+            [NSMutableArray arrayWithObject:top.view ?: @[]];
+        while (stack.count && !table) {
+            id v = stack.lastObject; [stack removeLastObject];
+            if ([v isKindOfClass:[UITableView class]]) table = v;
+            else if ([v isKindOfClass:[UIView class]])
+                [stack addObjectsFromArray:[v subviews]];
+        }
+    }
+    SEL selSel = @selector(tableView:didSelectRowAtIndexPath:);
+    if (![top respondsToSelector:selSel]) return NO;
+    @try {
+        ((void (*)(id, SEL, id, id))objc_msgSend)(
+            top, selSel, table, ip);
+        return YES;
+    } @catch (__unused NSException *e) { return NO; }
+}
+static int b5cCraneNavStage; // 0入口 1应用列表 2应用页 3完成
+static NSString *b5cCraneNavBid;
+static int b5cCraneNavTries;
+static void B5CCraneNavStep(void) {
+    if (b5cCraneNavStage >= 3 || !b5cCraneNavBid.length) return;
+    if (++b5cCraneNavTries > 40) { // 超时兜底深链(大写段)
+        NSString *url = [NSString stringWithFormat:
+            @"prefs:root=Crane&path=APPLICATIONS/%@",
+            [b5cCraneNavBid stringByAddingPercentEncodingWithAllowedCharacters:
+                [NSCharacterSet URLQueryAllowedCharacterSet]]];
+        [[UIApplication sharedApplication]
+            openURL:[NSURL URLWithString:url] options:@{}
+            completionHandler:nil];
+        b5cCraneNavStage = 3;
+        return;
+    }
+    UINavigationController *nav = nil;
+    for (UIScene *scene in
+         [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *win in ((UIWindowScene *)scene).windows) {
+            nav = B5CFindNav(win.rootViewController);
+            if (nav) break;
+        }
+        if (nav) break;
+    }
+    UIViewController *top = nav.topViewController;
+    NSArray *specs = B5CMsgId(top, @selector(specifiers));
+    BOOL acted = NO;
+    if ([specs isKindOfClass:[NSArray class]]) {
+        for (id spec in specs) {
+            NSString *ident = B5CSpecStr(spec, @selector(identifier));
+            NSString *label = B5CSpecStr(spec, @selector(name));
+            id bundleProp = B5CSpecProp(spec, @"bundle");
+            NSString *bundleStr = [bundleProp isKindOfClass:[NSString class]]
+                ? bundleProp : NSStringFromClass([bundleProp class]);
+            id detailProp = B5CSpecProp(spec, @"detail");
+            NSString *detailStr = [detailProp isKindOfClass:[NSString class]]
+                ? detailProp : NSStringFromClass([detailProp class]);
+            id appId = B5CSpecProp(spec, @"applicationIdentifier");
+            BOOL match = NO;
+            if (b5cCraneNavStage == 0)
+                match = [label isEqualToString:@"Crane"] ||
+                    [bundleStr containsString:@"Crane"];
+            else if (b5cCraneNavStage == 1)
+                match = [detailStr containsString:
+                             @"ApplicationListSubcontroller"] ||
+                    [ident isEqualToString:@"APPLICATIONS"] ||
+                    [ident isEqualToString:@"Applications"];
+            else if (b5cCraneNavStage == 2)
+                match = [ident isEqualToString:b5cCraneNavBid] ||
+                    [appId isEqual:b5cCraneNavBid];
+            if (match) {
+                acted = B5CSelectSpecifier(top, spec, specs);
+                if (acted) b5cCraneNavStage++;
+                break;
+            }
+        }
+    }
+    if (b5cCraneNavStage < 3)
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+            (int64_t)(0.35 * NSEC_PER_SEC)),
+            dispatch_get_main_queue(), ^{ B5CCraneNavStep(); });
+}
+static void B5CCraneCheckPending(void) {
+    if (!B5CIsPreferences()) return;
+    CFPreferencesAppSynchronize(CFSTR("com.systembox.pending"));
+    id bid = CFBridgingRelease(CFPreferencesCopyAppValue(
+        CFSTR("pendingBundleID"), CFSTR("com.systembox.pending")));
+    id ts = CFBridgingRelease(CFPreferencesCopyAppValue(
+        CFSTR("pendingTime"), CFSTR("com.systembox.pending")));
+    if (![bid isKindOfClass:[NSString class]] ||
+        ![bid length]) return;
+    if ([ts isKindOfClass:[NSNumber class]] &&
+        fabs([NSDate date].timeIntervalSince1970 -
+             [ts doubleValue]) > 30) return;
+    CFPreferencesSetAppValue(CFSTR("pendingBundleID"), NULL,
+                             CFSTR("com.systembox.pending"));
+    CFPreferencesAppSynchronize(CFSTR("com.systembox.pending"));
+    b5cCraneNavBid = [bid copy];
+    b5cCraneNavStage = 0;
+    b5cCraneNavTries = 0;
+    dispatch_async(dispatch_get_main_queue(), ^{ B5CCraneNavStep(); });
+}
+static void B5CCranePendingChanged(CFNotificationCenterRef c, void *o,
+                                   CFStringRef n, const void *obj,
+                                   CFDictionaryRef u) {
+    dispatch_async(dispatch_get_main_queue(),
+                   ^{ B5CCraneCheckPending(); });
+}
+static void B5CInstallCraneNav(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+            B5CCranePendingChanged,
+            CFSTR("com.systembox.crane.openAppSettings"), NULL,
+            CFNotificationSuspensionBehaviorDeliverImmediately);
+        [[NSNotificationCenter defaultCenter]
+            addObserverForName:UIApplicationDidBecomeActiveNotification
+            object:nil queue:[NSOperationQueue mainQueue]
+            usingBlock:^(__unused NSNotification *note) {
+                B5CCraneCheckPending();
+            }];
+    });
+    B5CCraneCheckPending();
+}
+
 void MMInstallBatch5C(void) {
     @autoreleasepool {
         MMGateReload();
@@ -2934,6 +3083,8 @@ void MMInstallBatch5C(void) {
                         });
                 }
             });
+        } else if (B5CIsPreferences()) {
+            B5CInstallCraneNav();
         } else if (B5CIsSafari()) {
             B5CInstallGitFari();
             static dispatch_once_t retryOnce;

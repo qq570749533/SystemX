@@ -883,6 +883,9 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
         return;
     }
     _widthPending = NO;
+    // 先重申亮度触发原生SetSegment捕获,再发宽度让服务端
+    // 以新宽度重申段位(顺序反了会被原生覆盖)。
+    [_backend reapplyBrightness];
     _widthInFlight = YES;
     _lastWidthSent = now;
     float width = _pendingWidth;
@@ -902,8 +905,8 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
                       self.width = reply.widthMicro / 1000000.0f;
                   else
                       self.width = width;
-                  // 宽度改了 LED 分段后重申亮度,防被 ISP 复位。
-                  [self.backend reapplyBrightness];
+                  // 不再宽度后重申亮度:原生段位+Individual
+                  // 会覆盖重映射(实际光束不变根因之一)。
               } else {
                   // 交换失败保留用户宽度并重试,不回弹
                   self.status = ok ? (int)reply.status : 0;

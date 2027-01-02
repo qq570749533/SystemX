@@ -2101,7 +2101,7 @@ static void B5DWXStartRingtone(void) {
                         change:(NSDictionary *)change
                        context:(void *)context {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (B5DWXOn()) B5DWXStopRingtone();
+        if (b5dWXOnCached) B5DWXStopRingtone();
     });
 }
 @end
@@ -2110,7 +2110,7 @@ static void B5DWXStartRingtone(void) {
 @end
 @implementation B5DWXMonitor
 - (void)callObserver:(id)observer callChanged:(id)call {
-    if (!B5DWXOn() || B5DWXIsOwnCall(call)) return;
+    if (!b5dWXOnCached || B5DWXIsOwnCall(call)) return;
     id uuid = B5DCallObj(call, @"UUID");
     BOOL hasEnded = B5DCallBool(call, @"hasEnded");
     BOOL hasConnected = B5DCallBool(call, @"hasConnected");
@@ -2165,7 +2165,7 @@ static void B5DWXStartRingtone(void) {
 @end
 @implementation B5DWXProxy
 - (void)callObserver:(id)observer callChanged:(id)call {
-    if (!B5DWXOn() || B5DWXIsOwnCall(call) ||
+    if (!b5dWXOnCached || B5DWXIsOwnCall(call) ||
         B5DCallBool(call, @"hasConnected")) {
         id target = self.target;
         SEL sel = @selector(callObserver:callChanged:);
@@ -2251,14 +2251,14 @@ static void B5DWXReportIncoming(id self, SEL cmd, id uuid, id update,
         }
         return;
     }
-    if (B5DWXOn()) B5DWXRegisterOwnUUID(uuid);
+    if (b5dWXOnCached) B5DWXRegisterOwnUUID(uuid);
     if (orig)
         ((void (*)(id, SEL, id, id, id))orig)(self, cmd, uuid, update,
                                               completion);
 }
 #define B5DWX_REPORT_OUTGOING(name)                                        \
     static void name(id self, SEL cmd, id uuid, id date) {                 \
-        if (B5DWXOn()) B5DWXRegisterOwnUUID(uuid);                         \
+        if (b5dWXOnCached) B5DWXRegisterOwnUUID(uuid);                         \
         IMP orig = B5DOrigFor(self, cmd, (IMP)name);                       \
         if (orig)                                                          \
             ((void (*)(id, SEL, id, id))orig)(self, cmd, uuid, date);      \
@@ -2267,7 +2267,7 @@ B5DWX_REPORT_OUTGOING(B5DWXReportOutgoingConnecting)
 B5DWX_REPORT_OUTGOING(B5DWXReportOutgoingConnected)
 static void B5DWXRequestTransaction(id self, SEL cmd, id transaction,
                                     id completion) {
-    if (B5DWXOn())
+    if (b5dWXOnCached)
         B5DWXRegisterOwnActions(B5DCallObj(transaction, @"actions"));
     IMP orig = B5DOrigFor(self, cmd, (IMP)B5DWXRequestTransaction);
     if (orig)
@@ -2276,14 +2276,14 @@ static void B5DWXRequestTransaction(id self, SEL cmd, id transaction,
 }
 static void B5DWXRequestActions(id self, SEL cmd, id actions,
                                 id completion) {
-    if (B5DWXOn()) B5DWXRegisterOwnActions(actions);
+    if (b5dWXOnCached) B5DWXRegisterOwnActions(actions);
     IMP orig = B5DOrigFor(self, cmd, (IMP)B5DWXRequestActions);
     if (orig)
         ((void (*)(id, SEL, id, id))orig)(self, cmd, actions, completion);
 }
 static void B5DWXRequestAction(id self, SEL cmd, id action,
                                id completion) {
-    if (B5DWXOn() && action) B5DWXRegisterOwnActions(@[ action ]);
+    if (b5dWXOnCached && action) B5DWXRegisterOwnActions(@[ action ]);
     IMP orig = B5DOrigFor(self, cmd, (IMP)B5DWXRequestAction);
     if (orig)
         ((void (*)(id, SEL, id, id))orig)(self, cmd, action, completion);
@@ -2295,7 +2295,7 @@ static void B5DWXRequestAction(id self, SEL cmd, id action,
         IMP orig = B5DOrigFor(self, cmd, (IMP)name);                       \
         BOOL result = orig ? ((BOOL (*)(id, SEL, id, id *))orig)(          \
                                  self, cmd, category, error) : NO;         \
-        if (B5DWXOn()) B5DWXSetPreference(self);                            \
+        if (b5dWXOnCached) B5DWXSetPreference(self);                            \
         return result;                                                     \
     }
 B5DWX_SESSION_CATEGORY2(B5DWXSetCategory)
@@ -2305,7 +2305,7 @@ static BOOL B5DWXSetCategoryOptions(id self, SEL cmd, id category,
     IMP orig = B5DOrigFor(self, cmd, (IMP)B5DWXSetCategoryOptions);
     BOOL result = orig ? ((BOOL (*)(id, SEL, id, NSInteger, id *))orig)(
                              self, cmd, category, options, error) : NO;
-    if (B5DWXOn()) B5DWXSetPreference(self);
+    if (b5dWXOnCached) B5DWXSetPreference(self);
     return result;
 }
 static BOOL B5DWXSetCategoryModeOptions(id self, SEL cmd, id category,
@@ -2316,7 +2316,7 @@ static BOOL B5DWXSetCategoryModeOptions(id self, SEL cmd, id category,
     BOOL result = orig
         ? ((BOOL (*)(id, SEL, id, id, NSInteger, id *))orig)(
               self, cmd, category, mode, options, error) : NO;
-    if (B5DWXOn()) B5DWXSetPreference(self);
+    if (b5dWXOnCached) B5DWXSetPreference(self);
     return result;
 }
 static BOOL B5DWXSetCategoryRoute(id self, SEL cmd, id category,
@@ -2327,7 +2327,7 @@ static BOOL B5DWXSetCategoryRoute(id self, SEL cmd, id category,
     BOOL result = orig
         ? ((BOOL (*)(id, SEL, id, id, NSInteger, NSInteger, id *))orig)(
               self, cmd, category, mode, policy, options, error) : NO;
-    if (B5DWXOn()) B5DWXSetPreference(self);
+    if (b5dWXOnCached) B5DWXSetPreference(self);
     return result;
 }
 static BOOL B5DWXSetActive(id self, SEL cmd, BOOL active, id *error) {
@@ -2338,7 +2338,7 @@ static BOOL B5DWXSetActive(id self, SEL cmd, BOOL active, id *error) {
     if (B5DWXBlocked()) return YES;
     BOOL result = orig ? ((BOOL (*)(id, SEL, BOOL, id *))orig)(
                              self, cmd, active, error) : NO;
-    if (B5DWXOn()) B5DWXSetPreference(self);
+    if (b5dWXOnCached) B5DWXSetPreference(self);
     return result;
 }
 static BOOL B5DWXSetActiveOptions(id self, SEL cmd, BOOL active,
@@ -2351,7 +2351,7 @@ static BOOL B5DWXSetActiveOptions(id self, SEL cmd, BOOL active,
     BOOL result = orig
         ? ((BOOL (*)(id, SEL, BOOL, NSInteger, id *))orig)(
               self, cmd, active, options, error) : NO;
-    if (B5DWXOn()) B5DWXSetPreference(self);
+    if (b5dWXOnCached) B5DWXSetPreference(self);
     return result;
 }
 static BOOL B5DWXSetActiveFlags(id self, SEL cmd, BOOL active,
@@ -2397,7 +2397,7 @@ static void B5DWXPostNotification(id self, SEL cmd, id name, id object,
 static void B5DWXSetDelegate(id self, SEL cmd, id delegate, id queue) {
     IMP orig = B5DOrigFor(self, cmd, (IMP)B5DWXSetDelegate);
     if (!orig) return;
-    if (!B5DWXOn() || !delegate ||
+    if (!b5dWXOnCached || !delegate ||
         [delegate isKindOfClass:[B5DWXMonitor class]]) {
         ((void (*)(id, SEL, id, id))orig)(self, cmd, delegate, queue);
         return;
@@ -2413,7 +2413,7 @@ static void B5DWXSetDelegate(id self, SEL cmd, id delegate, id queue) {
 static id B5DWXCalls(id self, SEL cmd) {
     IMP orig = B5DOrigFor(self, cmd, (IMP)B5DWXCalls);
     id calls = orig ? ((id (*)(id, SEL))orig)(self, cmd) : nil;
-    if (!B5DWXOn() || self == b5dWXOwnObserver) return calls;
+    if (!b5dWXOnCached || self == b5dWXOwnObserver) return calls;
     NSMutableArray *filtered = [NSMutableArray array];
     for (id call in calls ?: @[])
         if (B5DWXIsOwnCall(call) || B5DCallBool(call, @"hasConnected"))
@@ -2423,13 +2423,13 @@ static id B5DWXCalls(id self, SEL cmd) {
 static void B5DWXSetCallEventHandler(id self, SEL cmd, id handler) {
     IMP orig = B5DOrigFor(self, cmd, (IMP)B5DWXSetCallEventHandler);
     if (!orig) return;
-    if (!B5DWXOn() || !handler) {
+    if (!b5dWXOnCached || !handler) {
         ((void (*)(id, SEL, id))orig)(self, cmd, handler);
         return;
     }
     void (^origHandler)(id) = handler;
     void (^wrapped)(id) = ^(id call) {
-        if (B5DWXOn() &&
+        if (b5dWXOnCached &&
             [B5DCallObj(call, @"callState")
                 isEqual:@"CTCallStateIncoming"])
             return;
@@ -2440,7 +2440,7 @@ static void B5DWXSetCallEventHandler(id self, SEL cmd, id handler) {
 static id B5DWXCurrentCalls(id self, SEL cmd) {
     IMP orig = B5DOrigFor(self, cmd, (IMP)B5DWXCurrentCalls);
     id calls = orig ? ((id (*)(id, SEL))orig)(self, cmd) : nil;
-    if (!B5DWXOn()) return calls;
+    if (!b5dWXOnCached) return calls;
     NSMutableSet *filtered = [NSMutableSet set];
     for (id call in calls ?: @[])
         if (![B5DCallObj(call, @"callState")
@@ -2503,12 +2503,14 @@ static void B5DWXInstallCHooks(void) {
         { "AudioQueueStart", (void *)B5DWXCQueueStart,
           (void **)&b5dWXOrigQueueStart },
     };
-    done = YES;
+    BOOL allHooked = YES;
     for (int i = 0; i < 5; i++) {
         void *target = dlsym(RTLD_DEFAULT, table[i].name);
         if (target && !*table[i].orig)
             hook(target, table[i].replacement, table[i].orig);
+        if (!*table[i].orig) allHooked = NO;
     }
+    done = allHooked; // 未全钩上可重试,不静默放弃
 }
 static void B5DWXRestoreOff(void) {
     b5dWXExternalActiveCached = 0;
@@ -2590,23 +2592,9 @@ static void B5DInstallWXWeChat(void) {
     if (!B5DIsWeChat()) return;
     B5DWXEnsureState();
     b5dWXOnCached = B5DWXOn() ? 1 : 0;
-    // 保微信打开优先:首次安装延迟到启动后 2.5s,不在 ctor/
-    // 打开路径同步 dlopen 四框架+装 27 钩+5 C 钩。开关关时
-    // 本就不装,不延迟。已装后 prefschanged 直接走恢复/补装。
-    static BOOL wxDeferScheduled = NO;
-    static BOOL wxDeferDone = NO;
-    if (b5dWXOnCached && !b5dWXInstalled && !wxDeferDone) {
-        if (!wxDeferScheduled) {
-            wxDeferScheduled = YES;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                (int64_t)(2.5 * NSEC_PER_SEC)),
-                dispatch_get_main_queue(), ^{
-                    wxDeferDone = YES;
-                    B5DInstallWXWeChat();
-                });
-        }
-        return;
-    }
+    // 对齐原版 ctor 同步安装:旧延迟2.5s致主线程顿挫且
+    // 2.5s内通话未登记ownUUID被当外部通话封锁。微信内
+    // 已隔离只装静音+本批,同步装。
     // 开关关时不装任何 WX 钩子(原常驻 27 ObjC+5 C 钩含
     // sendEvent/postNotification 热路径,关着也拖微信主线程);
     // 之后开开关经 prefschanged 重装补齐。
@@ -2621,6 +2609,8 @@ static void B5DInstallWXWeChat(void) {
                "CoreTelephony", RTLD_NOW);
         dlopen("/System/Library/Frameworks/AudioToolbox.framework/"
                "AudioToolbox", RTLD_NOW);
+        dlopen("/System/Library/Frameworks/AVFAudio.framework/"
+               "AVFAudio", RTLD_NOW); // 原版硬链接
         struct { NSString *cls, *sel; IMP imp; const char *args;
                  char ret; } table[] = {
             { @"AVAudioPlayer", @"play", (IMP)B5DWXAudioPlayerPlay,
@@ -2743,7 +2733,7 @@ static void B5DInstallWXWeChat(void) {
             SEL sel = @selector(setDelegate:queue:);
             if ([b5dWXOwnObserver respondsToSelector:sel])
                 ((void (*)(id, SEL, id, id))objc_msgSend)(
-                    b5dWXOwnObserver, sel, b5dWXMonitor, nil);
+                    b5dWXOwnObserver, sel, b5dWXMonitor, dispatch_get_main_queue());
         }
         B5DWXRefreshExternalActive();
     }
