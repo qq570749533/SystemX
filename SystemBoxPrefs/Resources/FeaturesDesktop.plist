@@ -544,26 +544,6 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>Crane 切换容器后自动打开应用。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.systembox</string>
-			<key>key</key>
-			<string>craneAutoLaunchEnabled</string>
-			<key>label</key>
-			<string>切换后自动打开</string>
-			<key>systemImage</key>
-			<string>arrow.up.forward.app.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
 			<string>长按应用启用/禁用面容ID，打开受保护应用需验证。</string>
 		</dict>
 		<dict>
