@@ -148,8 +148,6 @@ static NSString *ins_stringOf(id value) {
     return [value isKindOfClass:[NSString class]] ? (NSString *)value : nil;
 }
 
-static void INSLogSpecifiers(NSString *tag, id collection);
-
 // ---------------------------------------------------------------- 文案判定
 static BOOL ins_textLooksLikeUnknownPart(NSString *text) {
     if (![text isKindOfClass:[NSString class]] || text.length == 0) return NO;
@@ -432,7 +430,6 @@ static id ins_setUpBatteryHealthSpecifiers(id self, SEL selector) {
     id result = ins_oHealthSpecifiers
         ? ((id (*)(id, SEL))ins_oHealthSpecifiers)(self, selector) : nil;
     if (!ins_batteryWarningOn() || ![result isKindOfClass:[NSArray class]]) return result;
-    INSLogSpecifiers(@"health", result);
 
     NSMutableArray *kept = [NSMutableArray arrayWithCapacity:[(NSArray *)result count]];
     for (id spec in (NSArray *)result) {
@@ -518,35 +515,6 @@ static void ins_updateFollowupSpecifiers(id self, SEL selector, id completion) {
     if (ins_oUpdateFollowups) ((void (*)(id, SEL, id))ins_oUpdateFollowups)(self, selector, completion);
 }
 
-// 把一段 specifier/条目数组的「可见文本」写进诊断文件：这是下轮写精准过滤规则的依据。
-// 只在前若干次调用时记录，避免刷爆日志。
-static void INSLogSpecifiers(NSString *tag, id collection) { return; // 诊断日志已删
-    static NSMutableSet<NSString *> *seen = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ seen = [NSMutableSet set]; });
-    if (![collection isKindOfClass:[NSArray class]]) return;
-    NSString *key = [NSString stringWithFormat:@"%@.%lu", tag, (unsigned long)[(NSArray *)collection count]];
-    @synchronized (seen) {
-        if (seen.count > 24 || [seen containsObject:key]) return;
-        [seen addObject:key];
-    }
-
-    NSMutableString *line = [NSMutableString stringWithFormat:@"%@: %lu 项 |", tag,
-                             (unsigned long)[(NSArray *)collection count]];
-    NSUInteger index = 0;
-    for (id item in (NSArray *)collection) {
-        if (index++ > 40) { [line appendString:@" …"]; break; }
-        NSString *name = ins_stringOf(ins_msg0(item, "name"));
-        NSString *identifier = ins_stringOf(ins_msg0(item, "identifier"));
-        NSString *title = ins_stringOf(ins_msg0(item, "title"));
-        NSString *cell = ins_stringOf(ins_msg1(item, "propertyForKey:", @"cell"));
-        [line appendFormat:@" [%lu %@/%@/%@/%@]", (unsigned long)index - 1,
-                           name.length ? name : @"-", identifier.length ? identifier : @"-",
-                           title.length ? title : @"-", cell.length ? cell : @"-"];
-    }
-    INSDiag(@"%@", line);
-}
-
 static BOOL ins_followupIsBattery(id item) {
     if (!item) return NO;
     NSMutableString *haystack = [NSMutableString string];
@@ -571,7 +539,6 @@ static void (*ins_oPendingFollowupsCompletion)(id, SEL, id) = NULL;
 static id ins_pendingFollowups(id self, SEL selector, NSError **error) {
     id result = ins_oPendingFollowups ? ins_oPendingFollowups(self, selector, error) : nil;
     if (!ins_batteryWarningOn() || ![result isKindOfClass:[NSArray class]]) return result;
-    INSLogSpecifiers(@"followups", result);
     NSMutableArray *kept = [NSMutableArray array];
     for (id item in (NSArray *)result) {
         if (!ins_followupIsBattery(item)) [kept addObject:item];
@@ -588,7 +555,6 @@ static void ins_pendingFollowupsCompletion(id self, SEL selector, id completion)
     void (^original)(NSArray *) = (void (^)(NSArray *))completion;
     void (^wrapped)(NSArray *) = ^(NSArray *items) {
         if (![items isKindOfClass:[NSArray class]]) { original(items); return; }
-        INSLogSpecifiers(@"followups^", items);
         NSMutableArray *kept = [NSMutableArray array];
         for (id item in items) {
             if (!ins_followupIsBattery(item)) [kept addObject:item];
@@ -600,7 +566,6 @@ static void ins_pendingFollowupsCompletion(id self, SEL selector, id completion)
 
 static id ins_aboutSpecifiersFn(id self, SEL selector) {
     id result = ins_oAboutSpecifiers ? ((id (*)(id, SEL))ins_oAboutSpecifiers)(self, selector) : nil;
-    INSLogSpecifiers(@"about", result);
     if (!ins_batteryWarningOn()) return result;
     return ins_filterAboutSpecifiers(result);
 }

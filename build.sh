@@ -9,7 +9,8 @@ mkdir -p build/gen build/root/Library/MobileSubstrate/DynamicLibraries \
   build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle
 cp -R layout/Library/. build/root/Library/
 
-# 拆分第二阶段:按注入进程拆 dylib,同进程功能不重叠。
+# 拆分第三阶段:清理与断言(第二阶段 12 dylib 结构不变)。
+# 按注入进程拆 dylib,同进程功能不重叠。
 # 主 SystemBox 只注入 SpringBoard;Apps 只 UIKit/TextInput(通用键盘/
 # 手势/电池/AppBadge,守卫家族构造第一步返回);WeChat/TikTok/Camera/
 # Photos/Record 专用;第一阶段 Legacy 再拆 Preferences/Store(Swift 只
@@ -38,6 +39,7 @@ build_role() {
     -x objective-c SystemBox/SystemBoxCommon.m SystemBox/SystemBoxEntry.m \
     "$@" $LDFLAGS \
     -o "build/root/Library/MobileSubstrate/DynamicLibraries/$name.dylib"
+  strip -x "build/root/Library/MobileSubstrate/DynamicLibraries/$name.dylib"
   codesign -f -s - --digest-algorithm sha256 -i "$name.dylib" \
     "build/root/Library/MobileSubstrate/DynamicLibraries/$name.dylib"
   cp "SystemBox/$name.plist" build/root/Library/MobileSubstrate/DynamicLibraries/
@@ -55,7 +57,8 @@ build_role SystemBox MAIN SB \
     SystemBox/MergedBatch5D.m SystemBox/MergedBatch5E.m \
     SystemBox/MergedBatch5F.m SystemBox/MergedBatch5G.m \
     SystemBox/MergedBatch5H.m SystemBox/MergedBatch5I.m \
-    SystemBox/MergedBatteryFaceDown.m $FW
+    SystemBox/MergedBatteryFaceDown.m \
+  -x none build/gen/fishhook.o $FW
 # shellcheck disable=SC2086
 build_role SystemBoxApps APPS Apps \
   -x objective-c SystemBox/KBDefault.m SystemBox/OledKeyboard.m \
@@ -113,6 +116,7 @@ clang $CFLAGS -fvisibility=hidden -dynamiclib \
   -x objective-c SystemBox/RecordReplay.m $LDFLAGS \
   -framework Foundation \
   -o build/root/Library/MobileSubstrate/DynamicLibraries/SystemBoxRecord.dylib
+strip -x build/root/Library/MobileSubstrate/DynamicLibraries/SystemBoxRecord.dylib
 codesign -f -s - --digest-algorithm sha256 -i "SystemBoxRecord.dylib" \
   build/root/Library/MobileSubstrate/DynamicLibraries/SystemBoxRecord.dylib
 cp SystemBox/SystemBoxRecord.plist build/root/Library/MobileSubstrate/DynamicLibraries/
@@ -129,6 +133,7 @@ clang $CFLAGS -dynamiclib SystemBox/SystemBoxBeam.m $LDFLAGS \
   -install_name "@loader_path/.jbroot/Library/MobileSubstrate/DynamicLibraries/SystemBoxBeam.dylib" \
   -framework Foundation -Lbuild/gen -lsubstrate \
   -o build/root/Library/MobileSubstrate/DynamicLibraries/SystemBoxBeam.dylib
+strip -x build/root/Library/MobileSubstrate/DynamicLibraries/SystemBoxBeam.dylib
 codesign -f -s - --digest-algorithm sha256 -i "SystemBoxBeam.dylib" \
   build/root/Library/MobileSubstrate/DynamicLibraries/SystemBoxBeam.dylib
 cp SystemBox/SystemBoxBeam.plist \
@@ -155,6 +160,7 @@ done
 clang $CFLAGS -bundle SystemBoxPrefs/SystemBoxPrefs.m $LDFLAGS \
   -framework UIKit -framework CoreGraphics -framework AudioToolbox \
   -o build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs
+strip -x build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs
 codesign -f -s - build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs
 cp SystemBoxPrefs/Resources/* build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/
 # 临时绕过面容 CC 模块 bundle(CCSupport 加载)
@@ -164,10 +170,12 @@ clang $CFLAGS -bundle SystemBoxPassByCC/PassByCC.m $LDFLAGS \
   -framework UIKit -framework Foundation \
   -F"$SDK/System/Library/PrivateFrameworks" -framework ControlCenterUIKit \
   -o build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/SystemBoxPassByCC
+strip -x build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/SystemBoxPassByCC
 codesign -f -s - build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/SystemBoxPassByCC
 test -s build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/Info.plist || { echo "missing PassByCC Info.plist"; exit 1; }
 mkdir -p build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle
 clang $CFLAGS -bundle SystemBoxCCRespring/CCRespring.m $LDFLAGS -framework UIKit -framework Foundation -F"$SDK/System/Library/PrivateFrameworks" -framework ControlCenterUIKit -o build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/SystemBoxCCRespring
+strip -x build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/SystemBoxCCRespring
 codesign -f -s - build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/SystemBoxCCRespring
 # 电源模块图标用 CCRespring 原版转圈圆点图(layout 内 Icon/SettingsIcon),不再复制 PassBy 笑脸图
 test -s build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/Icon@3x.png || { echo "missing CCRespring Icon@3x.png"; exit 1; }
@@ -214,8 +222,9 @@ fi
 python3 - <<'PYEOF'
 import glob, struct
 expect = {
-    'build/root/Library/MobileSubstrate/DynamicLibraries/SystemBox.dylib': 6,
     'build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs': 8,
+    'build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/SystemBoxPassByCC': 8,
+    'build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/SystemBoxCCRespring': 8,
 }
 paths = sorted(glob.glob('build/root/**/*.dylib', recursive=True)) + \
         ['build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs',
@@ -228,10 +237,8 @@ for path in paths:
     assert magic == 0xfeedfacf and (cputype & 0xffffffff) == 0x100000c
     assert (subtype & 0xffffffff) == 0x80000002, 'not single arm64e'
     assert b'__DWARF' not in d, f'DWARF in {path}'
-    if path in expect:
-        assert filetype == expect[path], f'{path} filetype {filetype} != {expect[path]}'
-    else:
-        assert filetype in (6, 8), f'{path} bad filetype {filetype}'
+    want = expect.get(path, 6)
+    assert filetype == want, f'{path} filetype {filetype} != {want}'
 PYEOF
 
 for bin in build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib \
@@ -298,6 +305,7 @@ for f in glob.glob('SystemBox/*'):
     except Exception: pass
 missing=[k for k in keys if k not in src]
 assert not missing,missing
+assert len(keys)==171 and len(set(keys))==171,(len(keys),len(set(keys)))
 print('split manifest ok',len(keys),'keys')
 PYEOF
 # Swift 只在 Store:其余 dylib 不得引用 libswiftCore/SBXStoreAdamID
@@ -307,6 +315,64 @@ for bin in build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib; do
     echo "swift symbol leaked into $bin"; nm -u "$bin" | grep 'swift\|SBXStoreAdamID'; exit 1
   fi
 done
+# 未定义符号断言:rebind_symbols 必须静态链入(主/Prefs/Camera/WeChat),
+# 不得靠 dynamic_lookup 蒙混;MSHookFunction 只许 Beam(stub 链 libsubstrate)
+for bin in build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib; do
+  if nm -u "$bin" 2>/dev/null | grep -q '_rebind_symbols'; then
+    echo "undefined _rebind_symbols in $bin"; exit 1
+  fi
+  case "$bin" in *SystemBoxBeam.dylib) continue;; esac
+  if nm -u "$bin" 2>/dev/null | grep -q '_MSHookFunction'; then
+    echo "undefined _MSHookFunction in $bin"; exit 1
+  fi
+done
+# 第三阶段断言:链接库清单/fishhook 归属/探针残留/素材与图标/脚本无 killall
+python3 - <<'PYEOF'
+import glob, os, struct
+base = 'build/root/Library/MobileSubstrate/DynamicLibraries'
+def libs(path):
+    d = open(path, 'rb').read()
+    ncmd = struct.unpack_from('<I', d, 16)[0]
+    off, out = 32, []
+    for _ in range(ncmd):
+        cmd, size = struct.unpack_from('<II', d, off)
+        if cmd in (0xc, 0x80000018, 0x18, 0x1f, 0x8000001c):
+            no = struct.unpack_from('<I', d, off + 8)[0]
+            end = d.index(b'\0', off + no)
+            out.append(d[off + no:end].decode())
+        off += size
+    return out, d
+for path in sorted(glob.glob(base + '/*.dylib')):
+    name = os.path.basename(path)
+    linked, raw = libs(path)
+    names = [os.path.basename(x) for x in linked]
+    print(name, names)
+    assert not any('PrivateFrameworks' in x for x in linked), (name, linked)
+    if name != 'SystemBoxStore.dylib':
+        assert not any('swift' in x.lower() for x in names), (name, names)
+    # fishhook 只许主/Preferences/Camera/WeChat(快门微信静音/内部存储)
+    if name not in ('SystemBox.dylib', 'SystemBoxPreferences.dylib',
+                    'SystemBoxCamera.dylib', 'SystemBoxWeChat.dylib'):
+        assert b'rebind_symbols' not in raw, f'fishhook leaked into {name}'
+    assert b'SystemBoxProbe' not in raw and b'C27Probe' not in raw, name
+    assert b'SystemBoxLegacy' not in raw, name
+# Record/Beam 只 Foundation(+Beam libsubstrate),不带 UIKit
+for name in ('SystemBoxRecord.dylib', 'SystemBoxBeam.dylib'):
+    linked, _ = libs(f'{base}/{name}')
+    assert not any('UIKit' in x for x in linked), (name, linked)
+print('link manifest ok')
+PYEOF
+for script in debian/postinst debian/prerm; do
+  if grep -q 'killall' "$script"; then echo "killall in $script"; exit 1; fi
+done
+SIRI_DIR="build/root/Library/Application Support/SystemBox.bundle"
+test "$(stat -f%z "$SIRI_DIR/NewSiri.metallib")" -eq 84077 || { echo "NewSiri.metallib size changed"; exit 1; }
+test "$(stat -f%z "$SIRI_DIR/EdgeNoise.r8")" -eq 256000 || { echo "EdgeNoise.r8 size changed"; exit 1; }
+test "$(shasum -a 256 "$SIRI_DIR/NewSiri.metallib" | cut -d' ' -f1)" = "9d10585e3344a114324953c2858af4ddbdb38f95b8d755635c85e6acb26fd85f" || { echo "NewSiri.metallib hash changed"; exit 1; }
+test "$(shasum -a 256 "$SIRI_DIR/EdgeNoise.r8" | cut -d' ' -f1)" = "1fbfd85a0bd568a438d499defdbddca678ac5137eea5433c36bcc8d696e5841e" || { echo "EdgeNoise.r8 hash changed"; exit 1; }
+CCRES="build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle"
+test "$(stat -f%z "$CCRES/Icon@3x.png")" -eq 1808 || { echo "CCRespring Icon@3x size changed"; exit 1; }
+test "$(stat -f%z "$CCRES/SettingsIcon@2x.png")" -eq 6199 || { echo "CCRespring SettingsIcon size changed"; exit 1; }
 test -s build/root/Library/MobileSubstrate/DynamicLibraries/SystemBoxBeam.dylib
 grep -q mediaserverd build/root/Library/MobileSubstrate/DynamicLibraries/SystemBoxBeam.plist
 
@@ -383,7 +449,12 @@ for required in ('./Library/MobileSubstrate/DynamicLibraries/SystemBox.dylib',
                  './Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/Info.plist',
                  './Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/SystemBoxPassByCC',
                  './Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/Info.plist',
-                 './Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/SystemBoxCCRespring'):
+                 './Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/SystemBoxCCRespring',
+                 './Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/Icon@3x.png',
+                 './Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/SettingsIcon@2x.png',
+                 './Library/Application Support/SystemBox.bundle/NewSiri.metallib',
+                 './Library/Application Support/SystemBox.bundle/EdgeNoise.r8',
+                 './Library/PreferenceBundles/SystemBoxPrefs.bundle/Flashlight27.bundle/Flashlight-Dynamic.ca/assetManifest.caml'):
     assert required in names, f'missing {required} in deb'
 for page in ('FeaturesCC', 'FeaturesLock', 'FeaturesDesktop',
              'FeaturesCamera', 'FeaturesKeyboard', 'FeaturesApps',

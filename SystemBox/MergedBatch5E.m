@@ -70,9 +70,6 @@ static id MM5EMsgObj(id obj, SEL sel, id arg) {
 // 须落在实例尺寸内;先 __unsafe_unretained 裸读指针值校验,
 // 小整数/标量误读(<64K,如 layoutMode=2)绝不交 ARC retain。
 // 真对象的所有权由 setter 强引用/dealloc 释放保证(见 element)。
-static BOOL MM5EPlausibleObjectPtr(const void *ptr) {
-    return ptr && (uintptr_t)ptr >= 0x10000;
-}
 static NSArray<NSString *> *MM5EEncodingTokens(const char *enc) {
     if (!enc) return nil;
     NSMutableArray<NSString *> *tokens = [NSMutableArray array];
