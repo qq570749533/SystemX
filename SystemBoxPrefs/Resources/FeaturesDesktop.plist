@@ -524,7 +524,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>在桌面图标上滑动打开 Crane 容器切换面板。</string>
+			<string>在桌面图标上下滑打开 Crane 容器切换面板。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -536,31 +536,9 @@
 			<key>key</key>
 			<string>craneSwitchEnabled</string>
 			<key>label</key>
-			<string>滑动图标切换容器</string>
+			<string>下滑图标切换容器</string>
 			<key>systemImage</key>
 			<string>square.stack.3d.up.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>cellClass</key>
-			<string>SBXSliderCell</string>
-			<key>default</key>
-			<real>0.0</real>
-			<key>defaults</key>
-			<string>com.systembox</string>
-			<key>key</key>
-			<string>craneSwipeDirection</string>
-			<key>label</key>
-			<string>滑动方向（0下1上）</string>
-			<key>max</key>
-			<real>1.0</real>
-			<key>min</key>
-			<real>0.0</real>
-			<key>showValue</key>
-			<true/>
-			<key>systemImage</key>
-			<string>arrow.up.arrow.down</string>
 		</dict>
 		<dict>
 			<key>cell</key>
