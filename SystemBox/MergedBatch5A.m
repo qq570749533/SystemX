@@ -447,27 +447,17 @@ static void B5ANotiTapDisableIfBanner(UIView *view) {
         [view.window isKindOfClass:banner])
         inBanner = YES;
     if (!inBanner) return;
-    // 照原版只禁 0.5s 不续期:setFrame 在横幅动画中反复调用,
-    // 每次续禁会让横幅长时间不可交互、系统自动消失被拖住。
-    static char kB5ANotiTapAtKey;
-    NSNumber *lastAt = objc_getAssociatedObject(view, &kB5ANotiTapAtKey);
-    double now = [NSDate timeIntervalSinceReferenceDate];
-    if (lastAt && now - lastAt.doubleValue < 0.5) return;
-    objc_setAssociatedObject(view, &kB5ANotiTapAtKey, @(now),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // 照原版语义:每次 setFrame/didMoveToWindow 命中横幅窗都
+    // 立即禁交互,0.5s 后无条件恢复。不得去重/续期判定:
+    // 横幅呈现动画中系统会重置 userInteractionEnabled,去重后
+    // 首次禁用被系统覆盖、0.5s 内仍可点(防误触无效实锤);
+    // 原版靠动画期反复 setFrame 反复禁用,首个定时器 0.5s
+    // 到期恢复,横幅自动消失不受影响。
     view.userInteractionEnabled = NO;
-    NSNumber *generation =
-        objc_getAssociatedObject(view, &kB5ANotiTapGenerationKey);
-    NSInteger next = generation.integerValue + 1;
-    objc_setAssociatedObject(view, &kB5ANotiTapGenerationKey, @(next),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  (int64_t)(0.5 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        NSNumber *current =
-            objc_getAssociatedObject(view, &kB5ANotiTapGenerationKey);
-        if (current.integerValue == next)
-            view.userInteractionEnabled = YES;
+        view.userInteractionEnabled = YES;
     });
 }
 
