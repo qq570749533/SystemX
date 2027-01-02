@@ -1179,7 +1179,109 @@ static void SBXRegisterSliderCell(void) {
         }
     }
     cell.textLabel.textColor = [UIColor labelColor];
-    cell.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    // 一键全开/全关(首页 sbxAllScope=all、子页 =page):背景卡片缩短
+    // 居中,宽度按图标+文字自适应;其它行(分类/开关等)保持原样。
+    // 原生 textLabel/imageView 位置由 cell 布局管控,改 frame 会被
+    // layoutSubviews 重置,故目标行隐藏原生标签,改用自绘居中内容。
+    static const NSInteger kSBXAllCardTag = 90210;
+    UIView *allCard = [cell.contentView viewWithTag:kSBXAllCardTag];
+    if ([specifier propertyForKey:@"sbxAllScope"]) {
+        NSString *title = [specifier propertyForKey:@"label"] ?: cell.textLabel.text ?: @"";
+        UIFont *font = cell.textLabel.font ?: [UIFont systemFontOfSize:17.0];
+        CGFloat textWidth = ceil([title sizeWithAttributes:
+            @{NSFontAttributeName: font}].width);
+        CGFloat iconWidth = cell.imageView.image ? 24.0 : 0.0;
+        CGFloat contentWidth = iconWidth + (iconWidth ? 8.0 : 0.0) + textWidth;
+        CGFloat maxWidth = tableView.bounds.size.width > 64.0
+            ? tableView.bounds.size.width - 64.0 : contentWidth + 64.0;
+        CGFloat cardWidth = MIN(contentWidth + 64.0, maxWidth);
+        if (!allCard) {
+            allCard = [[UIView alloc] init];
+            allCard.tag = kSBXAllCardTag;
+            allCard.layer.cornerRadius = 10.0;
+            allCard.layer.cornerCurve = kCACornerCurveContinuous;
+            allCard.clipsToBounds = YES;
+            allCard.userInteractionEnabled = NO;
+            UIImageView *iconView = [[UIImageView alloc] init];
+            iconView.tag = 1;
+            iconView.contentMode = UIViewContentModeCenter;
+            [iconView.widthAnchor constraintEqualToConstant:24.0].active = YES;
+            UILabel *titleLabel = [[UILabel alloc] init];
+            titleLabel.tag = 2;
+            UIStackView *stack = [[UIStackView alloc]
+                initWithArrangedSubviews:@[iconView, titleLabel]];
+            stack.tag = 3;
+            stack.axis = UILayoutConstraintAxisHorizontal;
+            stack.alignment = UIStackViewAlignmentCenter;
+            stack.spacing = 8.0;
+            stack.translatesAutoresizingMaskIntoConstraints = NO;
+            [allCard addSubview:stack];
+            [NSLayoutConstraint activateConstraints:@[
+                [stack.centerXAnchor constraintEqualToAnchor:allCard.centerXAnchor],
+                [stack.centerYAnchor constraintEqualToAnchor:allCard.centerYAnchor],
+            ]];
+            [cell.contentView insertSubview:allCard atIndex:0];
+        }
+        allCard.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+        allCard.translatesAutoresizingMaskIntoConstraints = NO;
+        // 只清旧宽度约束(挂在卡片自身),勿动 stack 居中约束
+        for (NSLayoutConstraint *c in [allCard.constraints copy]) {
+            if (c.firstItem == allCard &&
+                c.firstAttribute == NSLayoutAttributeWidth)
+                c.active = NO;
+        }
+        // 卡片约束挂在 contentView 上,先清掉旧的同类约束防复用叠加
+        for (NSLayoutConstraint *c in [cell.contentView.constraints copy]) {
+            if (c.firstItem == allCard || c.secondItem == allCard)
+                c.active = NO;
+        }
+        [NSLayoutConstraint activateConstraints:@[
+            [allCard.centerXAnchor constraintEqualToAnchor:cell.contentView.centerXAnchor],
+            [allCard.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor],
+            [allCard.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor],
+            [allCard.widthAnchor constraintEqualToConstant:cardWidth],
+        ]];
+        UIImageView *iconView = (UIImageView *)[allCard viewWithTag:1];
+        UILabel *titleLabel = (UILabel *)[allCard viewWithTag:2];
+        iconView.image = cell.imageView.image;
+        iconView.tintColor = cell.imageView.tintColor;
+        titleLabel.text = title;
+        titleLabel.font = font;
+        titleLabel.textColor = [UIColor labelColor];
+        iconView.hidden = !cell.imageView.image;
+        cell.textLabel.hidden = YES;
+        cell.imageView.hidden = YES;
+        if (cell.detailTextLabel) cell.detailTextLabel.hidden = YES;
+        cell.backgroundColor = [UIColor clearColor];
+        cell.contentView.backgroundColor = [UIColor clearColor];
+        cell.accessibilityLabel = title;
+        // 点按高亮同样只亮缩短后的卡片,不铺满整行
+        UIView *selected = [[UIView alloc] init];
+        selected.backgroundColor = [UIColor clearColor];
+        UIView *selectedCard = [[UIView alloc] init];
+        selectedCard.backgroundColor = [UIColor systemGray4Color];
+        selectedCard.layer.cornerRadius = 10.0;
+        selectedCard.layer.cornerCurve = kCACornerCurveContinuous;
+        selectedCard.translatesAutoresizingMaskIntoConstraints = NO;
+        [selected addSubview:selectedCard];
+        [NSLayoutConstraint activateConstraints:@[
+            [selectedCard.centerXAnchor constraintEqualToAnchor:selected.centerXAnchor],
+            [selectedCard.topAnchor constraintEqualToAnchor:selected.topAnchor],
+            [selectedCard.bottomAnchor constraintEqualToAnchor:selected.bottomAnchor],
+            [selectedCard.widthAnchor constraintEqualToConstant:cardWidth],
+        ]];
+        cell.selectedBackgroundView = selected;
+    } else {
+        // 复用恢复:非一键行去掉缩短卡片,还原原生标签与整行背景
+        [allCard removeFromSuperview];
+        cell.textLabel.hidden = NO;
+        cell.imageView.hidden = NO;
+        if (cell.detailTextLabel) cell.detailTextLabel.hidden = NO;
+        cell.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+        cell.contentView.backgroundColor = [UIColor clearColor];
+        cell.selectedBackgroundView = nil;
+        cell.accessibilityLabel = nil;
+    }
     return cell;
 }
 
