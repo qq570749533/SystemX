@@ -790,9 +790,11 @@ static void B5CRefreshCraneGestures(void);
                 // 逐个试 prefs root,打不开退到 Crane 主页。
                 NSArray<NSString *> *urls = @[
                     [NSString stringWithFormat:
+                        @"prefs:root=Crane&path=Applications/%@", bid],
+                    [NSString stringWithFormat:
+                        @"prefs:root=Tweaks&path=Crane/Applications/%@", bid],
+                    [NSString stringWithFormat:
                         @"prefs:root=Crane&path=%@", bid],
-                    @"prefs:root=Crane",
-                    @"prefs:root=Tweaks&path=Crane",
                 ];
                 // prefs: 私有 scheme canOpenURL 在 SpringBoard
                 // 可能恒 NO,不能靠它筛选:直接 openURL,

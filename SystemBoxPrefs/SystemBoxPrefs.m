@@ -908,7 +908,23 @@ static void SBXSliderLayout(id self, SEL _cmd) {
 // return 且永不重试,SBXSliderCell 不存在 -> 设置回退原生
 // PSSliderCell,layout/tick 挂载永不发生(无声无触感+数值切)。
 // 改为可重入注册,控制器建 specifiers 前再补一次。
+static IMP sbxSliderOrigSetValue = NULL;
+static void SBXSliderSetValue(id self, SEL _cmd, float value) {
+    if (sbxSliderOrigSetValue)
+        ((void (*)(id, SEL, float))sbxSliderOrigSetValue)(self, _cmd, value);
+    // 直接钩 setValue::target/pan 都可能被 PSSliderCell 清掉或
+    // 取消,值变化本身必经这里,tick 不再依赖派发链。
+    if (objc_getAssociatedObject(self, kSBXSliderTickKey))
+        [[SBXSliderTickTarget shared] sliderChanged:(UISlider *)self];
+}
 static void SBXRegisterSliderCell(void) {
+    if (!sbxSliderOrigSetValue) {
+        Method sm = class_getInstanceMethod([UISlider class], @selector(setValue:));
+        if (sm) {
+            sbxSliderOrigSetValue = method_getImplementation(sm);
+            method_setImplementation(sm, (IMP)SBXSliderSetValue);
+        }
+    }
     if (objc_getClass("SBXSliderCell")) return;
     Class superCls = objc_getClass("PSSliderCell");
     if (!superCls) return;
