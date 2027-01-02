@@ -8,10 +8,17 @@ iOS 16 越狱插件（RootHide arm64e），逆向重构并持续精简/合并扩
 - `SystemBox/Tweak.x` 主插件：SpringBoard/Preferences/相册核心功能、
   亮度三滑条、PiP、5Gᴀ、内部存储等
 - `SystemBox/RingVolume.m` + `RingVolumeRingerSliderView.m` 铃声音量
-- `SystemBox/KBDefault.m` / `SystemBox/OledKeyboard.m` /
-  `SystemBox/InternalStorageSettings_CN.m` 已并入主 dylib（包内只剩
-  1 个 dylib；主 dylib 无私有类直接引用、非 UIKit 框架弱链，
-  CI 断言防回归）第三方输入法优先 / OLED 纯黑键盘 / 内部存储设置
+- 拆分第一阶段（按注入进程拆 dylib，同进程功能不重叠）：
+  `SystemBox` 只注入 SpringBoard；`SystemBoxApps` 只 UIKit/TextInput
+  （键盘/OLED/LeftPan/BoardSwipe/KeyBar/通用项，微信/QQ/抖音族不装）；
+  `SystemBoxWeChat` 只微信（静音五 C 函数+WXNoInterrupt）；
+  `SystemBoxTikTok` 只 musically 去创建按钮；`SystemBoxCamera` 只相机；
+  `SystemBoxPhotos` 只相册；`SystemBoxRecord` 只 replayd；
+  `SystemBoxLegacy` 只明确进程（Preferences/Safari/AppStore/系统应用/
+  服务/appstored/mobiletimerd，Swift 只在此）；`SystemBoxBeam` 只
+  mediaserverd。公共门控核心 `SystemBoxCommon.m` 静态编入每份，
+  各 dylib 自有入口 `SystemBoxEntry.m`，偏好域名/key/默认值不变。
+  无私有类直接引用、非 UIKit 框架弱链，CI 断言防回归。
 - `SystemBox/SafariDownloadClear.m` Safari 下载清除
 - `SystemBox/AutoLockSchedule.m` 定时自动锁定（只走 ManagedConfiguration，
   绝不写 `SBDontLockEver=YES`）

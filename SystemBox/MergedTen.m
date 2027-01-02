@@ -903,43 +903,33 @@ static void MTInstallRecordSB(void) {
 static void MTInstallAll(void) {
     if (SBXIsGuardedFamily()) return;
     NSString *bundleID = [NSBundle mainBundle].bundleIdentifier;
-    // chronod/WidgetRenderer 无分享菜单与文本光标,不装本文件模块
     if ([bundleID containsString:@"chronod"] ||
         [bundleID containsString:@"WidgetRenderer"]) return;
-    // 分享去投送/光标丝滑原版 UIKit 全进程注入,不分进程(相册/文件/设置等也要)
+#if defined(SBX_ROLE_APPS)
+    // 分享去投送/光标丝滑原版 UIKit 全进程注入,由 Apps 统一装
     MTInstallShare();
     MTInstallSilk();
-    if ([bundleID isEqualToString:@"com.apple.springboard"]) {
-        MTInstallRecordSB();
-        return;
-    }
+#elif defined(SBX_ROLE_LEGACY)
     if ([bundleID isEqualToString:@"com.apple.Preferences"]) {
         MTInstallBatman();
         MTInstallKeepMyJB();
-        MTInstallSilk();
-        return;
-    }
-    if ([bundleID isEqualToString:@"com.apple.DocumentsApp"]) {
+    } else if ([bundleID isEqualToString:@"com.apple.DocumentsApp"]) {
         MTInstallFBOS();
-        return;
-    }
-    if ([bundleID isEqualToString:@"com.apple.AppStore"] ||
+    } else if ([bundleID isEqualToString:@"com.apple.AppStore"] ||
         [bundleID isEqualToString:@"com.apple.AppStore.ProductPageExtension"] ||
         [bundleID isEqualToString:@"com.apple.AppStore.SubscribePageExtension"]) {
         MTInstallAppStore();
-        return;
     }
-    if ([bundleID isEqualToString:@"com.apple.camera"] ||
-        [bundleID isEqualToString:@"com.apple.mobiletimer"] ||
-        [bundleID isEqualToString:@"com.apple.mobileslideshow"]) {
-        return; // 相机/时钟在 MergedTen2.m,相册不装本文件模块
-    }
-    NSString *bundlePath = [NSBundle mainBundle].bundlePath;
-    if (!bundleID.length || (![bundlePath hasSuffix:@".app"] &&
-        ![bundlePath hasSuffix:@".appex"])) return;
+#else
+    if ([bundleID isEqualToString:@"com.apple.springboard"])
+        MTInstallRecordSB();
+#endif
 }
 static void MTImageAdded(const struct mach_header *header, intptr_t slide) {
     (void)header; (void)slide;
+#if !defined(SBX_ROLE_APPS)
+    return; // 分享/光标只由 Apps 装,防同进程双装
+#endif
     if (mtShareInstalled && mtShareEditInstalled && mtSilkInstalled) return;
     // 先查目标类是否已出现再 dispatch,避免每个镜像加载都排主队列任务
     BOOL needShare = !mtShareInstalled &&

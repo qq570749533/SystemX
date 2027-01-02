@@ -991,7 +991,11 @@ static NSString *FStoreFindAdamID(id root, NSInteger depth,
 }
 // Swift Mirror 提取器(StoreAdamID.swift,与原版同机制):
 // ObjC ivar 递归读不到 Swift struct AdamId 字段,是此前无效主因。
+#if defined(SBX_ROLE_LEGACY)
 extern long long SBXStoreAdamID(void *obj);
+#else
+static long long SBXStoreAdamID(void *obj) { (void)obj; return 0; }
+#endif
 static NSString *FStoreAdamIDForCell(UIView *cell) {
     long long swiftAdam = SBXStoreAdamID((__bridge void *)cell);
     if (FStorePlausibleAdam(swiftAdam))
@@ -1695,7 +1699,10 @@ void MMInstallBatch5F(void) {
     // 各 install 自行按进程分流与幂等;开关关时 hook 只走原 IMP
     // 并恢复已改状态(PopOut 隐窗/HUD,
     // StoreID 主动移除行,Zone 回原 selected/glyph)。
-    FInstallPopOut();
+#if defined(SBX_ROLE_LEGACY)
     FInstallStoreID();
+#else
+    FInstallPopOut();
     FInstallZone();
+#endif
 }

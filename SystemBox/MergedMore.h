@@ -23,6 +23,10 @@ double MMNumberOr(NSString *key, double fallback);
 // (弱符号,存在才调)。首次调用还会异步补一次 install,供
 // MergedMore2/3 无独立 ctor 时也能装上;各 install 须自行幂等。
 void MMGateInit(void);
+void SBXSetInstallCallback(void (*cb)(void));
+extern BOOL mmAutoScrollOn;
+extern BOOL mmMoreLinesOn;
+void MMInstallMergedMore(void);
 // 强制重读偏好文件/notify gate 并清缓存(防通知丢失后缓存锁死)。
 void MMGateReload(void);
 // own 方法换 IMP,继承方法 class_addMethod 覆盖,不碰父类(仿

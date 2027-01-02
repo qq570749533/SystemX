@@ -2782,11 +2782,14 @@ void MMInstallBatch5D(void) {
         B5DInstallWXWeChat(); // 微信只装 WX(开才装),appex 内 return
         return;
     }
+#if defined(SBX_ROLE_MAIN)
+    B5DInstallGradient();
+    B5DInstallWXSpringBoard();
+#elif defined(SBX_ROLE_LEGACY)
     B5DInstallGradient();
     B5DInstallStayPutCore();
     B5DInstallStayPutUI();
-    B5DInstallWXWeChat();
-    B5DInstallWXSpringBoard();
+#endif
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         for (NSNumber *delay in @[ @0.5, @2, @5 ])

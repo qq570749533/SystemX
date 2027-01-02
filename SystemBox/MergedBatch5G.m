@@ -1278,10 +1278,15 @@ void MMInstallBatch5G(void) {
         return;
     }
     if (SBXIsGuardedFamily()) return; // musically appex 等
+#if defined(SBX_ROLE_TIKTOK)
+    return;
+#elif defined(SBX_ROLE_APPS)
+    MMGateInit();
+    @try { MM5GInstallBoardSwipe(); } @catch (__unused NSException *e) {}
+#else
     MMGateInit();
     // AppLock第一且四子项各自隔离:前置子项抛异常不再整批跳过
     @try { MM5GInstallAppLock(); } @catch (__unused NSException *e) {}
-    @try { MM5GInstallBoardSwipe(); } @catch (__unused NSException *e) {}
     @try { MM5GInstallPassBy(); } @catch (__unused NSException *e) {}
-    @try { MM5GInstallTikTok(); } @catch (__unused NSException *e) {}
+#endif
 }

@@ -2138,13 +2138,18 @@ void MMInstallMore3(void) {
             [processName containsString:@"WidgetRenderer"];
         BOOL isApp = [[NSBundle mainBundle].bundlePath hasSuffix:@".app"];
 
+#if defined(SBX_ROLE_PHOTOS)
         if ([bundleID isEqualToString:@"com.apple.mobileslideshow"])
             MM3InstallSlideshow();
+#elif defined(SBX_ROLE_LEGACY)
         if ([bundleID isEqualToString:@"com.apple.mobilenotes"])
             MM3InstallNotes();
-        if (mm3IsSpringBoard) MM3InstallWidgetSpringBoard();
         if (mm3IsRenderer) MM3InstallWidgetRenderer();
+#elif defined(SBX_ROLE_APPS)
         if (mm3IsSpringBoard || isApp) MM3InstallSwipe();
+#else
+        if (mm3IsSpringBoard) MM3InstallWidgetSpringBoard();
+#endif
     }
 }
 

@@ -3796,38 +3796,17 @@ static void MM2InstallResumeRec(void) {
 // 故开关切换无需重装。
 void MMInstallMore2(void) {
     if (SBXIsBlockedFamily()) return;
-    if (SBXIsWeChatFamily() &&
-        ![MMBundleID() isEqualToString:@"com.tencent.xin"]) return;
     NSString *bundleID = MMBundleID() ?: [NSBundle mainBundle].bundleIdentifier;
-    if ([bundleID isEqualToString:@"com.apple.springboard"]) {
-        MM2InstallTVLock();
-        // 静音只靠相机/微信进程内钩,关开关即恢复。
-    } else if ([bundleID isEqualToString:@"com.apple.camera"]) {
+#if defined(SBX_ROLE_WECHAT)
+    if ([bundleID isEqualToString:@"com.tencent.xin"])
+        MM2InstallWeChatMute(); // 微信只装 AudioServices 静音
+#elif defined(SBX_ROLE_CAMERA)
+    if ([bundleID isEqualToString:@"com.apple.camera"]) {
         MM2InstallCamera();
         MM2InstallResumeRec();
-    } else if ([bundleID isEqualToString:@"com.tencent.xin"]) {
-        MM2InstallWeChatMute(); // 微信只装 AudioServices 静音
     }
-}
-
-__attribute__((constructor)) static void MM2Init(void) {
-    // 微信静音由 MMInit 微信轻路径统一装,此处不重复/不重试
-    if (SBXIsGuardedFamily()) return;
-    if ([[NSProcessInfo processInfo].processName isEqualToString:@"replayd"]) return;
-    @autoreleasepool {
-        MMGateInit();
-        NSString *bundleID = MMBundleID()
-            ?: [NSBundle mainBundle].bundleIdentifier;
-        if (![bundleID isEqualToString:@"com.apple.springboard"] &&
-            ![bundleID isEqualToString:@"com.apple.camera"] &&
-            ![bundleID isEqualToString:@"com.tencent.xin"])
-            return;
-        MMInstallMore2();
-        // 私有类可能晚于 ctor 加载:延迟重试补装(已装段幂等跳过)。
-        for (NSNumber *delay in @[@0.5, @2.0, @5.0]) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
-                dispatch_get_main_queue(), ^{ MMInstallMore2(); });
-        }
-    }
+#else
+    if ([bundleID isEqualToString:@"com.apple.springboard"])
+        MM2InstallTVLock();
+#endif
 }

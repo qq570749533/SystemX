@@ -1238,10 +1238,15 @@ void MMInstallBatch3(void) {
     if (SBXIsGuardedFamily()) return;
     // 幂等:各 install 内部 swizzle/observer 均防重;gate 关时 hook
     // 仍装但走原逻辑(AppBadge 移除胶囊/滑动关闭恢复),以便热开关。
+#if defined(SBX_ROLE_APPS)
     B3InstallAppBadge();
-    B3InstallExactNotifications();
+#elif defined(SBX_ROLE_LEGACY)
     B3InstallExactAlarms();
     B3InstallSwipeAway();
+#else
+    B3InstallExactNotifications();
+    B3InstallSwipeAway();
+#endif
 }
 
 void MMInstallBatch3Ctor(void) {

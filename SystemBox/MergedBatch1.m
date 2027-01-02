@@ -1201,9 +1201,12 @@ static void B1InstallNGC(void) {
 void MMInstallBatch1(void) {
     if (SBXIsGuardedFamily()) return;
     MMGateInit();
-    B1InstallTouch();
+#if defined(SBX_ROLE_APPS)
     B1InstallStatusBar();
+#else
+    B1InstallTouch();
     B1InstallNGC();
+#endif
 }
 void MMInstallBatch1Ctor(void) {
     if (SBXIsGuardedFamily()) return;

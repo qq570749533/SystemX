@@ -1,37 +1,7 @@
 {
 	Filter = {
 		Bundles = (
-			"com.apple.springboard",
-			"com.apple.Preferences",
-			"com.apple.mobileslideshow",
-			"com.apple.mobilephone",
-			"com.apple.MobileSMS",
-			"com.apple.UIKit",
-			"com.apple.TextInput",
-			"com.apple.mobilesafari",
-			"com.apple.AppStore",
-			"com.apple.AppStore.ProductPageExtension",
-			"com.apple.AppStore.SubscribePageExtension",
-			"com.apple.DocumentsApp",
-			"com.apple.camera",
-			"com.tencent.xin",
-			"com.apple.mobiletimer",
-			"com.apple.mobilenotes",
-			"com.apple.chronod",
-			"com.apple.chrono.WidgetRenderer-Default",
-			"com.apple.chrono.WidgetRenderer-CarPlay",
-			"com.apple.MediaRemoteUI",
-			"org.coolstar.SileoStore",
-			"com.apple.SiriViewService",
-			"com.apple.siri.SystemUI",
-			"com.apple.SiriUI",
-			"com.zhiliaoapp.musically",
-			"com.ss.iphone.ugc.Ame"
-		);
-		Executables = (
-			"replayd",
-			"appstored",
-			"mobiletimerd"
+			"com.apple.springboard"
 		);
 	};
 }

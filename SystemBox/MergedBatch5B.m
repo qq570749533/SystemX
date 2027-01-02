@@ -1894,10 +1894,13 @@ void MMInstallBatch5B(void) {
     // (此前靠分流不调用,此处明示防其它入口误装)。
     if (SBXIsGuardedFamily()) return;
     MMGateInit();
+#if defined(SBX_ROLE_LEGACY)
+    MM5BInstallChoicyPatch();
+#else
     MM5BInstallKeyBar();
     MM5BInstallLeftPan();
-    MM5BInstallChoicyPatch();
     MM5BSweepKeyboardViews();
+#endif
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         [[NSNotificationCenter defaultCenter]
