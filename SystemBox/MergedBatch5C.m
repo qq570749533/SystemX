@@ -34,6 +34,7 @@
 void MMInstallBatch5C(void);
 
 static NSString *const kB5CCrane = @"craneSwitchEnabled";
+static NSString *const kB5CCraneAutoLaunch = @"craneAutoLaunchEnabled";
 static NSString *const kB5CGitFari = @"gitFariEnabled";
 static NSString *const kB5CAnim = @"animationSpeedEnabled";
 static NSString *const kB5CAnimCoeff = @"animationSpeedCoefficient";
@@ -188,8 +189,8 @@ static void B5CWriteSystemBoxPref(NSString *key, id value) {
 // 映射 SystemBox 键,面板开关写回并 post prefschanged;默认关时
 // 不挂/摘除手势(requireFail 关系随手势摘除失效)。
 
-// 切换后自动打开:开关已删,行为保持原版默认开。
-static BOOL B5CCraneAutoLaunch(void) { return YES; }
+// 切换后自动打开:面板/设置页开关加回,默认开(MMOn 缺键=开)。
+static BOOL B5CCraneAutoLaunch(void) { return MMOn(kB5CCraneAutoLaunch); }
 static id B5CCraneManager(void) {
     Class cls = objc_getClass("CraneManager");
     if (!cls) { // 原版硬链 libcrane;合并版动态加载候选路径
@@ -406,6 +407,7 @@ static void B5CCraneLaunch(NSString *bid, UIView *iconView) {
 @property (nonatomic, strong) UIButton *settingsButton;
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UISwitch *swipeDownSwitch;
+@property (nonatomic, strong) UISwitch *autoLaunchSwitch;
 @property (nonatomic, strong) NSLayoutConstraint *contentHeightConstraint;
 @property (nonatomic, assign) double listHeight;
 @property (nonatomic, assign) BOOL isSwitching;
@@ -552,6 +554,9 @@ static void B5CRefreshCraneGestures(void);
     [content addSubview:settingsView];
     self.swipeDownSwitch = [self addSettingsRowWithTitle:@"向下滑动图标"
         index:0 action:@selector(swipeDownSwitchChanged:)];
+    self.autoLaunchSwitch = [self
+        addSettingsRowWithTitle:@"切换后自动打开应用"
+        index:1 action:@selector(autoLaunchSwitchChanged:)];
     [self reloadSettingsSwitchesAnimated:NO];
     self.listHeight = fmin(self.containerIdentifiers.count *
                            table.rowHeight, 400);
@@ -610,6 +615,8 @@ static void B5CRefreshCraneGestures(void);
 - (void)reloadSettingsSwitchesAnimated:(BOOL)animated {
     [self.swipeDownSwitch setOn:MMOnDefaultOff(kB5CCrane)
                        animated:animated];
+    [self.autoLaunchSwitch setOn:B5CCraneAutoLaunch()
+                        animated:animated];
 }
 - (void)presentAnimated {
     [self layoutIfNeeded];
@@ -650,7 +657,7 @@ static void B5CRefreshCraneGestures(void);
     self.settingsView.hidden = !self.isShowingSettings;
     [self reloadSettingsSwitchesAnimated:NO];
     self.contentHeightConstraint.constant =
-        self.isShowingSettings ? 68 : self.listHeight;
+        self.isShowingSettings ? 120 : self.listHeight;
     [UIView animateWithDuration:0.25 delay:0
         usingSpringWithDamping:0.9 initialSpringVelocity:0.3
         options:UIViewAnimationOptionCurveEaseOut
@@ -659,6 +666,9 @@ static void B5CRefreshCraneGestures(void);
 - (void)swipeDownSwitchChanged:(UISwitch *)sender {
     B5CWriteSystemBoxPref(kB5CCrane, @(sender.isOn));
     B5CRefreshCraneGestures();
+}
+- (void)autoLaunchSwitchChanged:(UISwitch *)sender {
+    B5CWriteSystemBoxPref(kB5CCraneAutoLaunch, @(sender.isOn));
 }
 - (NSInteger)tableView:(UITableView *)tableView
     numberOfRowsInSection:(NSInteger)section {
@@ -1752,12 +1762,8 @@ static NSDictionary *B5CReveriePrefs(void) {
             break;
         }
     }
-    // 系统增强设置页汉化项覆盖(Reverie 全部功能)
-    prefs[@"canFastCharge"] = @(MMOn(@"reverieFastChargeEnabled"));
-    prefs[@"sleepLevel"] =
-        @((NSInteger)MMNumberOr(@"reverieSleepLevel", 7));
-    prefs[@"wakeLevel"] =
-        @((NSInteger)MMNumberOr(@"reverieWakeLevel", 20));
+    // 休眠快速充电整项已删:canFastCharge/sleepLevel/wakeLevel
+    // 只认原版 lilliana.reverie 偏好与默认(开/7/20)。
     return prefs;
 }
 static void *B5CIOKitFn(const char *name) {
