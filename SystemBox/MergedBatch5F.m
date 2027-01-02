@@ -787,12 +787,10 @@ static void FStoreShowCopyFeedback(UIView *anchorView);
     _captionLabel.text = @"Bundle ID";
     _captionLabel.textColor = [UIColor secondaryLabelColor];
     _captionLabel.numberOfLines = 1;
-    _captionLabel.textAlignment = NSTextAlignmentRight;
     _valueLabel = [[UILabel alloc] init];
     _valueLabel.textColor = [UIColor labelColor];
     _valueLabel.numberOfLines = 1;
     _valueLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
-    _valueLabel.textAlignment = NSTextAlignmentRight;
     [self addSubview:_captionLabel];
     [self addSubview:_valueLabel];
     self.isAccessibilityElement = YES;
@@ -1205,8 +1203,7 @@ static CGRect FStoreRowFrame(UIView *cell, UIView *content,
             CGRect r = [(UIView *)btn
                 convertRect:[(UIView *)btn bounds] toView:content];
             if (r.size.width > 0) {
-                x = MAX(margins.left,
-                        CGRectGetMaxX(r) - width);
+                x = CGRectGetMinX(r); // 只在下载图标下面,不右移
                 CGFloat below = CGRectGetMaxY(r) + 4;
                 if (below + rowHeight <=
                     content.bounds.size.height + 1)
