@@ -1894,7 +1894,7 @@ void MMInstallBatch5B(void) {
     // (此前靠分流不调用,此处明示防其它入口误装)。
     if (SBXIsGuardedFamily()) return;
     MMGateInit();
-#if defined(SBX_ROLE_LEGACY)
+#if defined(SBX_ROLE_PREFS)
     MM5BInstallChoicyPatch();
 #else
     MM5BInstallKeyBar();

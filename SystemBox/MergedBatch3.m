@@ -1240,7 +1240,7 @@ void MMInstallBatch3(void) {
     // 仍装但走原逻辑(AppBadge 移除胶囊/滑动关闭恢复),以便热开关。
 #if defined(SBX_ROLE_APPS)
     B3InstallAppBadge();
-#elif defined(SBX_ROLE_LEGACY)
+#elif defined(SBX_ROLE_SYSAPPS)
     B3InstallExactAlarms();
     B3InstallSwipeAway();
 #else

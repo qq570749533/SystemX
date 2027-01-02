@@ -1,6 +1,6 @@
 // SystemBoxEntry:拆分第一阶段各 dylib 自有入口。
 // 编译时以 -DSBX_ROLE_<X> 区分角色;每个 dylib 只装自己那份功能,
-// 同进程多 dylib(主+Apps、专用+Apps、Legacy+Apps)功能不重叠。
+// 同进程多 dylib(主+Apps、专用+Apps、Prefs/Store/SystemApps/Services+Apps)功能不重叠。
 // 微信/TikTok 不走 MMGateInit 全量门控,只读单键 gate(防卡死)。
 #import "MergedMore.h"
 #import <UIKit/UIKit.h>
@@ -49,19 +49,44 @@ static void SBXInstallRole(void) {
     SBXSafe(MMInstallMergedMore);
     SBXSafe(MMInstallMore3);
 }
-#elif defined(SBX_ROLE_LEGACY)
+#elif defined(SBX_ROLE_PREFS)
+// 只注入 Preferences:内部存储/存储页、隐藏序列号、设置电源菜单、
+// Choicy 置顶、隐藏电池维修提示设置侧、铃声试听渐强、PassBy 设置侧。
 static void SBXInstallRole(void) {
     if (SBXIsGuardedFamily()) return;
     SBXSafe(MMInstallMergedMore);
+    SBXSafe(MMInstallBatch4);
+    SBXSafe(MMInstallBatch5B);
+    SBXSafe(MMInstallBatch5D);
+    SBXSafe(MMInstallBatch5E);
+}
+#elif defined(SBX_ROLE_STORE)
+// 只注入 AppStore+扩展/appstored:去广告(Ten ctor)、应用标识、StayPut。
+// Swift 只在此 dylib。
+static void SBXInstallRole(void) {
+    if (SBXIsGuardedFamily()) return;
+    SBXSafe(MMInstallBatch5D);
+    SBXSafe(MMInstallBatch5F);
+}
+#elif defined(SBX_ROLE_SYSAPPS)
+// 只注入明确系统应用:Safari 下载清除/GitHub 修复、时钟闹钟搜索/
+// ExactTime/强制震动(mobiletimerd)、备忘录只读、Sileo 头像、
+// MediaRemoteUI 滑动关闭、Documents 仅浏览、电话/短信(保留过滤)。
+static void SBXInstallRole(void) {
+    if (SBXIsGuardedFamily()) return;
     SBXSafe(MMInstallMore3);
     SBXSafe(MMInstallBatch3);
     SBXSafe(MMInstallBatch4);
     SBXSafe(MMInstallBatch5A);
-    SBXSafe(MMInstallBatch5B);
     SBXSafe(MMInstallBatch5C);
     SBXSafe(MMInstallBatch5D);
+}
+#elif defined(SBX_ROLE_SERVICES)
+// 只注入 chronod/WidgetRenderer/Siri 服务:透明小组件渲染侧、Siri 边缘发光。
+static void SBXInstallRole(void) {
+    if (SBXIsGuardedFamily()) return;
+    SBXSafe(MMInstallMore3);
     SBXSafe(MMInstallBatch5E);
-    SBXSafe(MMInstallBatch5F);
 }
 #endif
 
@@ -122,7 +147,7 @@ __attribute__((constructor)) static void SBXEntryInit(void) {
 }
 #else
 __attribute__((constructor)) static void SBXEntryInit(void) {
-#if defined(SBX_ROLE_APPS) || defined(SBX_ROLE_LEGACY)
+#if defined(SBX_ROLE_APPS) || defined(SBX_ROLE_PREFS) || defined(SBX_ROLE_STORE) || defined(SBX_ROLE_SYSAPPS) || defined(SBX_ROLE_SERVICES)
     if (SBXIsGuardedFamily()) return;
     if ([[NSProcessInfo processInfo].processName
             isEqualToString:@"replayd"]) return;

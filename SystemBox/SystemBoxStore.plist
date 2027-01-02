@@ -1,0 +1,12 @@
+{
+	Filter = {
+		Bundles = (
+			"com.apple.AppStore",
+			"com.apple.AppStore.ProductPageExtension",
+			"com.apple.AppStore.SubscribePageExtension"
+		);
+		Executables = (
+			"appstored"
+		);
+	};
+}

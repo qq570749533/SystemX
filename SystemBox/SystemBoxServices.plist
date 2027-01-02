@@ -1,0 +1,12 @@
+{
+	Filter = {
+		Bundles = (
+			"com.apple.chronod",
+			"com.apple.chrono.WidgetRenderer-Default",
+			"com.apple.chrono.WidgetRenderer-CarPlay",
+			"com.apple.SiriViewService",
+			"com.apple.siri.SystemUI",
+			"com.apple.SiriUI"
+		);
+	};
+}

@@ -2141,9 +2141,10 @@ void MMInstallMore3(void) {
 #if defined(SBX_ROLE_PHOTOS)
         if ([bundleID isEqualToString:@"com.apple.mobileslideshow"])
             MM3InstallSlideshow();
-#elif defined(SBX_ROLE_LEGACY)
+#elif defined(SBX_ROLE_SYSAPPS)
         if ([bundleID isEqualToString:@"com.apple.mobilenotes"])
             MM3InstallNotes();
+#elif defined(SBX_ROLE_SERVICES)
         if (mm3IsRenderer) MM3InstallWidgetRenderer();
 #elif defined(SBX_ROLE_APPS)
         if (mm3IsSpringBoard || isApp) MM3InstallSwipe();

@@ -1990,7 +1990,7 @@ void MMInstallBatch5E(void) {
         });
         return;
     }
-#if defined(SBX_ROLE_LEGACY)
+#if defined(SBX_ROLE_PREFS)
     @try { MM5EInstallHideSerial(); } @catch (NSException *e) {}
 #endif
     @try { MM5EInstallLiquidSiri(); } @catch (NSException *e) {}

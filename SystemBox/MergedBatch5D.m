@@ -2785,7 +2785,7 @@ void MMInstallBatch5D(void) {
 #if defined(SBX_ROLE_MAIN)
     B5DInstallGradient();
     B5DInstallWXSpringBoard();
-#elif defined(SBX_ROLE_LEGACY)
+#elif defined(SBX_ROLE_PREFS) || defined(SBX_ROLE_SYSAPPS) || defined(SBX_ROLE_STORE)
     B5DInstallGradient();
     B5DInstallStayPutCore();
     B5DInstallStayPutUI();

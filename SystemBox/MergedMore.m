@@ -1549,7 +1549,7 @@ void MMInstallMergedMore(void) {
 #elif defined(SBX_ROLE_PHOTOS)
     if ([MMBundleID() isEqualToString:@"com.apple.mobileslideshow"])
         MMInstallAVPiP();
-#elif defined(SBX_ROLE_LEGACY)
+#elif defined(SBX_ROLE_PREFS)
     if ([MMBundleID() isEqualToString:@"com.apple.Preferences"])
         MMInstallStorage();
 #endif

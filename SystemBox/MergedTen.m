@@ -909,7 +909,7 @@ static void MTInstallAll(void) {
     // 分享去投送/光标丝滑原版 UIKit 全进程注入,由 Apps 统一装
     MTInstallShare();
     MTInstallSilk();
-#elif defined(SBX_ROLE_LEGACY)
+#elif defined(SBX_ROLE_PREFS) || defined(SBX_ROLE_SYSAPPS) || defined(SBX_ROLE_STORE)
     if ([bundleID isEqualToString:@"com.apple.Preferences"]) {
         MTInstallBatman();
         MTInstallKeepMyJB();

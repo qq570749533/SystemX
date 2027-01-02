@@ -9,11 +9,12 @@ mkdir -p build/gen build/root/Library/MobileSubstrate/DynamicLibraries \
   build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle
 cp -R layout/Library/. build/root/Library/
 
-# 拆分第一阶段:按注入进程拆 dylib,同进程功能不重叠。
+# 拆分第二阶段:按注入进程拆 dylib,同进程功能不重叠。
 # 主 SystemBox 只注入 SpringBoard;Apps 只 UIKit/TextInput(通用键盘/
 # 手势/电池/AppBadge,守卫家族构造第一步返回);WeChat/TikTok/Camera/
-# Photos/Record 专用;Legacy 只写明确进程(Preferences/Safari/AppStore/
-# 系统应用/服务/appstored/mobiletimerd);Beam 保持独立。
+# Photos/Record 专用;第一阶段 Legacy 再拆 Preferences/Store(Swift 只
+# 在此)/SystemApps(明确系统应用+mobiletimerd)/Services(chronod/
+# WidgetRenderer/Siri 服务);Beam 保持独立。共 12 个 dylib。
 # 公共门控/swizzle 核心 SystemBoxCommon.m 静态编入每份(隐藏符号),
 # 不新增公共 dylib。混合文件按角色编译多份,安装入口按角色分流,
 # 自有 ObjC 类名按角色后缀改名,防同进程重复注册。
@@ -21,7 +22,7 @@ SBX_CLASSES="B1BadgeView B1TouchRootVC B1TouchWindow B5CWeakBox B5DGradientRamp 
 perl "$LOGOS" SystemBox/Tweak.x > build/gen/Tweak.mm
 test -s build/gen/Tweak.mm
 clang -arch arm64e -isysroot "$SDK" -miphoneos-version-min=16.0 -O2 -Ivendor -c vendor/fishhook/fishhook.c -o build/gen/fishhook.o
-# StoreID Swift 只进 Legacy(AppStore),主/Apps/专用 dylib 不再带 Swift。
+# StoreID Swift 只进 Store(AppStore),其余 dylib 不带 Swift。
 SWIFT_SDK="$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null || echo "$SDK")"
 test -d "$SWIFT_SDK" || SWIFT_SDK="$SDK"
 xcrun swiftc -emit-object -O -target arm64e-apple-ios16.0 -sdk "$SWIFT_SDK" \
@@ -83,18 +84,29 @@ build_role SystemBoxPhotos PHOTOS Pho \
   -x objective-c++ build/gen/Tweak.mm \
   -x objective-c SystemBox/MergedMore.m SystemBox/MergedMore3.m $FW
 # shellcheck disable=SC2086
-build_role SystemBoxLegacy LEGACY Leg \
-  -x objective-c++ SystemBox/SafariDownloadClear.m \
+build_role SystemBoxPreferences PREFS Pref \
   -x objective-c SystemBox/InternalStorageSettings_CN.m \
-    SystemBox/MergedMore.m SystemBox/MergedMore3.m \
-    SystemBox/MergedTen.m SystemBox/MergedTen2.m \
-    SystemBox/MergedBatch3.m SystemBox/MergedBatch4.m \
-    SystemBox/MergedBatch5A.m SystemBox/MergedBatch5B.m \
-    SystemBox/MergedBatch5C.m SystemBox/MergedBatch5D.m \
-    SystemBox/MergedBatch5E.m SystemBox/MergedBatch5F.m \
+    SystemBox/MergedMore.m SystemBox/MergedTen.m \
+    SystemBox/MergedBatch4.m SystemBox/MergedBatch5B.m \
+    SystemBox/MergedBatch5D.m SystemBox/MergedBatch5E.m \
     SystemBox/MergedBatteryFaceDown.m \
-  -x none build/gen/fishhook.o build/gen/StoreAdamID.o \
+  -x none build/gen/fishhook.o $FW
+# shellcheck disable=SC2086
+build_role SystemBoxStore STORE Store \
+  -x objective-c SystemBox/MergedTen.m \
+    SystemBox/MergedBatch5D.m SystemBox/MergedBatch5F.m \
+  -x none build/gen/StoreAdamID.o \
   -L"$SWIFT_SDK/usr/lib/swift" -lswiftCore $FW
+# shellcheck disable=SC2086
+build_role SystemBoxSystemApps SYSAPPS Sys \
+  -x objective-c++ SystemBox/SafariDownloadClear.m \
+  -x objective-c SystemBox/MergedMore3.m SystemBox/MergedTen.m \
+    SystemBox/MergedTen2.m SystemBox/MergedBatch3.m \
+    SystemBox/MergedBatch4.m SystemBox/MergedBatch5A.m \
+    SystemBox/MergedBatch5C.m SystemBox/MergedBatch5D.m $FW
+# shellcheck disable=SC2086
+build_role SystemBoxServices SERVICES Svc \
+  -x objective-c SystemBox/MergedMore3.m SystemBox/MergedBatch5E.m $FW
 # Record:replayd 专用,Foundation only,不带公共核心/入口
 # shellcheck disable=SC2086
 clang $CFLAGS -fvisibility=hidden -dynamiclib \
@@ -233,11 +245,14 @@ for bin in build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib; do
   priv=$(nm -u "$bin" 2>/dev/null | grep -E '_OBJC_CLASS_\$_(_?(CS|NC|SB|WG|CC|ST|MT|PX|PU|PH|PG|RP|BC|MRU|PL)|AVSystem|CB|DND|MC)' || true)
   if [ -n "$priv" ]; then echo "private classrefs in $bin (dlopen fails in apps):"; echo "$priv"; exit 1; fi
 done
-# 包内 9 个 dylib(主/Apps/WeChat/TikTok/Camera/Photos/Legacy/Record/Beam)
-# + 9 个注入 plist;主 filter 只有 SpringBoard,Apps 只有 UIKit/TextInput,
-# 其余专用/Legacy 不得出现 UIKit 全进程过滤。
-test "$(ls build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib | wc -l)" -eq 9
-test "$(ls build/root/Library/MobileSubstrate/DynamicLibraries/*.plist | wc -l)" -eq 9
+# 包内 12 个 dylib(主/Apps/WeChat/TikTok/Camera/Photos/Preferences/
+# Store/SystemApps/Services/Record/Beam)+ 12 个注入 plist;主 filter
+# 只有 SpringBoard,Apps 只有 UIKit/TextInput,其余不得出现 UIKit
+# 全进程过滤;Legacy 已拆完,不得残留。
+test "$(ls build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib | wc -l)" -eq 12
+test "$(ls build/root/Library/MobileSubstrate/DynamicLibraries/*.plist | wc -l)" -eq 12
+test ! -e build/root/Library/MobileSubstrate/DynamicLibraries/SystemBoxLegacy.dylib
+test ! -e SystemBox/SystemBoxLegacy.plist
 python3 - <<'PYEOF'
 import glob, os, plistlib, re
 base='build/root/Library/MobileSubstrate/DynamicLibraries'
@@ -248,6 +263,10 @@ expect={
  'SystemBoxTikTok':(['com.zhiliaoapp.musically'],[]),
  'SystemBoxCamera':(['com.apple.camera'],[]),
  'SystemBoxPhotos':(['com.apple.mobileslideshow'],[]),
+ 'SystemBoxPreferences':(['com.apple.Preferences'],[]),
+ 'SystemBoxStore':(['com.apple.AppStore','com.apple.AppStore.ProductPageExtension','com.apple.AppStore.SubscribePageExtension'],['appstored']),
+ 'SystemBoxSystemApps':(['com.apple.mobilesafari','com.apple.DocumentsApp','com.apple.mobilephone','com.apple.MobileSMS','com.apple.mobiletimer','com.apple.mobilenotes','com.apple.MediaRemoteUI','org.coolstar.SileoStore'],['mobiletimerd']),
+ 'SystemBoxServices':(['com.apple.chronod','com.apple.chrono.WidgetRenderer-Default','com.apple.chrono.WidgetRenderer-CarPlay','com.apple.SiriViewService','com.apple.siri.SystemUI','com.apple.SiriUI'],[]),
  'SystemBoxRecord':([],[ 'replayd']),
  'SystemBoxBeam':(None,None),
 }
@@ -257,11 +276,11 @@ for name,(bundles,exes) in expect.items():
     got_b=re.findall(r'"([A-Za-z0-9_.-]+)"',raw)
     if bundles is not None:
         assert got_b==bundles+exes,(name,got_b)
-legacy=open('SystemBox/SystemBoxLegacy.plist').read()
-assert 'com.apple.UIKit' not in legacy and 'com.apple.springboard' not in legacy
-assert 'com.tencent.xin' not in legacy and 'musically' not in legacy
-for name in ('SystemBoxWeChat','SystemBoxTikTok','SystemBoxCamera','SystemBoxPhotos','SystemBoxRecord','SystemBoxLegacy'):
-    assert 'com.apple.UIKit' not in open(f'SystemBox/{name}.plist').read(),name
+for name in ('SystemBoxWeChat','SystemBoxTikTok','SystemBoxCamera','SystemBoxPhotos','SystemBoxRecord','SystemBoxPreferences','SystemBoxStore','SystemBoxSystemApps','SystemBoxServices'):
+    raw=open(f'SystemBox/{name}.plist').read()
+    assert 'com.apple.UIKit' not in raw,name
+    assert 'com.apple.springboard' not in raw,name
+    assert 'com.tencent.xin' not in raw and 'musically' not in raw,name
 # 设置 key 全部有归属:171 个 key 必须在源码中出现
 keys=[]
 def walk(x):
@@ -280,9 +299,9 @@ missing=[k for k in keys if k not in src]
 assert not missing,missing
 print('split manifest ok',len(keys),'keys')
 PYEOF
-# Swift 只在 Legacy:其余 dylib 不得引用 libswiftCore/SBXStoreAdamID
+# Swift 只在 Store:其余 dylib 不得引用 libswiftCore/SBXStoreAdamID
 for bin in build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib; do
-  case "$bin" in *SystemBoxLegacy.dylib) continue;; esac
+  case "$bin" in *SystemBoxStore.dylib) continue;; esac
   if nm -u "$bin" 2>/dev/null | grep -q 'swift\|SBXStoreAdamID'; then
     echo "swift symbol leaked into $bin"; nm -u "$bin" | grep 'swift\|SBXStoreAdamID'; exit 1
   fi
@@ -346,8 +365,14 @@ for required in ('./Library/MobileSubstrate/DynamicLibraries/SystemBox.dylib',
                  './Library/MobileSubstrate/DynamicLibraries/SystemBoxCamera.plist',
                  './Library/MobileSubstrate/DynamicLibraries/SystemBoxPhotos.dylib',
                  './Library/MobileSubstrate/DynamicLibraries/SystemBoxPhotos.plist',
-                 './Library/MobileSubstrate/DynamicLibraries/SystemBoxLegacy.dylib',
-                 './Library/MobileSubstrate/DynamicLibraries/SystemBoxLegacy.plist',
+                 './Library/MobileSubstrate/DynamicLibraries/SystemBoxPreferences.dylib',
+                 './Library/MobileSubstrate/DynamicLibraries/SystemBoxPreferences.plist',
+                 './Library/MobileSubstrate/DynamicLibraries/SystemBoxStore.dylib',
+                 './Library/MobileSubstrate/DynamicLibraries/SystemBoxStore.plist',
+                 './Library/MobileSubstrate/DynamicLibraries/SystemBoxSystemApps.dylib',
+                 './Library/MobileSubstrate/DynamicLibraries/SystemBoxSystemApps.plist',
+                 './Library/MobileSubstrate/DynamicLibraries/SystemBoxServices.dylib',
+                 './Library/MobileSubstrate/DynamicLibraries/SystemBoxServices.plist',
                  './Library/MobileSubstrate/DynamicLibraries/SystemBoxRecord.dylib',
                  './Library/MobileSubstrate/DynamicLibraries/SystemBoxRecord.plist',
                  './Library/MobileSubstrate/DynamicLibraries/SystemBoxBeam.dylib',
@@ -364,6 +389,7 @@ for page in ('FeaturesCC', 'FeaturesLock', 'FeaturesDesktop',
              'FeaturesSystem', 'FeaturesRecord', 'HideSerial'):
     required = f'./Library/PreferenceBundles/SystemBoxPrefs.bundle/{page}.plist'
     assert required in names, f'missing {required} in deb'
+assert not any('SystemBoxLegacy' in n for n in names), 'Legacy still in deb'
 for banned in ('KBDefault', 'OledKeyboard', 'InternalStorageSettings_CN'):
     assert not any(banned in n for n in names), f'{banned} still in deb'
 for old in ('Folder', 'Photos', 'Desktop', 'General', 'Disable', 'Hide'):

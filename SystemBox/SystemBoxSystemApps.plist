@@ -1,0 +1,17 @@
+{
+	Filter = {
+		Bundles = (
+			"com.apple.mobilesafari",
+			"com.apple.DocumentsApp",
+			"com.apple.mobilephone",
+			"com.apple.MobileSMS",
+			"com.apple.mobiletimer",
+			"com.apple.mobilenotes",
+			"com.apple.MediaRemoteUI",
+			"org.coolstar.SileoStore"
+		);
+		Executables = (
+			"mobiletimerd"
+		);
+	};
+}
