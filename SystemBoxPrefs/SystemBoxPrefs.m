@@ -1222,7 +1222,10 @@ static void SBXRegisterSliderCell(void) {
             ]];
             [cell.contentView insertSubview:allCard atIndex:0];
         }
-        allCard.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+        // 卡片本体透明:白底走 cell.backgroundView、灰底走
+        // selectedBackgroundView,原生点按高亮自动切换(同分类行)。
+        // 卡片不透明会盖住选中背景,点击看不到灰色。
+        allCard.backgroundColor = [UIColor clearColor];
         allCard.translatesAutoresizingMaskIntoConstraints = NO;
         // 只清旧宽度约束(挂在卡片自身),勿动 stack 居中约束
         for (NSLayoutConstraint *c in [allCard.constraints copy]) {
@@ -1255,22 +1258,30 @@ static void SBXRegisterSliderCell(void) {
         cell.backgroundColor = [UIColor clearColor];
         cell.contentView.backgroundColor = [UIColor clearColor];
         cell.accessibilityLabel = title;
-        // 点按高亮同样只亮缩短后的卡片,不铺满整行
-        UIView *selected = [[UIView alloc] init];
-        selected.backgroundColor = [UIColor clearColor];
-        UIView *selectedCard = [[UIView alloc] init];
-        selectedCard.backgroundColor = [UIColor systemGray4Color];
-        selectedCard.layer.cornerRadius = 10.0;
-        selectedCard.layer.cornerCurve = kCACornerCurveContinuous;
-        selectedCard.translatesAutoresizingMaskIntoConstraints = NO;
-        [selected addSubview:selectedCard];
-        [NSLayoutConstraint activateConstraints:@[
-            [selectedCard.centerXAnchor constraintEqualToAnchor:selected.centerXAnchor],
-            [selectedCard.topAnchor constraintEqualToAnchor:selected.topAnchor],
-            [selectedCard.bottomAnchor constraintEqualToAnchor:selected.bottomAnchor],
-            [selectedCard.widthAnchor constraintEqualToConstant:cardWidth],
-        ]];
-        cell.selectedBackgroundView = selected;
+        // 常态白卡/点按灰卡都只占缩短后的卡片宽度,不铺满整行;
+        // 像分类行一样点击有灰色背景。
+        UIView * (^makeCardBackground)(UIColor *) = ^UIView *(UIColor *color) {
+            UIView *container = [[UIView alloc] init];
+            container.backgroundColor = [UIColor clearColor];
+            UIView *card = [[UIView alloc] init];
+            card.backgroundColor = color;
+            card.layer.cornerRadius = 10.0;
+            card.layer.cornerCurve = kCACornerCurveContinuous;
+            card.translatesAutoresizingMaskIntoConstraints = NO;
+            [container addSubview:card];
+            [NSLayoutConstraint activateConstraints:@[
+                [card.centerXAnchor constraintEqualToAnchor:container.centerXAnchor],
+                [card.topAnchor constraintEqualToAnchor:container.topAnchor],
+                [card.bottomAnchor constraintEqualToAnchor:container.bottomAnchor],
+                [card.widthAnchor constraintEqualToConstant:cardWidth],
+            ]];
+            return container;
+        };
+        cell.backgroundView = makeCardBackground(
+            [UIColor secondarySystemGroupedBackgroundColor]);
+        cell.selectedBackgroundView = makeCardBackground(
+            [UIColor systemGray4Color]);
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     } else {
         // 复用恢复:非一键行去掉缩短卡片,还原原生标签与整行背景
         [allCard removeFromSuperview];
@@ -1279,6 +1290,7 @@ static void SBXRegisterSliderCell(void) {
         if (cell.detailTextLabel) cell.detailTextLabel.hidden = NO;
         cell.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
         cell.contentView.backgroundColor = [UIColor clearColor];
+        cell.backgroundView = nil;
         cell.selectedBackgroundView = nil;
         cell.accessibilityLabel = nil;
     }

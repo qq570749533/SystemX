@@ -691,6 +691,28 @@ static NSData *MM5ELSAssetData(NSString *name) {
     return nil;
 }
 
+// 原版管线开 alpha 混合(setBlendingEnabled 等,原包字符串实锤)。
+// 不开混合时 fragment 中心区 alpha=0 的彩色 rgb 被当实色画出,
+// 变成中央彩色光晕;开混合后只剩边缘发光。
+static void MM5ELSEnableBlending(id att0) {
+    if (!att0) return;
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(att0,
+        NSSelectorFromString(@"setBlendingEnabled:"), YES);
+    // MTLBlendOperationAdd=0;MTLBlendFactor:One=1,
+    // SourceAlpha=4,OneMinusSourceAlpha=5
+    struct { const char *sel; NSUInteger value; } props[] = {
+        {"setRgbBlendOperation:", 0},
+        {"setAlphaBlendOperation:", 0},
+        {"setSourceRGBBlendFactor:", 4},
+        {"setDestinationRGBBlendFactor:", 5},
+        {"setSourceAlphaBlendFactor:", 1},
+        {"setDestinationAlphaBlendFactor:", 5},
+    };
+    for (NSUInteger i = 0; i < sizeof(props) / sizeof(props[0]); i++)
+        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(att0,
+            NSSelectorFromString(@(props[i].sel)), props[i].value);
+}
+
 @implementation MM5ELiquidSiriEdgeView {
     CADisplayLink *_link;
     NSTimeInterval _lastTime;
@@ -783,6 +805,7 @@ static NSData *MM5ELSAssetData(NSString *name) {
         // MTLPixelFormatBGRA8Unorm = 80(原版 Compatible 管线同)
         ((void (*)(id, SEL, NSUInteger))objc_msgSend)(att0,
             NSSelectorFromString(@"setPixelFormat:"), 80);
+        MM5ELSEnableBlending(att0);
         SEL pipeSel = NSSelectorFromString(
             @"newRenderPipelineStateWithDescriptor:error:");
         if (![_device respondsToSelector:pipeSel]) return NO;
@@ -980,7 +1003,8 @@ static NSData *MM5ELSAssetData(NSString *name) {
             @"  float3 col = palette(ang + u.time * 0.03 + seed * 0.25);\n"
             @"  col = mix(col, float3(1.0), core * 0.55 * u.lightness);\n"
             @"  float a = clamp(fall * intensity + core * u.glow, 0.0, 1.0);\n"
-            @"  return float4(col * a, a); }\n";
+            @"  a *= 1.0 - smoothstep(70.0, 130.0, d);\n"
+            @"  return float4(col, a); }\n";
         id library = nil;
         SEL libSel = NSSelectorFromString(
             @"newLibraryWithSource:options:error:");
@@ -1009,6 +1033,7 @@ static NSData *MM5ELSAssetData(NSString *name) {
         // MTLPixelFormatBGRA8Unorm = 80
         ((void (*)(id, SEL, NSUInteger))objc_msgSend)(att0,
             NSSelectorFromString(@"setPixelFormat:"), 80);
+        MM5ELSEnableBlending(att0);
         SEL pipeSel = NSSelectorFromString(
             @"newRenderPipelineStateWithDescriptor:error:");
         if (![_device respondsToSelector:pipeSel]) return;
