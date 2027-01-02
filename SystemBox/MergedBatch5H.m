@@ -183,7 +183,7 @@ static NSString *HIndShowKey(NSInteger type) {
              @"indicatorsShowDND"][type];
 }
 // 布尔子项固化值全 true:MMOn 缺键=开、显式 false=关。
-static BOOL HIndShow(NSInteger type) { return MMOn(HIndShowKey(type)); }
+static BOOL HIndShow(NSInteger type) { (void)type; return YES; } // 子项开关已删,固化全开
 // 原版代码颜色默认值(浅,深),固化包未覆盖。
 static NSArray<NSString *> *HIndColors(NSInteger type) {
     return @[@[@"#285FF4FF", @"#4E85F5FF"],   // Flashlight
@@ -223,26 +223,15 @@ static double HIndSpacing(void) { return 9.0; }
 static double HIndOffsetX(void) {
     // 原版公式 cx=-宽/2+center.x+spacing*倍数,offset 缺省 0。
     // 旧固化 -350 把圆点移出屏外(真机无效),精确命中时按 0。
-    double v = HNum(@"indicatorsOffsetX", 0.0);
-    return v == -350.0 ? 0.0 : v;
+    return 0.0; // 固化偏移写死
 }
 static double HIndOffsetY(void) {
-    double v = HNum(@"indicatorsOffsetY", 0.0);
-    return v == -25.0 ? 0.0 : v;
+    return 0.0; // 固化偏移写死
 }
 // 自定义顺序:com.systembox 域 indicatorsCustomOrder 数组优先,
 // 缺键/非法用固化顺序。
 static NSArray<NSString *> *HIndCustomOrder(void) {
-    CFPreferencesAppSynchronize(CFSTR("com.systembox"));
-    id v = CFBridgingRelease(CFPreferencesCopyAppValue(
-        CFSTR("indicatorsCustomOrder"), CFSTR("com.systembox")));
-    if ([v isKindOfClass:[NSArray class]] && [(NSArray *)v count]) {
-        NSMutableArray<NSString *> *out = [NSMutableArray array];
-        for (id item in (NSArray *)v)
-            if ([item isKindOfClass:[NSString class]])
-                [out addObject:item];
-        if (out.count) return out;
-    }
+    // 固化顺序写死,不读偏好
     return @[@"Mute", @"OrientationLock", @"DND", @"VPN",
              @"Flashlight", @"Bluetooth", @"Recording", @"LowPower"];
 }
@@ -251,7 +240,7 @@ static NSArray<NSString *> *HIndCustomOrder(void) {
 // 不计、未出现在顺序中则为启用总数);否则 1+默认序中排在
 // 目标之前且已启用的类型数。
 static NSInteger HIndSpacingMultiplier(NSInteger type) {
-    if (MMOn(@"indicatorsShowCustomOrder")) {
+    if (YES) { // 固化自定义顺序
         NSInteger count = 0;
         NSString *target = HIndName(type);
         for (NSString *name in HIndCustomOrder()) {
