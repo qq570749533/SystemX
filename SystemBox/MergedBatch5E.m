@@ -2495,8 +2495,20 @@ static void MM5EDXHide(MM5EDXModule m) {
         @try {
             id storage = MM5EMsg(element,
                 @selector(clientStorage));
-            if (storage && MM5EMsgBool(storage,
-                    NSSelectorFromString(@"isValid"))) {
+            // 残留通知不消失:isValid 已假时此前跳过 invalidate,
+            // 系统仍留着 element 呈现。无论 isValid 都发
+            // invalidate,并藏已建视图兜底。
+            for (NSString *selName in @[@"leadingView",
+                    @"trailingView", @"minimalView",
+                    @"detachedMinimalView"]) {
+                UIView *v = MM5EIvar(element,
+                    [@"_" stringByAppendingString:selName].UTF8String);
+                if ([v isKindOfClass:[UIView class]]) {
+                    v.hidden = YES;
+                    v.alpha = 0;
+                }
+            }
+            if (storage) {
                 SEL sel = NSSelectorFromString(
                     @"invalidateWithReason:layoutModeChangeReason:");
                 // 原版实参 (@"11", 1),签名 v,@,q;兼容旧 v,q,q
