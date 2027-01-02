@@ -2278,8 +2278,10 @@ static id b5cCCMetadata;
 static __weak id b5cCCMenuVC;
 
 static id B5CCCModuleInit(id self, SEL _cmd) {
+    // 固定类取 superclass:动态子类(KVO/CC包装)时 object_getClass
+    // 的父类就是本类,super 调用会回到自身无限递归(CI #243 实证)。
     struct objc_super superInfo = {self,
-        class_getSuperclass(object_getClass(self))};
+        class_getSuperclass(b5cCCModuleClass)};
     self = ((id (*)(struct objc_super *, SEL))objc_msgSendSuper)(
         &superInfo, _cmd);
     if (self && b5cCCMenuVCClass) {
@@ -2320,7 +2322,7 @@ static void B5CCCSetExpandOnTap(id self, SEL _cmd, BOOL value) {
 }
 static id B5CCCVcInit(id self, SEL _cmd, id nibName, id bundle) {
     struct objc_super superInfo = {self,
-        class_getSuperclass(object_getClass(self))};
+        class_getSuperclass(b5cCCMenuVCClass)};
     self = ((id (*)(struct objc_super *, SEL, id, id))objc_msgSendSuper)(
         &superInfo, _cmd, nibName, bundle);
     if (!self) return nil;
@@ -2341,21 +2343,21 @@ static id B5CCCVcInit(id self, SEL _cmd, id nibName, id bundle) {
 }
 static void B5CCCVcViewWillAppear(id self, SEL _cmd, BOOL animated) {
     struct objc_super superInfo = {self,
-        class_getSuperclass(object_getClass(self))};
+        class_getSuperclass(b5cCCMenuVCClass)};
     ((void (*)(struct objc_super *, SEL, BOOL))objc_msgSendSuper)(
         &superInfo, _cmd, animated);
     [UIView performWithoutAnimation:^{ B5CMenuFixup(self); }];
 }
 static void B5CCCVcViewDidAppear(id self, SEL _cmd, BOOL animated) {
     struct objc_super superInfo = {self,
-        class_getSuperclass(object_getClass(self))};
+        class_getSuperclass(b5cCCMenuVCClass)};
     ((void (*)(struct objc_super *, SEL, BOOL))objc_msgSendSuper)(
         &superInfo, _cmd, animated);
     [UIView performWithoutAnimation:^{ B5CMenuFixup(self); }];
 }
 static void B5CCCVcViewDidDisappear(id self, SEL _cmd, BOOL animated) {
     struct objc_super superInfo = {self,
-        class_getSuperclass(object_getClass(self))};
+        class_getSuperclass(b5cCCMenuVCClass)};
     ((void (*)(struct objc_super *, SEL, BOOL))objc_msgSendSuper)(
         &superInfo, _cmd, animated);
     B5CMenuFixup(self);
@@ -2435,7 +2437,7 @@ static void B5CCCPopulateActions(id self, SEL _cmd) {
 static void B5CCCViewWillTransition(id self, SEL _cmd, CGSize size,
                                     id coordinator) {
     struct objc_super superInfo = {self,
-        class_getSuperclass(object_getClass(self))};
+        class_getSuperclass(b5cCCMenuVCClass)};
     ((void (*)(struct objc_super *, SEL, CGSize, id))objc_msgSendSuper)(
         &superInfo, _cmd, size, coordinator);
     SEL sel = NSSelectorFromString(
