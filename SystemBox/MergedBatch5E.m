@@ -839,9 +839,9 @@ static void MM5ELSPhysicsAdvance(MM5ELSPhysics *p, float dt) {
                             p->seeds[i * 3 + j] + rot05) *
                         12.566370964050293f;
         float s0, c0, s1, c1, s2, c2;
-        sincosf(angles[0], &s0, &c0);
-        sincosf(angles[1], &s1, &c1);
-        sincosf(angles[2], &s2, &c2);
+        __sincosf(angles[0], &s0, &c0);
+        __sincosf(angles[1], &s1, &c1);
+        __sincosf(angles[2], &s2, &c2);
         float lx = c2 * c1 - s0 * s1 * s2;
         float ly = -c0 * s2;
         if (p->zoning == 1) {
