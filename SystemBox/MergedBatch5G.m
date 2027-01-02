@@ -971,73 +971,51 @@ static BOOL MM5GActivateShortcut(id self, SEL _cmd, id shortcut,
 }
 
 // 启动拦截:从 transaction 提取目标 bundle id(多路径容错)。
+// 注意:禁止递归遍历 transaction 对象图 ivar。CI #309 的 ivar
+// 扫描把 FBSSceneIdentity 等异类对象放进 NSMutableSet,
+// containsObject: 触发其 isEqual: 不做类检查、把异类对象当
+// 身份读字符串 ivar,启动转场必崩注销循环(16:44 ips 实锤)。
+// 只走直接路径:transitionRequest / bundleIdentifier /
+// toApplicationSceneEntities 全实体 -> application。
 static NSString *MM5GAppLockBundleIDFromTransaction(id transaction) {
+    if (!transaction) return nil;
     // 原版只拦截 SBAppToAppWorkspaceTransaction,其它
-    // transaction(锁屏/注销等)一律放行。
+    // transaction(锁屏/注销/启动转场等)一律放行;类未加载
+    // 时同样放行,不得继续猜测提取。
     Class txnCls = objc_getClass("SBAppToAppWorkspaceTransaction");
-    if (txnCls && ![transaction isKindOfClass:txnCls]) return nil;
+    if (!txnCls || ![transaction isKindOfClass:txnCls]) return nil;
     id request = MM5GMsg(transaction, @selector(transitionRequest));
-    for (id source in @[request ?: [NSNull null], transaction ?: [NSNull null]]) {
+    for (id source in @[request ?: [NSNull null], transaction]) {
         if ([source isKindOfClass:[NSNull class]]) continue;
         NSString *bid = MM5GString(source, @selector(bundleIdentifier));
         if (bid.length) return bid;
         id entities = MM5GMsg(source, @selector(toApplicationSceneEntities));
-        id entity = nil;
+        NSArray *list = nil;
         if ([entities isKindOfClass:[NSSet class]])
-            entity = [(NSSet *)entities anyObject];
+            list = [(NSSet *)entities allObjects];
         else if ([entities isKindOfClass:[NSArray class]])
-            entity = [(NSArray *)entities firstObject];
-        else
-            entity = entities;
-        id app = MM5GMsg(entity, @selector(application));
-        bid = MM5GString(app, @selector(bundleIdentifier))
-            ?: MM5GString(entity, @selector(bundleIdentifier));
-        if (bid.length) return bid;
-    }
-    // 兜底:遍历 transaction/request 的对象 ivar,找与受保护
-    // 列表相等的 bundle id 字符串(提取路径全空时拦截失效)。
-    NSArray<NSString *> *protectedApps = MM5GAppLockProtectedApps();
-    NSMutableArray *stack = [NSMutableArray array];
-    if (transaction) [stack addObject:transaction];
-    id req2 = MM5GMsg(transaction, @selector(transitionRequest));
-    if (req2) [stack addObject:req2];
-    NSMutableSet *seen = [NSMutableSet set];
-    NSUInteger budget = 200;
-    while (stack.count && budget--) {
-        id obj = stack.lastObject; [stack removeLastObject];
-        if (!obj || [seen containsObject:obj]) continue;
-        [seen addObject:obj];
-        if ([obj isKindOfClass:[NSString class]]) {
-            if ([protectedApps containsObject:obj]) return obj;
-            continue;
-        }
-        if ([obj isKindOfClass:[NSArray class]] || [obj isKindOfClass:[NSSet class]]) {
-            [stack addObjectsFromArray:[obj allObjects] ?: @[]]; continue;
-        }
-        NSString *bid2 = MM5GString(obj, @selector(bundleIdentifier));
-        if (bid2.length && [protectedApps containsObject:bid2]) return bid2;
-        Class cls = [obj class];
-        while (cls && cls != [NSObject class]) {
-            unsigned int count = 0;
-            Ivar *ivars = class_copyIvarList(cls, &count);
-            for (unsigned int i = 0; i < count; i++) {
-                const char *type = ivar_getTypeEncoding(ivars[i]);
-                if (!type || type[0] != '@') continue;
-                @try {
-                    id val = object_getIvar(obj, ivars[i]);
-                    if (val) [stack addObject:val];
-                } @catch (__unused NSException *e) {}
-            }
-            if (ivars) free(ivars);
-            cls = class_getSuperclass(cls);
+            list = entities;
+        else if (entities)
+            list = @[entities];
+        for (id entity in list) {
+            id app = MM5GMsg(entity, @selector(application));
+            bid = MM5GString(app, @selector(bundleIdentifier))
+                ?: MM5GString(entity, @selector(bundleIdentifier));
+            if (bid.length) return bid;
         }
     }
     return nil;
 }
 static IMP mm5gOrigSetCurrentTransaction;
 static void MM5GSetCurrentTransaction(id self, SEL _cmd, id transaction) {
-    NSString *bundleID = MM5GAppLockOn()
-        ? MM5GAppLockBundleIDFromTransaction(transaction) : nil;
+    NSString *bundleID = nil;
+    if (MM5GAppLockOn()) {
+        @try {
+            bundleID = MM5GAppLockBundleIDFromTransaction(transaction);
+        } @catch (__unused NSException *e) {
+            bundleID = nil; // 提取异常放行原 transaction,不拦启动
+        }
+    }
     if (!bundleID || !MM5GAppLockIsProtected(bundleID) ||
         [MM5GAppLockUnlocked() containsObject:bundleID] ||
         [mm5gAppLockPending isEqualToString:bundleID]) {
