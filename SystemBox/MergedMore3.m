@@ -1189,8 +1189,6 @@ static void MM3InstallWidgetSpringBoard(void) {
 #pragma mark 小组件 renderer 支(chronod / WidgetRenderer-*)
 // 绝不能在 SpringBoard 装 UIView/RBLayer/RBShape 组:仅 mm3IsRenderer 时装。
 
-static char mm3KeyWidgetWindowMark;
-
 static id MM3WidgetWindowInit(id self, SEL _cmd, id scene) {
     BOOL sceneIsWidget = MM3NameContains(scene, @"CHUISAvocadoWindowScene") ||
                          MM3NameContains(scene, @"CHUISWidgetScene");
@@ -1198,8 +1196,6 @@ static id MM3WidgetWindowInit(id self, SEL _cmd, id scene) {
     IMP orig = MM3Orig(self, _cmd, (IMP)MM3WidgetWindowInit);
     id result = orig ? ((id (*)(id, SEL, id))orig)(self, _cmd, scene) : self;
     if (result && mm3CacheWidgetOn && hit) {
-        objc_setAssociatedObject(result, &mm3KeyWidgetWindowMark, @YES,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         // 仅命中窗口且强制深色子开关开才设深色,不无条件强改
         if (mm3CacheWidgetDarkOn &&
             [result respondsToSelector:@selector(setOverrideUserInterfaceStyle:)])

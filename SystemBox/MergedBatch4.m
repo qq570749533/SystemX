@@ -373,7 +373,6 @@ static void MM4InstallSileoAvatarSpin(void) {
 // (原版即如此);setContentViewPadding: 未锁定时置零。
 
 static BOOL mm4PIPLocked = YES; // lockedMode 种子 "0" => 锁定
-static __weak UIViewController *mm4PIPContainer;
 static __weak UIView *mm4PIPTargetView;
 static IMP mm4OrigPIPLoadView;
 static IMP mm4OrigPIPSetPadding;
@@ -476,7 +475,6 @@ static char kMM4PIPGestureKey;
 static void MM4PIPLoadView(UIViewController *self, SEL _cmd) {
     if (mm4OrigPIPLoadView)
         ((void (*)(id, SEL))mm4OrigPIPLoadView)(self, _cmd);
-    mm4PIPContainer = self;
     if (!MMOn(kMM4FreePIP)) return;
     UIView *view = MM4PIPContainerTargetView(self);
     if (!view) return;

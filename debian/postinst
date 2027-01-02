@@ -13,8 +13,7 @@ for base in /var/jb /var/containers/Bundle/Application/.jbroot-* ""; do
 done
 # 控制中心静音模块:开关即安装/卸载,同原版 enableccmutemodule。
 # 开=安装托管 plist,关=卸载(删键/删文件,不留显式 NO)。须在注销前
-# 就位,控制中心启动时才读得到;按开关状态处理(缺键默认开),
-# 再杀 cfprefsd 刷缓存。
+# 就位,控制中心启动时才读得到;按开关状态处理(缺键默认开)。
 MUTE_DIR="/var/Managed Preferences/mobile"
 MUTE="$MUTE_DIR/com.apple.control-center.MuteModule.plist"
 PLUTIL=""
@@ -56,7 +55,6 @@ else
   fi
 fi
 
-# StayPut:照原版安装后杀 appstored/AppStore 使钩子重装
 # PassBy 模块显隐:照静音路径按开关预写 managed plist
 # (开=YES,关=删键/删文件),注销前就位。缺键默认关。
 PASSBY="$MUTE_DIR/com.systembox.passbycc.plist"

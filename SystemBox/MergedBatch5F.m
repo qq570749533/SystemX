@@ -153,12 +153,6 @@ static Class FDynamicSubclass(const char *name, Class superclass) {
     objc_registerClassPair(cls);
     return cls;
 }
-static void FCallSuperVoid(id self, SEL sel) {
-    Class superclass = objc_getClass("SBSecureWindow") ?: [UIWindow class]; // 固定类,防动态子类 super 递归
-    if (!superclass) return;
-    struct objc_super sup = { self, superclass };
-    ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&sup, sel);
-}
 // 方法 type encoding 解析:跳过限定符/偏移,逐个取类型 token
 // (结构体/联合体整段取,@"Class" 归一为 @)。首个为返回类型,
 // 其后依次 self/_cmd/显式参数;解析失败返回 nil。
@@ -478,14 +472,6 @@ static void FPopSetShowing(NSInteger idx, BOOL showing, BOOL animate) {
     [CATransaction setDisableActions:YES];
     layer.path = to.CGPath;
     [CATransaction commit];
-}
-static void FPopScheduleHide(NSInteger idx) {
-    NSUInteger gen = ++gPopHideGen[idx];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                 (int64_t)(1.5 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        if (gPopHideGen[idx] == gen) FPopSetShowing(idx, NO, YES);
-    });
 }
 static void FPopVibrate(void) {
     NSInteger style = (NSInteger)MMNumber(@"popOutHapticsStyle");

@@ -502,7 +502,6 @@ static void B3InstallExactNotifications(void) {
 // 时广播刷新(原版算了 nextResponder 是否闹钟页但未用结果,照搬)。
 
 static const void *kB3EtaKey = &kB3EtaKey;
-static __weak id b3AlarmDigitalClock; // 原版全局存 digitalClockLabel
 static CGPoint b3AlarmLastOffset;
 static NSTimeInterval b3AlarmLastTime;
 
@@ -548,7 +547,6 @@ static id B3AlarmManagerCache(void) {
 // 从 digitalClockLabel 的 _hour/_minute 匹配闹钟取 nextFireDate。
 static NSDate *B3AlarmFireDate(id cell, BOOL sleepOnly) {
     id clock = B3Prop(cell, @"digitalClockLabel");
-    b3AlarmDigitalClock = clock;
     NSInteger hour = B3IvarLong(clock, "_hour");
     NSInteger minute = B3IvarLong(clock, "_minute");
     id cache = B3AlarmManagerCache();
@@ -913,7 +911,6 @@ static BOOL B3SWCellShouldReveal(id self, SEL _cmd, id interaction,
 
 static __weak id b3SWActivityVC;
 static __weak id b3SWApertureSource;
-static __weak id b3SWBackgroundVC;
 static NSHashTable *b3SWNowPlayingVCs;
 static BOOL b3SWSuppressed;
 static BOOL b3SWApertureFlag;
@@ -1091,7 +1088,6 @@ static void B3SWSetArtworkVisible(id self, SEL _cmd, BOOL visible) {
     UIView *view = B3Prop(self, @"view");
     if (B3SWOn() && b3SWSuppressed && visible &&
         [view isKindOfClass:[UIView class]]) {
-        b3SWBackgroundVC = self;
         [UIView animateWithDuration:0.28
                               delay:0
                             options:UIViewAnimationOptionCurveEaseInOut

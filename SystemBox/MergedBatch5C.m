@@ -39,7 +39,6 @@ static NSString *const kB5CGitFari = @"gitFariEnabled";
 static NSString *const kB5CAnim = @"animationSpeedEnabled";
 static NSString *const kB5CAnimCoeff = @"animationSpeedCoefficient";
 static NSString *const kB5CCCRespring = @"ccRespringEnabled";
-static NSString *const kB5CMenuSleep = @"menuSleepEnabled";
 
 #pragma mark - 通用工具
 
@@ -2030,7 +2029,7 @@ static void B5CVolumeIncrease(id self, SEL _cmd, id arg) {
 static void B5CInstallReverie(void) {
     // 门控只认系统增强休眠开关。旧版还要求外部 lilliana.reverie
     // 偏好 isEnabled,残留 plist 写了 NO 时休眠整体装不上。
-    BOOL want = YES /*休眠直接加入电源菜单,无开关*/;
+    BOOL want = MMOnDefaultOff(kB5CCCRespring); // 休眠随电源菜单开关,关时摘观察者恢复
     if (want == b5cReverieActive &&
         (!want ? !b5cReverieBatteryObserver
                : b5cReverieExternalRegistered))
@@ -2094,8 +2093,7 @@ static void B5CInstallReverie(void) {
 
 static void B5CReverieTriggerUserSleep(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!YES /*休眠直接加入电源菜单,无开关*/ ||
-            !MMOnDefaultOff(kB5CCCRespring)) return;
+        if (!MMOnDefaultOff(kB5CCCRespring)) return;
         B5CInstallReverie();
         if (!b5cReverieActive) return;
         b5cReverieState = 3; // userSlept

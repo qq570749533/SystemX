@@ -220,14 +220,6 @@ static BOOL MM5ISignatureMatches(Class cls, SEL sel, NSArray<NSString *> *types)
     }
     return YES;
 }
-static BOOL MM5ISwizzleOnce(Class cls, SEL sel, IMP imp, IMP *origOut,
-                            BOOL *installedFlag) {
-    if (*installedFlag) return YES;
-    if (!cls || !sel || !imp) return NO;
-    if (!MMSwizzle(cls, sel, imp, origOut)) return NO;
-    *installedFlag = YES;
-    return YES;
-}
 // 返回类型校验:通用 getter 只认真实返回类型,标量/结构体返回值
 // 绝不当 id 读(ARC 会 retain/autorelease 伪对象,pool pop 时崩)。
 static char MM5IReturnType(id obj, SEL sel) {
@@ -242,10 +234,6 @@ static char MM5IReturnType(id obj, SEL sel) {
 }
 static BOOL MM5IReturnsObject(id obj, SEL sel) {
     return MM5IReturnType(obj, sel) == '@';
-}
-static BOOL MM5IReturnsBool(id obj, SEL sel) {
-    char t = MM5IReturnType(obj, sel);
-    return t == 'B' || t == 'c';
 }
 static id MM5IProp(id obj, NSString *name) {
     if (!obj || !name) return nil;

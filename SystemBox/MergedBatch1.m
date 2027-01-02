@@ -106,19 +106,6 @@ static BOOL B1IvarInt(id obj, NSString *name, NSInteger *out) {
     }
     return NO;
 }
-static BOOL __attribute__((unused)) B1SetIvarBool(id obj, NSString *name, BOOL value) {
-    if (!obj || !name) return NO;
-    for (Class c = [obj class]; c; c = class_getSuperclass(c)) {
-        Ivar iv = class_getInstanceVariable(c, name.UTF8String);
-        if (!iv) continue;
-        const char *t = ivar_getTypeEncoding(iv);
-        if (!t || (t[0] != 'B' && t[0] != 'c' && t[0] != 'C')) return NO;
-        *(int8_t *)((char *)(__bridge void *)obj + ivar_getOffset(iv)) =
-            value ? 1 : 0;
-        return YES;
-    }
-    return NO;
-}
 // 原插件偏好文件路径:dladdr 推导当前 jbroot 优先(同 MergedMore.m),
 // 再 /var/jb,最后 /var/mobile。rel 形如
 // @"/var/mobile/Library/Preferences/com.iosdump.trollcm.plist"。

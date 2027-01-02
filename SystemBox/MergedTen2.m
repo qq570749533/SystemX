@@ -548,19 +548,6 @@ static void MT2StopFollow(BOOL springBack) {
     mt2FollowIcons = nil;
     mt2FollowShare = 0; mt2FollowVelocity = 0; mt2FollowTarget = 0;
 }
-static void MT2DisableAncestorPans(UIView *view) {
-    if (!mt2DisabledPans) mt2DisabledPans = [NSHashTable weakObjectsHashTable];
-    UIView *current = view;
-    for (int i = 0; current && i < 12; i++, current = current.superview) {
-        for (UIGestureRecognizer *recognizer in current.gestureRecognizers) {
-            if ([recognizer isKindOfClass:[UIPanGestureRecognizer class]] &&
-                recognizer.enabled) {
-                recognizer.enabled = NO;
-                [mt2DisabledPans addObject:recognizer];
-            }
-        }
-    }
-}
 static NSMutableDictionary<NSValue *, NSNumber *> *mt2PanOrigMaxTouches;
 static void MT2LimitAncestorPans(UIView *view) {
     if (!mt2PanOrigMaxTouches)

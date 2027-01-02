@@ -131,9 +131,6 @@ static BOOL HIndicatorsOn(void) {
 }
 static BOOL HCowbellOn(void) { return MMOnDefaultOff(kHCowbell); }
 // 数值子项:MMNumber 缺键与显式 0 不可区分,0 时用固化值。
-static double HNum(NSString *key, double solidified) {
-    return MMNumberOr(key, solidified); // 显式 0 不当缺键
-}
 // 返回类型校验:通用 getter 只认真实返回类型,标量/结构体返回值
 // 绝不当 id 读(ARC 会 retain/autorelease 伪对象,pool pop 时崩)。
 static char HReturnType(id obj, SEL sel) {
@@ -174,13 +171,6 @@ static NSString *HIndName(NSInteger type) {
     return @[@"Flashlight", @"Recording", @"VPN", @"Mute",
              @"OrientationLock", @"Bluetooth", @"LowPower",
              @"DND"][type];
-}
-static NSString *HIndShowKey(NSInteger type) {
-    return @[@"indicatorsShowFlashlight", @"indicatorsShowRecording",
-             @"indicatorsShowVPN", @"indicatorsShowMute",
-             @"indicatorsShowOrientationLock",
-             @"indicatorsShowBluetooth", @"indicatorsShowLowPower",
-             @"indicatorsShowDND"][type];
 }
 // 布尔子项固化值全 true:MMOn 缺键=开、显式 false=关。
 static BOOL HIndShow(NSInteger type) { (void)type; return YES; } // 子项开关已删,固化全开

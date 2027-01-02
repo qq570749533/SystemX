@@ -73,23 +73,6 @@ static id MM5EMsgObj(id obj, SEL sel, id arg) {
 static BOOL MM5EPlausibleObjectPtr(const void *ptr) {
     return ptr && (uintptr_t)ptr >= 0x10000;
 }
-static id MM5EIvar(id obj, const char *name) {
-    if (!obj || !name) return nil;
-    Class cls = object_getClass(obj);
-    Ivar ivar = class_getInstanceVariable(cls, name);
-    if (!ivar) return nil;
-    const char *type = ivar_getTypeEncoding(ivar);
-    if (!type || type[0] != '@') return nil;
-    ptrdiff_t offset = ivar_getOffset(ivar);
-    if (offset < 0 ||
-        (size_t)offset + sizeof(void *) > class_getInstanceSize(cls))
-        return nil;
-    void *raw = *(void **)((char *)(__bridge void *)obj + offset);
-    __unsafe_unretained id value = (__bridge id)raw;
-    if (!MM5EPlausibleObjectPtr((__bridge const void *)value))
-        return nil;
-    return value;
-}
 static NSArray<NSString *> *MM5EEncodingTokens(const char *enc) {
     if (!enc) return nil;
     NSMutableArray<NSString *> *tokens = [NSMutableArray array];
@@ -262,9 +245,6 @@ static NSString *MM5EText(NSString *key) {
     if ([v isKindOfClass:[NSNumber class]]) v = [v stringValue];
     if (![v isKindOfClass:[NSString class]]) return nil;
     return ((NSString *)v).length ? v : nil;
-}
-static BOOL MM5EInSpringBoard(void) {
-    return [MMBundleID() isEqualToString:@"com.apple.springboard"];
 }
 
 #pragma mark - 1. HideSerialNumber(仅 Preferences)

@@ -46,7 +46,7 @@
 			<key>label</key>
 			<string>控制中心与状态栏</string>
 			<key>subtitle</key>
-			<string>24 个开关</string>
+			<string>13 个开关</string>
 			<key>systemImage</key>
 			<string>switch.2</string>
 		</dict>
@@ -154,7 +154,7 @@
 			<key>label</key>
 			<string>设置与系统</string>
 			<key>subtitle</key>
-			<string>16 个开关</string>
+			<string>14 个开关</string>
 			<key>systemImage</key>
 			<string>gearshape.fill</string>
 		</dict>

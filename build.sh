@@ -133,7 +133,9 @@ expect = {
     'build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs': 8,
 }
 paths = sorted(glob.glob('build/root/**/*.dylib', recursive=True)) + \
-        ['build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs']
+        ['build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs',
+         'build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/SystemBoxPassByCC',
+         'build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/SystemBoxCCRespring']
 for path in paths:
     d = open(path, 'rb').read()
     magic, cputype, subtype, filetype = struct.unpack_from('<IiiI', d, 0)

@@ -1,6 +1,6 @@
 #!/bin/sh
 # 不杀任何进程:安装中杀 mediaserverd/cfprefsd 会卡安装/注销打断 dpkg;装完注销统一重载。
-# 只在真卸载/清除时清理静音模块托管键;覆盖重装/升级(upgrade)不清,
+# 只在真卸载/清除时清理静音/PassBy 模块托管键;覆盖重装/升级(upgrade)不清,
 # 否则重装后模块消失。postinst 会按开关状态重新预写。
 case "$1" in
   remove|purge)
@@ -10,12 +10,17 @@ case "$1" in
              /var/containers/Bundle/Application/.jbroot-*/usr/bin/plutil; do
       [ -x "$p" ] && PLUTIL="$p" && break
     done
-    if [ -f "$MUTE" ] && [ -n "$PLUTIL" ]; then
-      "$PLUTIL" -remove SBIconVisibility "$MUTE" 2>/dev/null || true
-      if [ "$("$PLUTIL" -p "$MUTE" 2>/dev/null)" = "{}" ]; then
+    for MUTE in "/var/Managed Preferences/mobile/com.apple.control-center.MuteModule.plist" \
+                "/var/Managed Preferences/mobile/com.systembox.passbycc.plist"; do
+      if [ -f "$MUTE" ] && [ -n "$PLUTIL" ]; then
+        "$PLUTIL" -remove SBIconVisibility "$MUTE" 2>/dev/null || true
+        if [ "$("$PLUTIL" -p "$MUTE" 2>/dev/null)" = "{}" ]; then
+          rm -f "$MUTE" 2>/dev/null || true
+        fi
+      elif [ -f "$MUTE" ]; then
         rm -f "$MUTE" 2>/dev/null || true
       fi
-    fi
+    done
     ;;
 esac
 exit 0

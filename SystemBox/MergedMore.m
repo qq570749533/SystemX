@@ -16,7 +16,6 @@
 #import <math.h>
 #import <string.h>
 #import <mach/mach.h>
-#import <dlfcn.h>
 #import <sys/sysctl.h>
 #import <spawn.h>
 #import <sys/stat.h>
@@ -41,7 +40,7 @@ static NSArray<NSString *> *MMDefaultOnKeys(void) {
              @"recorderBubbleEnabled", @"ccMuteModuleEnabled",
              @"tvLockEnabled", @"slideshowProgressEnabled",
              @"removeWidgetBGEnabled", @"quickAppsKillEnabled",
-             @"psCameraEnabled", @"cameraFullscreenPhotoEnabled", @"cameraFullscreenVideoEnabled", @"cameraDoubleTapEnabled", @"cameraPauseEnabled", @"cameraTorchEnabled", @"cameraElapsedEnabled", @"cameraTapConfigEnabled", @"cameraShutterMuteEnabled", @"cameraWeChatMuteEnabled", @"cameraFullscreenPhotoOutputEnabled", @"cameraKeep169PhotoEnabled", @"cameraDefaultAspect169Enabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled"];
+             @"cameraFullscreenPhotoEnabled", @"cameraFullscreenVideoEnabled", @"cameraDoubleTapEnabled", @"cameraPauseEnabled", @"cameraTorchEnabled", @"cameraElapsedEnabled", @"cameraTapConfigEnabled", @"cameraShutterMuteEnabled", @"cameraWeChatMuteEnabled", @"cameraFullscreenPhotoOutputEnabled", @"cameraKeep169PhotoEnabled", @"cameraDefaultAspect169Enabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled"];
 }
 static NSArray<NSString *> *MMDefaultOffKeys(void) {
     return @[@"removeWidgetBGMaterialEnabled",
@@ -246,7 +245,12 @@ static void MMWeChatPrefsChanged(CFNotificationCenterRef c, void *o,
     });
 }
 static void MMCallOptionalInstalls(void) {
-    if (SBXIsBlockedFamily()) return; // QQ/抖音族(含 appex/musically)整批不装
+    if ([MMBundleID() isEqualToString:@"com.zhiliaoapp.musically"]) {
+        // musically 只放行去创建按钮一项(5G 内分流),其余整批不装
+        @try { MMInstallBatch5G(); } @catch (__unused NSException *e) {}
+        return;
+    }
+    if (SBXIsBlockedFamily()) return; // QQ/抖音族整批不装
     // 微信保打开:只装微信静音(More2 分流)+WXNoInterrupt(5D 内分流),
     // 其余批次全跳过(全量 hook 致微信打开卡死,用户实证)。
     // 逐批次异常隔离:一处抛异常不拖死后续全部批次。
@@ -1912,6 +1916,10 @@ static void MMInstallAll(void) {
         MMInstallAVPiP();
 }
 __attribute__((constructor)) static void MMInit(void) {
+    if ([MMBundleID() isEqualToString:@"com.zhiliaoapp.musically"]) {
+        @autoreleasepool { MMCallOptionalInstalls(); }
+        return;
+    }
     if (SBXIsBlockedFamily()) return; // QQ/抖音族整包不装
     if ([[NSProcessInfo processInfo].processName isEqualToString:@"replayd"]) return;
     if (SBXIsWeChatFamily()) {

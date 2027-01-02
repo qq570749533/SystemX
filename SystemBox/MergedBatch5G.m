@@ -83,10 +83,6 @@ static char MM5GReturnType(id obj, SEL sel) {
 static BOOL MM5GReturnsObject(id obj, SEL sel) {
     return MM5GReturnType(obj, sel) == '@';
 }
-static BOOL MM5GReturnsBool(id obj, SEL sel) {
-    char t = MM5GReturnType(obj, sel);
-    return t == 'B' || t == 'c';
-}
 static id MM5GMsg(id obj, SEL sel) {
     return MM5GReturnsObject(obj, sel)
         ? ((id (*)(id, SEL))objc_msgSend)(obj, sel) : nil;
