@@ -12,6 +12,7 @@
 // rename this file to .mm and declare it as a C++ function.
 
 #import <Foundation/Foundation.h>
+#import "../SystemBox/SBXProbe.h"
 #import <notify.h>
 #import <UIKit/UIKit.h>
 #import <AudioToolbox/AudioToolbox.h>
@@ -911,10 +912,24 @@ static void SBXSliderLayout(id self, SEL _cmd) {
 static IMP sbxSliderOrigSetValue = NULL;
 static IMP sbxSliderOrigSendActions = NULL;
 static void SBXSliderTickIfTagged(id self) {
-    if ([self isKindOfClass:[UISlider class]] &&
-        [(UISlider *)self isTracking] &&
-        objc_getAssociatedObject(self, kSBXSliderTickKey))
-        [[SBXSliderTickTarget shared] sliderChanged:(UISlider *)self];
+    if (![self isKindOfClass:[UISlider class]] ||
+        ![(UISlider *)self isTracking]) return;
+    UISlider *slider = (UISlider *)self;
+    if (!objc_getAssociatedObject(slider, kSBXSliderTickKey)) {
+        // layout没跑/没打标兜底:祖先有SliderCell才现场打标
+        BOOL inSliderCell = NO;
+        for (UIView *v = slider.superview; v; v = v.superview)
+            if ([NSStringFromClass([v class]) containsString:@"SliderCell"]) { inSliderCell = YES; break; }
+        if (!inSliderCell) return;
+        double step = slider.maximumValue <= 1.0 ? 0.01
+            : slider.maximumValue >= 100 ? 10.0
+            : MAX(0.0001, (slider.maximumValue - slider.minimumValue) / 20.0);
+        objc_setAssociatedObject(slider, kSBXSliderTickKey, @(step), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(slider, kSBXSliderLastKey,
+            @((NSInteger)llround(slider.value / step)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        SBXProbeLog(@"slider", [NSString stringWithFormat:@"fallback attach step=%.3f range=%.2f-%.2f", step, slider.minimumValue, slider.maximumValue]);
+    }
+    [[SBXSliderTickTarget shared] sliderChanged:slider];
 }
 static void SBXSliderSetValue(id self, SEL _cmd, float value) {
     if (sbxSliderOrigSetValue)
@@ -1061,6 +1076,16 @@ static void SBXRegisterSliderCell(void) {
 
 // 0x4000 — subclasses override with their plist name.
 - (NSString *)sb_specifierPlistName { return @"Root"; }
+- (void)sbx_copyProbeLog:(id)sender {
+    NSString *log = SBXProbeCopyAll();
+    [UIPasteboard generalPasteboard].string = log;
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"探针日志已复制"
+        message:[NSString stringWithFormat:@"共 %lu 行,粘贴发回即可", (unsigned long)[log componentsSeparatedByString:@"\n"].count]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+- (void)sbx_clearProbeLog:(id)sender { SBXProbeClear(); }
 
 // 0x400c — lazy-load specifiers from <sb_specifierPlistName>.plist, target=self.
 // NOTE: read/write of prefs is NOT via PS defaults domain; see read/setPreferenceValue below.

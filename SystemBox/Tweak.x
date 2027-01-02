@@ -5278,7 +5278,7 @@ static void SBPrefsChanged(CFNotificationCenterRef center, void *observer,
         BOOL isSpringBoard = [bundleID isEqualToString:@"com.apple.springboard"];
         BOOL isPreferences = [bundleID isEqualToString:@"com.apple.Preferences"];
         BOOL isPhotos = [bundleID isEqualToString:@"com.apple.mobileslideshow"];
-        if ([bundleID isEqualToString:@"com.tencent.mqq"]) return; // QQ保打开:整包不装
+        if (([bundleID isEqualToString:@"com.tencent.mqq"] || [bundleID isEqualToString:@"com.ss.iphone.ugc.Aweme"])) return; // QQ保打开:整包不装
         if (!isSpringBoard && !isPreferences && !isPhotos) {
             // 通用 UIKit 进程门控:只在 .app 主进程装 KB/PiP,
             // appex/守护进程直接返回,不主动 dlopen AVKit

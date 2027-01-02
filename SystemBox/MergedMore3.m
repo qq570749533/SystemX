@@ -2173,7 +2173,7 @@ static void MM3PrefsChanged(CFNotificationCenterRef center, void *observer,
 
 __attribute__((constructor)) static void MM3Init(void) {
     if ([[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.tencent.xin"] ||
-        [[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.tencent.mqq"]) return; // 微信/QQ保打开
+        ([[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.tencent.mqq"] || [[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return; // 微信/QQ保打开
     // 合并后主 dylib 也注入 replayd:本模块在守护进程不装,只跑 RecordReplay
     if ([[NSProcessInfo processInfo].processName isEqualToString:@"replayd"]) return;
     @autoreleasepool {

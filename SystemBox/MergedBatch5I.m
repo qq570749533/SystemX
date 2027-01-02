@@ -105,6 +105,7 @@
 //    32 字节 audit token)、宽度 micro(0..1000000)、
 //    op/status 状态码与原版一致。
 #import <Foundation/Foundation.h>
+#import "SBXProbe.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
@@ -778,6 +779,7 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
         packet.widthMicro =
             (uint32_t)lroundf(MM5IClampF(width, 0, 1) * 1000000.0f);
         BOOL ok = MM5IBeamExchange(&packet);
+        SBXProbeLog(@"flashlight", [NSString stringWithFormat:@"exchange op=%u ok=%d status=%u width=%u", op, ok, packet.status, packet.widthMicro]);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (completion) completion(ok, packet);
         });
@@ -818,6 +820,7 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
                   }
               }
               [self publish];
+              if (self.available && self->_widthPending) [self scheduleWidth];
           }];
 }
 - (void)requestWidth:(float)width {
@@ -879,8 +882,8 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
     [_backend refresh];
     if (!_available || _backend.level <= 0 || !_backend.available ||
         _backend.overheated) {
-        _widthPending = NO;
-        return;
+        SBXProbeLog(@"flashlight", [NSString stringWithFormat:@"scheduleWidth deferred avail=%d level=%.3f backendAvail=%d over=%d pending=%.3f", _available, _backend.level, _backend.available, _backend.overheated, _pendingWidth]);
+        return; // 保留pending,refresh成功后补发,不丢拖动
     }
     _widthPending = NO;
     // 先重申亮度触发原生SetSegment捕获,再发宽度让服务端
@@ -1048,6 +1051,7 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
         ![cls instancesRespondToSelector:publishedSel] ||
         ![cls instancesRespondToSelector:setStateSel] ||
         ![cls instancesRespondToSelector:setStateLayerSel]) {
+        SBXProbeLog(@"flashlight", [NSString stringWithFormat:@"ca unavailable cls=%@ url=%@", cls, url.path]);
         NSLog(@"[Flashlight18] Artwork unavailable: package");
         return;
     }
@@ -1079,6 +1083,7 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
     _packageView.userInteractionEnabled = NO;
     [self addSubview:_packageView];
     _ready = YES;
+    SBXProbeLog(@"flashlight", [NSString stringWithFormat:@"ca ready url=%@ layers=%lu", url.path, (unsigned long)layers.count]);
     SEL stateSel = NSSelectorFromString(@"setState:animated:");
     ((void (*)(id, SEL, id, BOOL))objc_msgSend)(_packageView, stateSel,
                                                 @"State 0", NO);
@@ -1107,6 +1112,7 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
         1.0, nil);
 }
 - (void)setExpanded:(BOOL)expanded {
+    if (!_ready) { @try { [self loadPackage]; } @catch (__unused NSException *e) {} }
     if (!_ready) return;
     _presenting = expanded;
     SEL sel = NSSelectorFromString(@"setState:animated:");

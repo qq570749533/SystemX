@@ -79,6 +79,7 @@
 // SBRecordingIndicatorView 加属性方法;通知观察者为本文件
 // handler 对象而非 VC 本身新增 ir_* 方法。
 #import <Foundation/Foundation.h>
+#import "SBXProbe.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
@@ -394,6 +395,12 @@ static void HIndHideDot(NSInteger type) {
 // 状态入口:缓存 active,主开关/子项关时只缓存不显示(原版
 // update 以 showX 门控);圆点未建时等建好后按缓存补显。
 static void HIndSetActive(NSInteger type, BOOL active) {
+    if (![NSThread isMainThread]) { // FlashlightLevel 在 CoreMedia 后台队列发,后台改约束抛异常 SIGABRT(18:13 ips)
+        dispatch_async(dispatch_get_main_queue(), ^{
+            HIndSetActive(type, active);
+        });
+        return;
+    }
     hIndActive[type] = active;
     if (!HIndicatorsOn() || !HIndShow(type)) return;
     if (!hIndDots[type]) return;

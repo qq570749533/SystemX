@@ -40,6 +40,7 @@
 //     com.iosdump.zoneprefs 引擎,本文件只移植长按补丁本身。
 //  3. 设置页需提供上述开关与子项键,默认关/缺省即原版默认。
 #import <Foundation/Foundation.h>
+#import "SBXProbe.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
@@ -2002,26 +2003,27 @@ static void FKbrcLayoutHost(UIView *host) {
     [[glass viewWithTag:90212] removeFromSuperview];
     for (UIView *sub in glass.subviews.copy)
         if (sub.tag != 90211) [sub removeFromSuperview];
-    // 玻璃叠在 backdrop 之上、按键之下
-    UIView *backdrop = candidates.firstObject;
-    if (glass.superview != host) {
-        if (backdrop.superview == host)
-            [host insertSubview:glass aboveSubview:backdrop];
-        else
-            [host insertSubview:glass atIndex:0];
-    }
+    // 玻璃确定性z序:优先backdrop直接子视图之上、永不assistant之上
+    // (firstObject可能是assistant,插其上=模糊盖全部按键)。
+    UIView *backdrop = nil;
+    for (UIView *cand in candidates)
+        if (backdropClass && [cand isKindOfClass:backdropClass]) { backdrop = cand; break; }
+    if (!backdrop) backdrop = candidates.firstObject;
+    UIView *anchor = backdrop;
+    while (anchor && anchor.superview != host) anchor = anchor.superview;
+    if (anchor && anchor != glass)
+        [host insertSubview:glass aboveSubview:anchor];
+    else if (glass.superview != host)
+        [host insertSubview:glass atIndex:0];
+    SBXProbeLog(@"keyboard", [NSString stringWithFormat:@"host=%@ panel=%@ backdrop=%@ anchor=%@ glassIdx=%lu subviews=%lu", NSStringFromClass([host class]), NSStringFromCGRect(panel), NSStringFromClass([backdrop class]), NSStringFromClass([anchor class]), (unsigned long)[host.subviews indexOfObject:glass], (unsigned long)host.subviews.count]);
     glass.frame = panel;
     glass.clipsToBounds = YES;
     glass.hidden = NO;
     glass.layer.shadowOpacity = 0;
     // 键盘面板本身裁顶部圆角(只裁玻璃时 backdrop 方角仍露),
     // 无阴影。半径在下方 radius 计算后统一应用到候选 backdrop。
-    for (UIView *cand in candidates) {
-        cand.layer.shadowOpacity = 0;
-        cand.layer.cornerRadius = 32;
-        cand.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
-        cand.layer.masksToBounds = YES;
-    }
+    // 只裁玻璃不裁面板/候选栏(改整个面板会裁插件栏内容)
+    for (UIView *cand in candidates) cand.layer.shadowOpacity = 0;
     for (UIView *sub in glass.subviews) sub.frame = glass.bounds;
     CGFloat radius = 32; // 键盘圆角固定32
     SBXKBGlassView *liquidView =

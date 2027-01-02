@@ -15,6 +15,7 @@
 //   animationSpeedEnabled / animationSpeedCoefficient(缺键0.58) /
 //   ccRespringEnabled / menuSleepEnabled
 #import <Foundation/Foundation.h>
+#import "SBXProbe.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
@@ -103,6 +104,7 @@ static NSString *B5CJBRoot(void) {
     }
     return nil;
 }
+static NSArray<NSString *> *B5CCranePendingPaths(void);
 // jbroot 候选:jbroot 前缀、/var/jb、原路径,取第一个存在的。
 static NSString *B5CExistingPath(NSString *posixPath) {
     NSMutableArray<NSString *> *candidates = [NSMutableArray array];
@@ -803,12 +805,10 @@ static void B5CRefreshCraneGestures(void);
                     @"pendingBundleID": bid,
                     @"pendingTime": @([NSDate date]
                         .timeIntervalSince1970)};
-                for (NSString *path in @[
-                    @"/var/jb/var/mobile/Library/Preferences/"
-                     "com.systembox.pending.plist",
-                    @"/var/mobile/Library/Preferences/"
-                     "com.systembox.pending.plist"])
-                    [pending writeToFile:path atomically:YES];
+                for (NSString *path in B5CCranePendingPaths()) {
+                    BOOL wrote = [pending writeToFile:path atomically:YES];
+                    SBXProbeLog(@"crane", [NSString stringWithFormat:@"pending write %@ ok=%d bid=%@", path, wrote, bid]);
+                }
                 CFNotificationCenterPostNotification(
                     CFNotificationCenterGetDarwinNotifyCenter(),
                     CFSTR("com.systembox.crane.openAppSettings"),
@@ -2928,6 +2928,14 @@ static void B5CInstallSliderTick(void) {
 // 进设置没进该应用页。改:SB写pending+拉起Preferences,
 // Preferences进程内按specifier结构逐级模拟点选(AltList
 // 应用页specifier identifier=bundleID已实锤)。
+static NSArray<NSString *> *B5CCranePendingPaths(void) {
+    NSMutableArray *paths = [NSMutableArray array];
+    NSString *root = B5CJBRoot();
+    if (root) [paths addObject:[root stringByAppendingString:@"/var/mobile/Library/Preferences/com.systembox.pending.plist"]];
+    [paths addObject:@"/var/jb/var/mobile/Library/Preferences/com.systembox.pending.plist"];
+    [paths addObject:@"/var/mobile/Library/Preferences/com.systembox.pending.plist"];
+    return paths;
+}
 static BOOL B5CIsPreferences(void) {
     return [MMBundleID() isEqualToString:@"com.apple.Preferences"];
 }
@@ -3048,6 +3056,7 @@ static void B5CCraneNavStep(void) {
             else if (acted) b5cCraneNavStage = bestPrio;
         }
     }
+    SBXProbeLog(@"crane", [NSString stringWithFormat:@"nav top=%@ specs=%lu bestPrio=%d acted=%d stage=%d tries=%d bid=%@", NSStringFromClass([top class]), (unsigned long)([specs isKindOfClass:[NSArray class]] ? specs.count : 0), bestPrio, acted, b5cCraneNavStage, b5cCraneNavTries, b5cCraneNavBid]);
     if (b5cCraneNavStage < 3)
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
             (int64_t)(0.35 * NSEC_PER_SEC)),
@@ -3061,11 +3070,7 @@ static void B5CCraneCheckPending(void) {
     id ts = CFBridgingRelease(CFPreferencesCopyAppValue(
         CFSTR("pendingTime"), CFSTR("com.systembox.pending")));
     if (![bid isKindOfClass:[NSString class]] || ![bid length]) {
-        for (NSString *path in @[
-            @"/var/jb/var/mobile/Library/Preferences/"
-             "com.systembox.pending.plist",
-            @"/var/mobile/Library/Preferences/"
-             "com.systembox.pending.plist"]) {
+        for (NSString *path in B5CCranePendingPaths()) {
             NSDictionary *d =
                 [NSDictionary dictionaryWithContentsOfFile:path];
             if ([d[@"pendingBundleID"] isKindOfClass:[NSString class]] &&
@@ -3076,6 +3081,7 @@ static void B5CCraneCheckPending(void) {
             }
         }
     }
+    SBXProbeLog(@"crane", [NSString stringWithFormat:@"checkPending bid=%@ ts=%@", bid, ts]);
     if (![bid isKindOfClass:[NSString class]] ||
         ![bid length]) return;
     if ([ts isKindOfClass:[NSNumber class]] &&
@@ -3084,13 +3090,7 @@ static void B5CCraneCheckPending(void) {
     CFPreferencesSetAppValue(CFSTR("pendingBundleID"), NULL,
                              CFSTR("com.systembox.pending"));
     CFPreferencesAppSynchronize(CFSTR("com.systembox.pending"));
-    for (NSString *path in @[
-        @"/var/jb/var/mobile/Library/Preferences/"
-         "com.systembox.pending.plist",
-        @"/var/mobile/Library/Preferences/"
-         "com.systembox.pending.plist"])
-        [[NSFileManager defaultManager] removeItemAtPath:path
-                                                   error:nil];
+    // pending导航完成/超时才删,此处保留供重试
     b5cCraneNavBid = [bid copy];
     b5cCraneNavStage = 0;
     b5cCraneNavTries = 0;

@@ -427,7 +427,7 @@ __attribute__((constructor)) static void OKEntry(void) {
     if ([[NSBundle mainBundle].bundleIdentifier
             isEqualToString:@"com.tencent.xin"] ||
         [[NSBundle mainBundle].bundleIdentifier
-            isEqualToString:@"com.tencent.mqq"]) return;
+            isEqualToString:@"com.tencent.mqq"] || [[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
     // 已并入主 dylib(注入含 UIKit,同原版范围),其余进程不做门控
     SBXFeatureWatch();
     // 键盘类晚加载:每次键盘将出现时补装(幂等,已装跳过)

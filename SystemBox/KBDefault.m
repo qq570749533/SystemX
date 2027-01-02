@@ -199,7 +199,7 @@ __attribute__((constructor)) static void KBDefaultInit(void) {
     if ([[NSBundle mainBundle].bundleIdentifier
             isEqualToString:@"com.tencent.xin"] ||
         [[NSBundle mainBundle].bundleIdentifier
-            isEqualToString:@"com.tencent.mqq"]) return;
+            isEqualToString:@"com.tencent.mqq"] || [[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
     @autoreleasepool {
         // 弹出时记录安全输入状态，收起时据此跳过
         [[NSNotificationCenter defaultCenter] addObserverForName:UIKeyboardWillShowNotification

@@ -18,6 +18,7 @@
 // 缺键=空格,同原版)。关闭任一开关:hook 走原逻辑、已上岛元素
 // invalidate 释放、Siri 边缘层拆除,恢复原状。
 #import <Foundation/Foundation.h>
+#import "SBXProbe.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
@@ -959,7 +960,9 @@ static void MM5ELSEnableBlending(id att0) {
         _queue = MM5EMsg(_device,
             NSSelectorFromString(@"newCommandQueue"));
         if (!_queue) return;
-        if (NO && [self setupAssetPipeline]) { // 素材管线中央光晕多轮未除,改边缘 shader(中心 alpha 恒0)
+        BOOL assetOK = [self setupAssetPipeline];
+        SBXProbeLog(@"siri", [NSString stringWithFormat:@"assetPipeline=%d assetReady=%d", assetOK, _assetReady]);
+        if (assetOK) { // 原素材 NewSiri.metallib/EdgeNoise 真正用上,失败落回边缘shader
             _metalLayer = [layerCls layer];
             ((void (*)(id, SEL, id))objc_msgSend)(_metalLayer,
                 NSSelectorFromString(@"setDevice:"), _device);

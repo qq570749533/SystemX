@@ -21,6 +21,7 @@
 // 守卫:进程名 mediaserverd、机型白名单、dladdr 自身镜像校验、
 // ISP 符号存在才 MSHookFunction(dlsym),析构钩子同原版 D1/D2。
 #import <Foundation/Foundation.h>
+#import "SBXProbe.h"
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
 #import <mach/mach.h>
@@ -196,6 +197,7 @@ static int SBApplyBeamLocked(int gen, void *self,
         return origSetIndividual[gen] ?
             origSetIndividual[gen](self, a, b) : 0;
     int result = segmentFn[gen](self, a, 0, 0, count, levels, extra);
+    SBXProbeLog(@"beam", [NSString stringWithFormat:@"apply gen=%d width=%.3f count=%u levels=%u/%u/%u result=%d", gen, sbBeamWidth, count, count>0?levels[0]:0, count>1?levels[1]:0, count>2?levels[2]:0, result]);
     if (result == 0) sbBeamConfirmed = 1;
     static volatile int logged;
     if (!logged) {
@@ -274,6 +276,7 @@ static void SBBeamHandleRequest(void) {
         if (packet.magic == 0x46313842 && packet.version == 1 &&
             packet.sequence != 0 && packet.op >= 1 && packet.op <= 3 &&
             packet.widthMicro <= 1000000) {
+            SBXProbeLog(@"beam", [NSString stringWithFormat:@"handle op=%u width=%u captureValid=%d gen=%d active=%d confirmed=%d", packet.op, packet.widthMicro, sbCaptureValid, sbCaptureGen, sbBeamActive, sbBeamConfirmed]);
             pthread_mutex_lock(&sbBeamLock);
             switch (packet.op) {
                 case 2:
@@ -312,6 +315,7 @@ static void SBBeamInstall(void) {
         char build[64] = {0};
         size_t buildSize = sizeof(build);
         sysctlbyname("kern.osversion", build, &buildSize, NULL, 0);
+        SBXProbeLog(@"beam", [NSString stringWithFormat:@"candidate=loaded eligible=%d selfCheck=%d", SBBeamEligible(), SBBeamSelfCheck()]);
         NSLog(@"[Flashlight18Beam] candidate=loaded build=%s; "
               @"awaiting active beam client",
               build[0] ? build : "unknown");

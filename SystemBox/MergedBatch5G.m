@@ -46,6 +46,7 @@
 //    AWETabBarPlusButton / AWETabBarGeneralPlusButton /
 //    AWENormalModeTabBarGeneralPlusButton 的类方法 +button 返回 nil。
 #import <Foundation/Foundation.h>
+#import "SBXProbe.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -960,6 +961,7 @@ static BOOL MM5GAppLockHandleItem(id item, id iconView) {
     if (![type isEqualToString:@"com.p2kdev.applock.toggleProtection"])
         return NO;
     NSString *bundleID = MM5GAppLockBundleIDForIconView(iconView);
+    SBXProbeLog(@"applock", [NSString stringWithFormat:@"handleItem bid=%@ protected=%d", bundleID, MM5GAppLockIsProtected(bundleID)]);
     if (MM5GAppLockExempt(bundleID)) return YES;
     MM5GAppLockToggle(bundleID);
     return YES;
@@ -984,7 +986,16 @@ static BOOL MM5GControllerShouldActivate(id self, SEL _cmd, id manager,
         : YES;
 }
 static void MM5GAppLockToggle(NSString *bundleID) {
+    // 文件夹/桌面两条激活路径可能同次点击都触发:0.8s内同bid只toggle一次,防双触发抵消
+    static NSString *lastBid; static NSTimeInterval lastTime;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if ([lastBid isEqualToString:bundleID] && now - lastTime < 0.8) {
+        SBXProbeLog(@"applock", [NSString stringWithFormat:@"toggle dedupe bid=%@", bundleID]);
+        return;
+    }
+    lastBid = [bundleID copy]; lastTime = now;
     BOOL protectedApp = MM5GAppLockIsProtected(bundleID);
+    SBXProbeLog(@"applock", [NSString stringWithFormat:@"toggle bid=%@ protected=%d", bundleID, protectedApp]);
     void (^toggle)(void) = ^{
         MM5GAppLockSetProtected(bundleID, !protectedApp);
         if (!protectedApp) [MM5GAppLockUnlocked() removeObject:bundleID];
@@ -996,6 +1007,15 @@ static void MM5GAppLockToggle(NSString *bundleID) {
                                 });
     else
         toggle();
+}
+static IMP mm5gOrigManagerShouldActivate;
+static BOOL MM5GManagerShouldActivate(id self, SEL _cmd, id iconView, id item, NSInteger index) {
+    // 文件夹内长按走 SBHIconManager delegate(桌面走 SBIconController,已有效不碰)
+    SBXProbeLog(@"applock", [NSString stringWithFormat:@"managerShouldActivate type=%@ bid=%@", MM5GString(item, @selector(type)), MM5GAppLockBundleIDForIconView(iconView)]);
+    if (MM5GAppLockHandleItem(item, iconView)) return NO;
+    return mm5gOrigManagerShouldActivate
+        ? ((BOOL (*)(id, SEL, id, id, NSInteger))mm5gOrigManagerShouldActivate)(self, _cmd, iconView, item, index)
+        : YES;
 }
 static IMP mm5gOrigActivateShortcut;
 static BOOL MM5GActivateShortcut(id self, SEL _cmd, id shortcut,
@@ -1157,6 +1177,11 @@ static void MM5GInstallAppLock(void) {
                   (IMP)MM5GControllerShouldActivate,
                   &mm5gOrigControllerShouldActivate);
     }
+    Class iconManager = objc_getClass("SBHIconManager");
+    if (iconManager)
+        MMSwizzle(iconManager,
+                  @selector(iconView:shouldActivateApplicationShortcutItem:atIndex:),
+                  (IMP)MM5GManagerShouldActivate, &mm5gOrigManagerShouldActivate);
     Class workspace = objc_getClass("SBMainWorkspace");
     if (workspace)
         MMSwizzle(workspace, @selector(setCurrentTransaction:),

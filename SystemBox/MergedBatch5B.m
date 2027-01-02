@@ -1893,7 +1893,7 @@ void MMInstallBatch5B(void) {
     // 微信保打开:LeftPan/KeyBar/ChoicyPatch 整批不进微信
     // (此前靠分流不调用,此处明示防其它入口误装)。
     if ([MMBundleID() isEqualToString:@"com.tencent.xin"] ||
-        [MMBundleID() isEqualToString:@"com.tencent.mqq"]) return;
+        [MMBundleID() isEqualToString:@"com.tencent.mqq"] || [MMBundleID() isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
     MMGateInit();
     MM5BInstallKeyBar();
     MM5BInstallLeftPan();
