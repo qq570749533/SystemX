@@ -867,8 +867,11 @@ static id B5DSPFilterCollection(id collection, NSString *label) {
 static id B5DSPWrapReply(id block, NSString *label) {
     B5DSPNoteCall();
     if (!block) return nil;
-    void (^origBlock)(id, id, id) = block;
-    return [^(id a, id b, id c) {
+    // ips 实锤:ASDSoftwareUpdatesStore completion 第三参是标量,
+    // 按 (id,id,id) 包装时 ARC 对 x3 做 objc_retain PAC 崩。
+    // 只过滤第一参,其余 void* 原样透传不 retain。
+    void (^origBlock)(id, void *, void *) = block;
+    return [^(id a, void *b, void *c) {
         origBlock(B5DSPFilterCollection(a, label), b, c);
     } copy];
 }
