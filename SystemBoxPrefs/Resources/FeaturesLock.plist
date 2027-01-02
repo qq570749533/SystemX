@@ -429,6 +429,8 @@
 		<dict>
 			<key>cell</key>
 			<string>PSSliderCell</string>
+			<key>cellClass</key>
+			<string>SBXSliderCell</string>
 			<key>default</key>
 			<real>350.0</real>
 			<key>defaults</key>

@@ -39,6 +39,15 @@ clang $CFLAGS -bundle SystemBoxPrefs/SystemBoxPrefs.m $LDFLAGS \
   -o build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs
 codesign -f -s - build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs
 cp SystemBoxPrefs/Resources/* build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/
+# 临时绕过面容 CC 模块 bundle(CCSupport 加载)
+mkdir -p build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle
+# shellcheck disable=SC2086
+clang $CFLAGS -bundle SystemBoxPassByCC/PassByCC.m $LDFLAGS \
+  -framework UIKit -framework Foundation \
+  -F"$SDK/System/Library/PrivateFrameworks" -framework ControlCenterUIKit \
+  -o build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/SystemBoxPassByCC
+codesign -f -s - build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/SystemBoxPassByCC
+test -s build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/Info.plist || { echo "missing PassByCC Info.plist"; exit 1; }
 for f in Root Info FeaturesCC FeaturesLock FeaturesDesktop FeaturesCamera FeaturesKeyboard FeaturesApps FeaturesSystem FeaturesRecord; do
   test -s "build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/$f.plist" || { echo "missing $f.plist"; exit 1; }
 done
@@ -55,7 +64,8 @@ done
 find build/root -type d -exec chmod 755 {} +
 find build/root -type f -exec chmod 644 {} +
 chmod 755 build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib \
-  build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs
+  build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs \
+  build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/SystemBoxPassByCC
 
 # control 断言:无空行、四字段与版本确切
 if grep -q '^$' control; then echo "control has blank line"; exit 1; fi

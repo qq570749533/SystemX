@@ -219,6 +219,8 @@
 		<dict>
 			<key>cell</key>
 			<string>PSSliderCell</string>
+			<key>cellClass</key>
+			<string>SBXSliderCell</string>
 			<key>default</key>
 			<real>0.58</real>
 			<key>defaults</key>
@@ -278,66 +280,6 @@
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>default</key>
-			<real>20.0</real>
-			<key>defaults</key>
-			<string>com.systembox</string>
-			<key>key</key>
-			<string>leftPanSensitivity</string>
-			<key>label</key>
-			<string>边缘触发宽度</string>
-			<key>max</key>
-			<real>60.0</real>
-			<key>min</key>
-			<real>0.0</real>
-			<key>showValue</key>
-			<true/>
-			<key>systemImage</key>
-			<string>ruler</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>无导航栈时右滑关闭弹窗。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.systembox</string>
-			<key>key</key>
-			<string>leftPanDismissModalEnabled</string>
-			<key>label</key>
-			<string>右滑关闭弹窗</string>
-			<key>systemImage</key>
-			<string>xmark.circle.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>右滑回桌面。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.systembox</string>
-			<key>key</key>
-			<string>leftPanGoHomeEnabled</string>
-			<key>label</key>
-			<string>右滑回桌面</string>
-			<key>systemImage</key>
-			<string>house.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
 			<string>右滑越过触发阈值时触觉反馈，默认关。</string>
@@ -380,7 +322,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>PassByCCS 功能。</string>
+			<string>控制中心模块，临时绕过面容/密码解锁。开后在控制中心添加「临时绕过面容」磁贴并点亮。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -392,9 +334,9 @@
 			<key>key</key>
 			<string>passByCCSEnabled</string>
 			<key>label</key>
-			<string>PassByCCS</string>
+			<string>临时绕过面容</string>
 			<key>systemImage</key>
-			<string>creditcard.fill</string>
+			<string>faceid</string>
 		</dict>
 		<dict>
 			<key>cell</key>

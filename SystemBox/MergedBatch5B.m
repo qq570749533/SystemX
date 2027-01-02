@@ -9,9 +9,8 @@
 //  KeyBar: keyBarEnabled(关) keyBarBottomGap(0,正=键盘上移留底距)
 //          keyBarKeysOffset(0,正=地球/听写键下移)
 //          keyBarQuickActionsEnabled(默认开)
-//  LeftPan: leftPanEnabled(关) leftPanSensitivity(0->20,右边缘
-//          触发宽度) leftPanDismissModalEnabled(默认开)
-//          leftPanGoHomeEnabled(默认开) leftPanHapticEnabled(关)
+//  LeftPan: leftPanEnabled 单开关(返回/关弹窗/回桌面全含,
+//          触发宽度固定 20) leftPanHapticEnabled(关)
 //  ChoicyPatch: choicyPatchEnabled(关,仅 Preferences)
 // 注:LeftPan 原包是「右边缘向左滑」返回/关弹窗/回桌面(shouldReceive
 // 查距右边缘<=sensitivity、shouldBegin 查 vx<=0),非左边缘右滑;
@@ -701,8 +700,7 @@ static BOOL MM5BLeftPanProcessAllowed(void) {
 }
 
 static double MM5BLeftPanSensitivity(void) {
-    double v = MMNumber(@"leftPanSensitivity");
-    return v == 0 ? 20 : v; // 原包仅 0 时默认 20,不钳制
+    return 20; // 合并单开关后固定原版默认 20,不再调节
 }
 
 // UIView screenDismissPanGestureRecognizer 属性(原包关联对象,
@@ -870,10 +868,8 @@ static BOOL MM5BShouldBegin(id self, SEL _cmd,
     if (!parent || parent.viewControllers.count > 1) return NO;
     if (MM5BVCIsDismissable(parent) ||
         MM5BVCIsDismissable(parent.topViewController)) {
-        if (!MMOn(@"leftPanDismissModalEnabled")) return NO;
         mm5bPanMode = 1;
     } else {
-        if (!MMOn(@"leftPanGoHomeEnabled")) return NO;
         mm5bPanMode = 2;
     }
     mm5bPanNav = parent;

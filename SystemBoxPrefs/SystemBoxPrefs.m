@@ -14,6 +14,7 @@
 #import <Foundation/Foundation.h>
 #import <notify.h>
 #import <UIKit/UIKit.h>
+#import <objc/runtime.h>
 #import <CoreGraphics/CoreGraphics.h>
 #include <spawn.h>
 #include <unistd.h>
@@ -170,7 +171,7 @@ static NSSet<NSString *> *SBXPrefWhitelist(void) {
             @"widgetMultiItemDrag",
             @"hideFolderTitleBackground",
             @"appStoreAdEnabled", @"noCShareEnabled", @"batmanEnabled", @"filesBrowsingOnlyEnabled", @"rippleEnabled", @"silkCursorEnabled", @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled", @"recordAnywhereEnabled", @"recorderBubbleEnabled",
-            @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"cameraFullscreenPhotoEnabled", @"cameraFullscreenVideoEnabled", @"cameraDoubleTapEnabled", @"cameraPauseEnabled", @"cameraTorchEnabled", @"cameraElapsedEnabled", @"cameraTapConfigEnabled", @"cameraTopOffset", @"cameraBottomOffset", @"cameraModeDialOffset",  @"autoScrollEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled", @"cameraShutterMuteEnabled", @"cameraWeChatMuteEnabled", @"cameraFullscreenPhotoOutputEnabled", @"cameraKeep169PhotoEnabled", @"cameraDefaultAspect169Enabled", @"cameraDefaultCaptureMode", @"swipeClearNotificationsEnabled", @"randomPasscodeEnabled", @"noMoreDisabledEnabled", @"notiTapDelayEnabled", @"alarmVibrateEnabled", @"hideAVControlsEnabled", @"keyBarEnabled", @"leftPanEnabled", @"choicyPatchEnabled", @"craneSwitchEnabled", @"gitFariEnabled", @"animationSpeedEnabled", @"ccRespringEnabled", @"menuSleepEnabled", @"gradientSoundEnabled", @"stayPutEnabled", @"wxNoInterruptEnabled", @"hideSerialEnabled", @"hideSerialActivation", @"hideSerialHideAll", @"liquidSiriEnabled", @"dynamicXOrientationEnabled", @"dynamicXDownloadEnabled", @"dynamicXBluetoothEnabled", @"dynamicXFlashlightEnabled", @"dynamicXNotificationEnabled", @"dynamicXTemperatureEnabled", @"dynamicXLowPowerEnabled", @"dynamicXFPSEnabled", @"popOutButtonsEnabled", @"storeIDEnabled", @"zoneLongPressEnabled", @"kbrcEnabled", @"boardSwipeEnabled", @"passByCCSEnabled", @"appLockEnabled", @"tiktokNoCreateButtonEnabled", @"swipeClearSensitivity", @"keyBarBottomGap", @"keyBarKeysOffset", @"leftPanSensitivity", @"craneSwipeDirection", @"animationSpeedCoefficient", @"gradientSoundRampSeconds", @"keyBarQuickActionsEnabled", @"leftPanDismissModalEnabled", @"leftPanGoHomeEnabled", @"leftPanHapticEnabled", @"craneAutoLaunchEnabled", @"boardSwipeHapticEnabled", @"boardSwipeKeyboardSwitchEnabled", @"boardSwipePredictionBarEnabled", @"hsDeviceName", @"hsSoftware", @"hsModelName", @"hsModelNum", @"hsSerialNum", @"hsWarrantyTxt", @"hsWarrantyDate", @"hsNetwork", @"hsSongs", @"hsVideos", @"hsPhotos", @"hsApps", @"hsCapacity", @"hsAvailable", @"hsCarrier", @"hsWifi", @"hsBluetooth", @"hsIMEI", @"hsICCID", @"hsMEID", @"hsModem", @"hsEID", @"hsCarrierLock", @"hsVersion", @"hsSummary", @"hsBattery", @"stayPutBlockedApps", @"appLockProtectedApps", @"indicatorsEnabled", @"cowbellXEnabled", @"flashlight18Enabled", @"flashlight18AutoExpandEnabled", @"flashlight18BeamTrialEnabled", @"indicatorsShowVPN", @"indicatorsShowMute", @"indicatorsShowDND", @"indicatorsShowOrientationLock", @"indicatorsShowFlashlight", @"indicatorsShowLowPower", @"indicatorsShowBluetooth", @"indicatorsShowRecording", @"indicatorsShowCustomOrder", @"indicatorsSize", @"indicatorsSpacing", @"indicatorsOffsetX", @"indicatorsOffsetY", @"indicatorsCustomOrder", @"animationSpeedWroteCoefficient", @"kbrcBlurStyle", @"kbrcKeyRadius", @"kbrcPanelRadius", @"popOutBorderWidth", @"popOutHapticsOnRelease", @"popOutHapticsStyle", @"popOutLock", @"popOutLockY", @"popOutVolDown", @"popOutVolDownY", @"popOutVolUp", @"popOutVolUpY", @"storeIDLookupTimeoutSeconds", @"storeIDRetrySeconds", @"storeIDRowHeight", @"zoneLongPressDuration", @"zoneLongPressGlyphSize"]];
+            @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"cameraFullscreenPhotoEnabled", @"cameraFullscreenVideoEnabled", @"cameraDoubleTapEnabled", @"cameraPauseEnabled", @"cameraTorchEnabled", @"cameraElapsedEnabled", @"cameraTapConfigEnabled", @"cameraTopOffset", @"cameraBottomOffset", @"cameraModeDialOffset",  @"autoScrollEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled", @"cameraShutterMuteEnabled", @"cameraWeChatMuteEnabled", @"cameraFullscreenPhotoOutputEnabled", @"cameraKeep169PhotoEnabled", @"cameraDefaultAspect169Enabled", @"cameraDefaultCaptureMode", @"swipeClearNotificationsEnabled", @"randomPasscodeEnabled", @"noMoreDisabledEnabled", @"notiTapDelayEnabled", @"alarmVibrateEnabled", @"hideAVControlsEnabled", @"keyBarEnabled", @"leftPanEnabled", @"choicyPatchEnabled", @"craneSwitchEnabled", @"gitFariEnabled", @"animationSpeedEnabled", @"ccRespringEnabled", @"menuSleepEnabled", @"gradientSoundEnabled", @"stayPutEnabled", @"wxNoInterruptEnabled", @"hideSerialEnabled", @"hideSerialActivation", @"hideSerialHideAll", @"liquidSiriEnabled", @"dynamicXOrientationEnabled", @"dynamicXDownloadEnabled", @"dynamicXBluetoothEnabled", @"dynamicXFlashlightEnabled", @"dynamicXNotificationEnabled", @"dynamicXTemperatureEnabled", @"dynamicXLowPowerEnabled", @"dynamicXFPSEnabled", @"popOutButtonsEnabled", @"storeIDEnabled", @"zoneLongPressEnabled", @"kbrcEnabled", @"boardSwipeEnabled", @"passByCCSEnabled", @"passByCCActive", @"appLockEnabled", @"tiktokNoCreateButtonEnabled", @"swipeClearSensitivity", @"keyBarBottomGap", @"keyBarKeysOffset", @"craneSwipeDirection", @"animationSpeedCoefficient", @"gradientSoundRampSeconds", @"keyBarQuickActionsEnabled", @"leftPanHapticEnabled", @"craneAutoLaunchEnabled", @"boardSwipeHapticEnabled", @"boardSwipeKeyboardSwitchEnabled", @"boardSwipePredictionBarEnabled", @"hsDeviceName", @"hsSoftware", @"hsModelName", @"hsModelNum", @"hsSerialNum", @"hsWarrantyTxt", @"hsWarrantyDate", @"hsNetwork", @"hsSongs", @"hsVideos", @"hsPhotos", @"hsApps", @"hsCapacity", @"hsAvailable", @"hsCarrier", @"hsWifi", @"hsBluetooth", @"hsIMEI", @"hsICCID", @"hsMEID", @"hsModem", @"hsEID", @"hsCarrierLock", @"hsVersion", @"hsSummary", @"hsBattery", @"stayPutBlockedApps", @"appLockProtectedApps", @"indicatorsEnabled", @"cowbellXEnabled", @"flashlight18Enabled", @"flashlight18AutoExpandEnabled", @"flashlight18BeamTrialEnabled", @"indicatorsShowVPN", @"indicatorsShowMute", @"indicatorsShowDND", @"indicatorsShowOrientationLock", @"indicatorsShowFlashlight", @"indicatorsShowLowPower", @"indicatorsShowBluetooth", @"indicatorsShowRecording", @"indicatorsShowCustomOrder", @"indicatorsSize", @"indicatorsSpacing", @"indicatorsOffsetX", @"indicatorsOffsetY", @"indicatorsCustomOrder", @"animationSpeedWroteCoefficient", @"kbrcBlurStyle", @"kbrcKeyRadius", @"kbrcPanelRadius", @"popOutBorderWidth", @"popOutHapticsOnRelease", @"popOutHapticsStyle", @"popOutLock", @"popOutLockY", @"popOutVolDown", @"popOutVolDownY", @"popOutVolUp", @"popOutVolUpY", @"storeIDLookupTimeoutSeconds", @"storeIDRetrySeconds", @"storeIDRowHeight", @"zoneLongPressDuration", @"zoneLongPressGlyphSize"]];
     });
     return keys;
 }
@@ -204,7 +205,7 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
                 filtered[@"cameraFullscreenVideoEnabled"] = oldFullscreen;
         }
     }
-    for (NSString *seedKey in @[@"alarmSearchEnabled", @"allowLocationOnceEnabled", @"allowNetworkEnabled", @"appBadgeEnabled", @"appStoreAdEnabled", @"autoScrollEnabled", @"avPhotosPiPEnabled", @"batmanEnabled", @"brightnessEnhanceEnabled", @"ccMuteModuleEnabled", @"evanescoEnabled", @"exactTimeAlarmsEnabled", @"exactTimeNotificationsEnabled", @"explosiveIconsEnabled", @"filesBrowsingOnlyEnabled", @"freePIPDisablePIPStashEnabled", @"freePIPEnabled", @"hideUpdateEraseEnabled", @"ios27StatusBarEnabled", @"kbDefaultEnabled", @"lensLockEnabled", @"moreLinesNotificationsEnabled", @"noCShareEnabled", @"notesReadOnlyEnabled", @"notificationGroupCountEnabled", @"notiflyxEnabled", @"oledDarkModeEnabled", @"oledKeyboardEnabled", @"oneNotificationListEnabled", @"photoHideEnabled", @"pipHookEnabled", @"powerSettingsEnabled", @"psCameraEnabled", @"cameraFullscreenPhotoEnabled", @"cameraFullscreenVideoEnabled", @"cameraDoubleTapEnabled", @"cameraPauseEnabled", @"cameraTorchEnabled", @"cameraElapsedEnabled", @"cameraTapConfigEnabled", @"cameraShutterMuteEnabled", @"cameraWeChatMuteEnabled", @"cameraFullscreenPhotoOutputEnabled", @"cameraKeep169PhotoEnabled", @"cameraDefaultAspect169Enabled", @"quickAppsKillEnabled", @"recordAnywhereEnabled", @"recorderBubbleEnabled", @"removeWidgetBGEnabled", @"resumeRecEnabled", @"safariDownloadClearEnabled", @"sileoAvatarSpinEnabled", @"silkCursorEnabled", @"slideshowProgressEnabled", @"storageAppCountEnabled", @"swipeAwayNowPlayingEnabled", @"swipeSelectionEnabled", @"touchIndicatorEnabled", @"tvLockEnabled", @"indicatorsShowVPN", @"indicatorsShowMute", @"indicatorsShowDND", @"indicatorsShowOrientationLock", @"indicatorsShowFlashlight", @"indicatorsShowLowPower", @"indicatorsShowBluetooth", @"indicatorsShowRecording", @"craneAutoLaunchEnabled", @"keyBarQuickActionsEnabled", @"leftPanDismissModalEnabled", @"leftPanGoHomeEnabled", @"flashlight18AutoExpandEnabled"])
+    for (NSString *seedKey in @[@"alarmSearchEnabled", @"allowLocationOnceEnabled", @"allowNetworkEnabled", @"appBadgeEnabled", @"appStoreAdEnabled", @"autoScrollEnabled", @"avPhotosPiPEnabled", @"batmanEnabled", @"brightnessEnhanceEnabled", @"ccMuteModuleEnabled", @"evanescoEnabled", @"exactTimeAlarmsEnabled", @"exactTimeNotificationsEnabled", @"explosiveIconsEnabled", @"filesBrowsingOnlyEnabled", @"freePIPDisablePIPStashEnabled", @"freePIPEnabled", @"hideUpdateEraseEnabled", @"ios27StatusBarEnabled", @"kbDefaultEnabled", @"lensLockEnabled", @"moreLinesNotificationsEnabled", @"noCShareEnabled", @"notesReadOnlyEnabled", @"notificationGroupCountEnabled", @"notiflyxEnabled", @"oledDarkModeEnabled", @"oledKeyboardEnabled", @"oneNotificationListEnabled", @"photoHideEnabled", @"pipHookEnabled", @"powerSettingsEnabled", @"psCameraEnabled", @"cameraFullscreenPhotoEnabled", @"cameraFullscreenVideoEnabled", @"cameraDoubleTapEnabled", @"cameraPauseEnabled", @"cameraTorchEnabled", @"cameraElapsedEnabled", @"cameraTapConfigEnabled", @"cameraShutterMuteEnabled", @"cameraWeChatMuteEnabled", @"cameraFullscreenPhotoOutputEnabled", @"cameraKeep169PhotoEnabled", @"cameraDefaultAspect169Enabled", @"quickAppsKillEnabled", @"recordAnywhereEnabled", @"recorderBubbleEnabled", @"removeWidgetBGEnabled", @"resumeRecEnabled", @"safariDownloadClearEnabled", @"sileoAvatarSpinEnabled", @"silkCursorEnabled", @"slideshowProgressEnabled", @"storageAppCountEnabled", @"swipeAwayNowPlayingEnabled", @"swipeSelectionEnabled", @"touchIndicatorEnabled", @"tvLockEnabled", @"indicatorsShowVPN", @"indicatorsShowMute", @"indicatorsShowDND", @"indicatorsShowOrientationLock", @"indicatorsShowFlashlight", @"indicatorsShowLowPower", @"indicatorsShowBluetooth", @"indicatorsShowRecording", @"craneAutoLaunchEnabled", @"keyBarQuickActionsEnabled", @"flashlight18AutoExpandEnabled"])
         if (!filtered[seedKey])
             filtered[seedKey] = existingPrefs[seedKey] ?: @YES;
     prefs = filtered;
@@ -287,13 +288,13 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
                                             @"rippleEnabled", @"silkCursorEnabled",
                                             @"lensLockEnabled", @"alarmSearchEnabled",
                                             @"hideUpdateEraseEnabled",
-                                            @"recordAnywhereEnabled", @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"cameraFullscreenPhotoEnabled", @"cameraFullscreenVideoEnabled", @"cameraDoubleTapEnabled", @"cameraPauseEnabled", @"cameraTorchEnabled", @"cameraElapsedEnabled", @"cameraTapConfigEnabled", @"cameraShutterMuteEnabled", @"cameraWeChatMuteEnabled", @"cameraFullscreenPhotoOutputEnabled", @"cameraKeep169PhotoEnabled", @"cameraDefaultAspect169Enabled", @"autoScrollEnabled", @"recorderBubbleEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled", @"swipeClearNotificationsEnabled", @"randomPasscodeEnabled", @"noMoreDisabledEnabled", @"notiTapDelayEnabled", @"alarmVibrateEnabled", @"hideAVControlsEnabled", @"keyBarEnabled", @"leftPanEnabled", @"choicyPatchEnabled", @"craneSwitchEnabled", @"gitFariEnabled", @"animationSpeedEnabled", @"ccRespringEnabled", @"menuSleepEnabled", @"gradientSoundEnabled", @"stayPutEnabled", @"wxNoInterruptEnabled", @"hideSerialEnabled", @"hideSerialActivation", @"hideSerialHideAll", @"liquidSiriEnabled", @"dynamicXOrientationEnabled", @"dynamicXDownloadEnabled", @"dynamicXBluetoothEnabled", @"dynamicXFlashlightEnabled", @"dynamicXNotificationEnabled", @"dynamicXTemperatureEnabled", @"dynamicXLowPowerEnabled", @"dynamicXFPSEnabled", @"popOutButtonsEnabled", @"storeIDEnabled", @"zoneLongPressEnabled", @"kbrcEnabled", @"boardSwipeEnabled", @"passByCCSEnabled", @"appLockEnabled", @"tiktokNoCreateButtonEnabled", @"indicatorsEnabled", @"cowbellXEnabled", @"flashlight18Enabled", @"indicatorsShowVPN", @"indicatorsShowMute", @"indicatorsShowDND", @"indicatorsShowOrientationLock", @"indicatorsShowFlashlight", @"indicatorsShowLowPower", @"indicatorsShowBluetooth", @"indicatorsShowRecording", @"craneAutoLaunchEnabled", @"keyBarQuickActionsEnabled", @"leftPanDismissModalEnabled", @"leftPanGoHomeEnabled", @"boardSwipeHapticEnabled", @"flashlight18AutoExpandEnabled"];
+                                            @"recordAnywhereEnabled", @"tvLockEnabled", @"slideshowProgressEnabled", @"avPhotosPiPEnabled", @"resumeRecEnabled", @"moreLinesNotificationsEnabled", @"removeWidgetBGEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"allowNetworkEnabled", @"quickAppsKillEnabled", @"notesReadOnlyEnabled", @"swipeSelectionEnabled", @"storageAppCountEnabled", @"allowLocationOnceEnabled", @"ccMuteModuleEnabled", @"oledDarkModeEnabled", @"psCameraEnabled", @"cameraFullscreenPhotoEnabled", @"cameraFullscreenVideoEnabled", @"cameraDoubleTapEnabled", @"cameraPauseEnabled", @"cameraTorchEnabled", @"cameraElapsedEnabled", @"cameraTapConfigEnabled", @"cameraShutterMuteEnabled", @"cameraWeChatMuteEnabled", @"cameraFullscreenPhotoOutputEnabled", @"cameraKeep169PhotoEnabled", @"cameraDefaultAspect169Enabled", @"autoScrollEnabled", @"recorderBubbleEnabled", @"touchIndicatorEnabled", @"ios27StatusBarEnabled", @"notificationGroupCountEnabled", @"evanescoEnabled", @"oneNotificationListEnabled", @"notiflyxEnabled", @"appBadgeEnabled", @"exactTimeNotificationsEnabled", @"exactTimeAlarmsEnabled", @"swipeAwayNowPlayingEnabled", @"powerSettingsEnabled", @"sileoAvatarSpinEnabled", @"freePIPEnabled", @"freePIPDisablePIPStashEnabled", @"explosiveIconsEnabled", @"swipeClearNotificationsEnabled", @"randomPasscodeEnabled", @"noMoreDisabledEnabled", @"notiTapDelayEnabled", @"alarmVibrateEnabled", @"hideAVControlsEnabled", @"keyBarEnabled", @"leftPanEnabled", @"choicyPatchEnabled", @"craneSwitchEnabled", @"gitFariEnabled", @"animationSpeedEnabled", @"ccRespringEnabled", @"menuSleepEnabled", @"gradientSoundEnabled", @"stayPutEnabled", @"wxNoInterruptEnabled", @"hideSerialEnabled", @"hideSerialActivation", @"hideSerialHideAll", @"liquidSiriEnabled", @"dynamicXOrientationEnabled", @"dynamicXDownloadEnabled", @"dynamicXBluetoothEnabled", @"dynamicXFlashlightEnabled", @"dynamicXNotificationEnabled", @"dynamicXTemperatureEnabled", @"dynamicXLowPowerEnabled", @"dynamicXFPSEnabled", @"popOutButtonsEnabled", @"storeIDEnabled", @"zoneLongPressEnabled", @"kbrcEnabled", @"boardSwipeEnabled", @"passByCCSEnabled", @"appLockEnabled", @"tiktokNoCreateButtonEnabled", @"indicatorsEnabled", @"cowbellXEnabled", @"flashlight18Enabled", @"indicatorsShowVPN", @"indicatorsShowMute", @"indicatorsShowDND", @"indicatorsShowOrientationLock", @"indicatorsShowFlashlight", @"indicatorsShowLowPower", @"indicatorsShowBluetooth", @"indicatorsShowRecording", @"craneAutoLaunchEnabled", @"keyBarQuickActionsEnabled", @"boardSwipeHapticEnabled", @"flashlight18AutoExpandEnabled"];
         for (NSUInteger i = 0; i < singleKeys.count && i < 160; i++) {
             NSString *name = [@"com.systembox.gate." stringByAppendingString:singleKeys[i]];
             id v = prefs[singleKeys[i]];
             BOOL on = v ? (([v isKindOfClass:[NSNumber class]] ||
                        [v isKindOfClass:[NSString class]]) && [v boolValue])
-                        : ![@[@"internalStorageEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"swipeClearNotificationsEnabled", @"randomPasscodeEnabled", @"noMoreDisabledEnabled", @"notiTapDelayEnabled", @"alarmVibrateEnabled", @"hideAVControlsEnabled", @"keyBarEnabled", @"leftPanEnabled", @"choicyPatchEnabled", @"craneSwitchEnabled", @"gitFariEnabled", @"animationSpeedEnabled", @"ccRespringEnabled", @"menuSleepEnabled", @"gradientSoundEnabled", @"stayPutEnabled", @"wxNoInterruptEnabled", @"hideSerialEnabled", @"hideSerialActivation", @"hideSerialHideAll", @"liquidSiriEnabled", @"dynamicXOrientationEnabled", @"dynamicXDownloadEnabled", @"dynamicXBluetoothEnabled", @"dynamicXFlashlightEnabled", @"dynamicXNotificationEnabled", @"dynamicXTemperatureEnabled", @"dynamicXLowPowerEnabled", @"dynamicXFPSEnabled", @"popOutButtonsEnabled", @"storeIDEnabled", @"zoneLongPressEnabled", @"kbrcEnabled", @"boardSwipeEnabled", @"passByCCSEnabled", @"appLockEnabled", @"tiktokNoCreateButtonEnabled", @"indicatorsEnabled", @"cowbellXEnabled", @"flashlight18Enabled"] containsObject:singleKeys[i]]; // 缺键默认开;默认关子项缺键发关(按名判定,不写死下标)
+                        : ![@[@"internalStorageEnabled", @"removeWidgetBGMaterialEnabled", @"removeWidgetBGDarkEnabled", @"swipeClearNotificationsEnabled", @"randomPasscodeEnabled", @"noMoreDisabledEnabled", @"notiTapDelayEnabled", @"alarmVibrateEnabled", @"hideAVControlsEnabled", @"keyBarEnabled", @"leftPanEnabled", @"choicyPatchEnabled", @"craneSwitchEnabled", @"gitFariEnabled", @"animationSpeedEnabled", @"ccRespringEnabled", @"menuSleepEnabled", @"gradientSoundEnabled", @"stayPutEnabled", @"wxNoInterruptEnabled", @"hideSerialEnabled", @"hideSerialActivation", @"hideSerialHideAll", @"liquidSiriEnabled", @"dynamicXOrientationEnabled", @"dynamicXDownloadEnabled", @"dynamicXBluetoothEnabled", @"dynamicXFlashlightEnabled", @"dynamicXNotificationEnabled", @"dynamicXTemperatureEnabled", @"dynamicXLowPowerEnabled", @"dynamicXFPSEnabled", @"popOutButtonsEnabled", @"storeIDEnabled", @"zoneLongPressEnabled", @"kbrcEnabled", @"boardSwipeEnabled", @"passByCCSEnabled", @"passByCCActive", @"appLockEnabled", @"tiktokNoCreateButtonEnabled", @"indicatorsEnabled", @"cowbellXEnabled", @"flashlight18Enabled"] containsObject:singleKeys[i]]; // 缺键默认开;默认关子项缺键发关(按名判定,不写死下标)
             if (gateTokens[i] == -1 &&
                 notify_register_check(name.UTF8String, &gateTokens[i]) != NOTIFY_STATUS_OK)
                 gateTokens[i] = -1;
@@ -762,6 +763,73 @@ static const NSInteger kSBXLoopRepeat = 8;
 
 @end
 
+// 滑杆行 cell:原生 PSSliderCell 图标与滑杆重叠、右侧数值被切。
+// 动态子类化 PSSliderCell 改 layout:去图标,滑杆左 16 右让出
+// 数值区 64(数值宽 48+右边距 16),数值右对齐完整显示。
+static IMP sbxSliderOrigLayout = NULL;
+static void SBXSliderCollect(UIView *view, NSMutableArray *sliders,
+                             NSMutableArray *labels) {
+    for (UIView *sub in view.subviews) {
+        if ([sub isKindOfClass:[UISlider class]]) [sliders addObject:sub];
+        else if ([sub isKindOfClass:[UILabel class]])
+            [labels addObject:sub];
+        SBXSliderCollect(sub, sliders, labels);
+    }
+}
+static void SBXSliderLayout(id self, SEL _cmd) {
+    if (sbxSliderOrigLayout)
+        ((void (*)(id, SEL))sbxSliderOrigLayout)(self, _cmd);
+    UITableViewCell *cell = (UITableViewCell *)self;
+    cell.imageView.image = nil;
+    cell.imageView.hidden = YES;
+    NSMutableArray *sliders = [NSMutableArray array];
+    NSMutableArray *labels = [NSMutableArray array];
+    SBXSliderCollect(cell.contentView, sliders, labels);
+    UISlider *slider = sliders.firstObject;
+    if (!slider) return;
+    CGRect bounds = cell.contentView.bounds;
+    CGFloat valueWidth = 52.0, rightMargin = 16.0, leftMargin = 16.0;
+    CGRect f = slider.frame;
+    f.origin.x = leftMargin;
+    f.size.width = MAX(50.0, bounds.size.width - leftMargin -
+                             valueWidth - rightMargin - 8.0);
+    slider.frame = f;
+    // 数值标签:非 textLabel/detail 的最右标签
+    UILabel *valueLabel = nil;
+    for (UILabel *label in labels) {
+        if (label == cell.textLabel || label == cell.detailTextLabel)
+            continue;
+        if (!valueLabel ||
+            CGRectGetMinX(label.frame) > CGRectGetMinX(valueLabel.frame))
+            valueLabel = label;
+    }
+    if (valueLabel) {
+        valueLabel.frame = CGRectMake(bounds.size.width - rightMargin -
+                                          valueWidth,
+                                      0, valueWidth, bounds.size.height);
+        valueLabel.textAlignment = NSTextAlignmentRight;
+        valueLabel.adjustsFontSizeToFitWidth = YES;
+        valueLabel.minimumScaleFactor = 0.75;
+        valueLabel.clipsToBounds = NO;
+    }
+}
+@interface SBXSliderCellRegistrar : NSObject
+@end
+@implementation SBXSliderCellRegistrar
++ (void)load {
+    if (objc_getClass("SBXSliderCell")) return;
+    Class superCls = objc_getClass("PSSliderCell");
+    if (!superCls) return;
+    Class cls = objc_allocateClassPair(superCls, "SBXSliderCell", 0);
+    if (!cls) return;
+    Method m = class_getInstanceMethod(superCls, @selector(layoutSubviews));
+    sbxSliderOrigLayout = m ? method_getImplementation(m) : NULL;
+    class_addMethod(cls, @selector(layoutSubviews),
+                    (IMP)SBXSliderLayout, "v16@0:8");
+    objc_registerClassPair(cls);
+}
+@end
+
 // 合并行 cell:左标签,右固定列宽「07:00 · 永不」+ 箭头,两行严格对齐
 @interface SBXAutoLockTimeCell : PSTableCell {
     UILabel *_sbxTimeLabel;
@@ -991,6 +1059,10 @@ static const NSInteger kSBXLoopRepeat = 8;
     PSSpecifier *specifier = [self specifierAtIndexPath:indexPath];
     UITableViewCell *cell = [super tableView:tableView cellForRowAtIndexPath:indexPath];
     NSString *systemImage = [specifier propertyForKey:@"systemImage"];
+    // 滑杆行原生布局不给图标留位,设了会与滑杆重叠:不设图标。
+    if ([[specifier propertyForKey:@"cell"]
+            isEqualToString:@"PSSliderCell"])
+        systemImage = nil;
     if (systemImage.length) {
         // 图标缓存:每 cell 生成 SF Symbol 是列表滑动主线程开销
         static NSMutableDictionary<NSString *, UIImage *> *iconCache;

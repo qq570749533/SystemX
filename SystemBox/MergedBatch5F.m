@@ -512,10 +512,18 @@ static void FPopSetHUDShift(BOOL out) {
     id hudWindow = FMsg(controller, NSSelectorFromString(@"HUDWindow"));
     if (!hudWindow)
         hudWindow = FMsg(controller, NSSelectorFromString(@"hudWindow"));
-    // 原版仅 anyHUDsVisible 时移(不可见时移会残留 transform)。
+    // 原版:anyHUDsVisible 现移;不可见 0.05s 后再查再移
+    // (orig 随后才建 HUD)。
     if (out && !FMsgBool(controller,
-            NSSelectorFromString(@"anyHUDsVisible")))
+            NSSelectorFromString(@"anyHUDsVisible"))) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                     (int64_t)(0.05 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (gPopShowing[0] || gPopShowing[1])
+                FPopSetHUDShift(YES);
+        });
         return;
+    }
     UIView *rootView = FMsg(FMsg(hudWindow,
         @selector(rootViewController)), @selector(view));
     if (![rootView isKindOfClass:[UIView class]]) return;
@@ -535,7 +543,7 @@ static void FPopSetAutorotates(id self, SEL _cmd, BOOL autorotates) {
     if (m) ((void (*)(id, SEL, BOOL))method_getImplementation(m))
         (self, _cmd, NO);
 }
-static void FPopEnsureWindow(void) {
+static void FPopEnsureWindowBuild(BOOL allowBuild) {
     if (!FOn(kFPopOut)) {
         if (gPopWindow) {
             for (NSInteger i = 0; i < 3; i++) {
@@ -554,6 +562,7 @@ static void FPopEnsureWindow(void) {
         return;
     }
     if (!gPopWindow) {
+        if (!allowBuild) return; // 按键路径不建窗不抢 key(原版只启动建一次)
         // ctor/启动早期无 scene 建窗会断言或建无 scene 死窗:
         // app/窗口未就绪不建,launch hook 与按键路径会再调。
         UIApplication *app = [UIApplication sharedApplication];
@@ -646,13 +655,14 @@ static void FPopEnsureWindow(void) {
 static void FPopApplicationDidFinishLaunching(id self, SEL _cmd, id app) {
     if (gPopOrigLaunch)
         ((void (*)(id, SEL, id))gPopOrigLaunch)(self, _cmd, app);
-    dispatch_async(dispatch_get_main_queue(), ^{ FPopEnsureWindow(); });
+    FPopEnsureWindowBuild(YES); // 原版 didFinishLaunching 同步建窗一次
 }
 static void FPopLockButtonDown(id self, SEL _cmd, id arg) {
     if (gPopOrigLockButtonDown)
         ((void (*)(id, SEL, id))gPopOrigLockButtonDown)(self, _cmd, arg);
     if (!FOn(kFPopOut)) return;
-    FPopEnsureWindow();
+    FPopEnsureWindowBuild(NO);
+    if (!gPopWindow) return;
     BOOL down = FMsgBool(self, NSSelectorFromString(@"isButtonDown"));
     gPopHideGen[2]++;
     FPopSetShowing(2, down, YES);
@@ -661,74 +671,53 @@ static void FPopLockButtonDown(id self, SEL _cmd, id arg) {
     if (down) FPopVibrate();
     else if (FOn(@"popOutHapticsOnRelease")) FPopVibrate();
 }
-// _handlePhysicalButtonEvent: 返回 BOOL(原 IMP 结果原样返回)。
+// _handlePhysicalButtonEvent: 返回 BOOL。照原版:先取 press/显示/
+// HUD 横移,最后 %orig(HUD 由 orig 创建,横移靠 anyHUDsVisible
+// 现查或 0.05s 后补移)。iOS16 [event _triggeringPhysicalButton]
+// 直接返回 UIPress(type/force 在 press 上);iOS17+ _lastPreparedPress。
 static BOOL FPopHandlePhysicalButtonEvent(id self, SEL _cmd, id event) {
-    BOOL result = gPopOrigPhysical
+    if (!FOn(kFPopOut) || !event)
+        return gPopOrigPhysical
+            ? ((BOOL (*)(id, SEL, id))gPopOrigPhysical)(self, _cmd, event)
+            : NO;
+    id press = nil;
+    if (@available(iOS 17.0, *))
+        press = FMsg(event, NSSelectorFromString(@"_lastPreparedPress"));
+    else
+        press = FMsg(event, NSSelectorFromString(
+                                @"_triggeringPhysicalButton"));
+    NSInteger type = FMsgInt(press, @selector(type));
+    double force = FMsgDouble(press, @selector(force));
+    if (type != 102 && type != 103 && type != 104)
+        return gPopOrigPhysical
+            ? ((BOOL (*)(id, SEL, id))gPopOrigPhysical)(self, _cmd, event)
+            : NO;
+    BOOL down = (force == 1.0);
+    if (down) FPopVibrate();
+    BOOL reverse = NO;
+    BOOL isPad = [UIDevice currentDevice].userInterfaceIdiom ==
+        UIUserInterfaceIdiomPad;
+    if (isPad) {
+        id mapper = FMsg(self, NSSelectorFromString(
+                                   @"volumeButtonEventMapper"));
+        NSInteger o = FMsgInt(mapper, NSSelectorFromString(
+                                          @"effectiveInterfaceOrientation"));
+        reverse = (o == 2 || o == 3);
+    } else if (!down && FOn(@"popOutHapticsOnRelease")) {
+        FPopVibrate();
+    }
+    FPopEnsureWindowBuild(NO);
+    if (gPopWindow) {
+        NSInteger idx = (type == 104 || type == (reverse ? 103 : 102))
+            ? 0 : 1;
+        gPopHideGen[idx]++;
+        FPopSetShowing(idx, down, YES);
+    }
+    if (!(((gPopShowing[0] || gPopShowing[1]) && !down) || isPad))
+        FPopSetHUDShift(down);
+    return gPopOrigPhysical
         ? ((BOOL (*)(id, SEL, id))gPopOrigPhysical)(self, _cmd, event)
         : NO;
-    if (!FOn(kFPopOut) || !event) return result;
-    // press 提取:event._lastPreparedPress ivar 直读,press 的
-    // _triggeringPhysicalButton 在 iOS16 是 ivar 无 getter,
-    // 必须直读 ivar(FIvarObject 带类型校验),不走 selector。
-    id press = FIvarObject(event, "_lastPreparedPress");
-    if (!press)
-        press = FMsg(event, NSSelectorFromString(@"_lastPreparedPress"));
-    id button = FIvarObject(press, "_triggeringPhysicalButton");
-    NSInteger type = 0;
-    double force = 0;
-    if (button) {
-        SEL typeSel = @selector(type);
-        if (FSignatureMatches([button class], typeSel, @[@"q"]))
-            type = ((NSInteger (*)(id, SEL))objc_msgSend)(button, typeSel);
-        else if (FSignatureMatches([button class], typeSel, @[@"Q"]))
-            type = (NSInteger)((NSUInteger (*)(id, SEL))objc_msgSend)(
-                button, typeSel);
-        else if (FSignatureMatches([button class], typeSel, @[@"i"]))
-            type = ((int (*)(id, SEL))objc_msgSend)(button, typeSel);
-    }
-    SEL forceSel = @selector(force);
-    if (press && FSignatureMatches([press class], forceSel, @[@"d"]))
-        force = ((double (*)(id, SEL))objc_msgSend)(press, forceSel);
-    else if (press &&
-             FSignatureMatches([press class], forceSel, @[@"f"]))
-        force = ((float (*)(id, SEL))objc_msgSend)(press, forceSel);
-    if (type == 0) {
-        id presses = FMsg(event, NSSelectorFromString(@"allPresses"));
-        id anyPress = FMsg(presses, @selector(anyObject));
-        type = FMsgInt(anyPress, @selector(type));
-        force = FMsgDouble(anyPress, @selector(force));
-    }
-    // type:102 音量+/103 音量-/104 左侧附加键(静音/操作键,
-    // 复用音量+ 形状)。横屏方向反转只在 iPad(音量键随方向
-    // 换义),iPhone 横屏不反转。
-    NSInteger idx = -1;
-    if (type == 102 || type == 104) idx = 0;
-    else if (type == 103) idx = 1;
-    else return result;
-    UIInterfaceOrientation orientation =
-        [UIApplication sharedApplication].statusBarOrientation;
-    if ([UIDevice currentDevice].userInterfaceIdiom ==
-            UIUserInterfaceIdiomPad &&
-        (orientation == UIInterfaceOrientationLandscapeLeft ||
-         orientation == UIInterfaceOrientationLandscapeRight) &&
-        type != 104)
-        idx = 1 - idx;
-    FPopEnsureWindow();
-    BOOL down = (force == 1.0); // 原版判据:force 恰为 1 才按下
-    gPopHideGen[idx]++;
-    FPopSetShowing(idx, down, YES);
-    FPopSetHUDShift(down);
-    if (down) FPopVibrate();
-    else {
-        if (FOn(@"popOutHapticsOnRelease")) FPopVibrate();
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                     (int64_t)(0.05 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            if (!gPopShowing[0] && !gPopShowing[1])
-                FPopSetHUDShift(NO);
-        });
-    }
-    return result;
 }
 static void FInstallPopOut(void) {
     if (!FIsSpringBoard()) return;
@@ -757,7 +746,7 @@ static void FInstallPopOut(void) {
         gPopHooksInstalled = ok;
     }
     // 已启动后才开开关也要建窗;关开关则隐藏并恢复 HUD。
-    dispatch_async(dispatch_get_main_queue(), ^{ FPopEnsureWindow(); });
+    dispatch_async(dispatch_get_main_queue(), ^{ FPopEnsureWindowBuild(YES); });
 }
 
 #pragma mark - StoreID

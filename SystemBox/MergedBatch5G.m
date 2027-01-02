@@ -587,7 +587,9 @@ static void MM5GInstallBoardSwipe(void) {
 // 开启前断言已被清除的,须先正常认证一次才生效。
 static IMP mm5gOrigClearAuthAssertion;
 static void MM5GClearAuthAssertion(id self, SEL _cmd) {
-    if (MMOnDefaultOff(kPassBy)) return;
+    // 设置开关开且 CC 模块点亮才绕过;任一关恢复原生清除。
+    if (MMOnDefaultOff(kPassBy) &&
+        MMOnDefaultOff(@"passByCCActive")) return;
     if (mm5gOrigClearAuthAssertion)
         ((void (*)(id, SEL))mm5gOrigClearAuthAssertion)(self, _cmd);
 }
