@@ -1180,6 +1180,46 @@ static void FStoreRemoveRow(UIView *cell) {
     objc_setAssociatedObject(cell, kFStoreAdamKey, nil,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
+// 行 frame:左缘对齐标题标签(图标右侧),不压图标;上缘在
+// tagline/developer/title 下方,放不下贴底部。
+static CGRect FStoreRowFrame(UIView *cell, UIView *content,
+                             CGFloat rowHeight) {
+    UIEdgeInsets margins = content.layoutMargins;
+    CGFloat x = margins.left;
+    CGFloat y = content.bounds.size.height - rowHeight - 4;
+    CGFloat anchorBottom = 0;
+    for (NSString *key in @[@"accessibilityTaglineLabel",
+                            @"accessibilityDeveloperLabel",
+                            @"accessibilityTitleLabel"]) {
+        id label = FMsg(cell, NSSelectorFromString(key));
+        if ([label isKindOfClass:[UIView class]] &&
+            ![(UIView *)label isHidden]) {
+            CGRect r = [(UIView *)label
+                convertRect:[(UIView *)label bounds] toView:content];
+            if (CGRectGetMinX(r) > x) x = CGRectGetMinX(r);
+            if (CGRectGetMaxY(r) > 0)
+                anchorBottom = MAX(anchorBottom, CGRectGetMaxY(r));
+            if (anchorBottom > 0) break;
+        }
+    }
+    NSMutableArray *subs = [NSMutableArray array];
+    FCollectSubviews(content, subs);
+    for (UIView *sub in subs) {
+        if (sub.hidden || sub.alpha < 0.01) continue;
+        NSString *cls = NSStringFromClass([sub class]).lowercaseString;
+        if ([cls containsString:@"developer"] ||
+            [cls containsString:@"tagline"]) {
+            CGRect r = [sub convertRect:sub.bounds toView:content];
+            anchorBottom = MAX(anchorBottom, CGRectGetMaxY(r));
+            if (CGRectGetMinX(r) > x) x = CGRectGetMinX(r);
+        }
+    }
+    if (anchorBottom > 0 &&
+        anchorBottom + 4 + rowHeight <= content.bounds.size.height + 1)
+        y = anchorBottom + 4;
+    CGFloat width = MAX(0, content.bounds.size.width - x - margins.right);
+    return CGRectMake(x, MAX(0, y), width, rowHeight);
+}
 static void FStoreLayoutCell(UIView *cell) {
     if (!gStoreCells) gStoreCells = [NSHashTable weakObjectsHashTable];
     [gStoreCells addObject:cell];
@@ -1199,6 +1239,8 @@ static void FStoreLayoutCell(UIView *cell) {
         if (![contentEarly isKindOfClass:[UIView class]])
             contentEarly = cell;
         if (existingRow.superview == contentEarly) {
+            existingRow.frame = FStoreRowFrame(cell, contentEarly,
+                (CGFloat)FNum(@"storeIDRowHeight", 34));
             [contentEarly bringSubviewToFront:existingRow];
             return;
         }
@@ -1215,42 +1257,8 @@ static void FStoreLayoutCell(UIView *cell) {
     }
     if (row.superview != content) [content addSubview:row];
     [content bringSubviewToFront:row];
-    CGFloat rowHeight = (CGFloat)FNum(@"storeIDRowHeight", 34);
-    UIEdgeInsets margins = content.layoutMargins;
-    CGFloat x = margins.left;
-    CGFloat width = MAX(0, content.bounds.size.width - margins.left -
-                           margins.right);
-    // 锚点:developer/tagline 标签下方;找不到则贴 content 底部。
-    CGFloat y = content.bounds.size.height - rowHeight - 4;
-    NSMutableArray *subs = [NSMutableArray array];
-    FCollectSubviews(content, subs);
-    CGFloat anchorBottom = 0;
-    for (NSString *key in @[@"accessibilityTaglineLabel",
-                            @"accessibilityDeveloperLabel",
-                            @"accessibilityTitleLabel"]) {
-        id label = FMsg(cell, NSSelectorFromString(key));
-        if ([label isKindOfClass:[UIView class]] &&
-            ![(UIView *)label isHidden]) {
-            CGRect r = [(UIView *)label
-                convertRect:[(UIView *)label bounds] toView:content];
-            if (CGRectGetMaxY(r) > 0)
-                anchorBottom = MAX(anchorBottom, CGRectGetMaxY(r));
-            if (anchorBottom > 0) break;
-        }
-    }
-    for (UIView *sub in subs) {
-        if (sub == row || sub.hidden || sub.alpha < 0.01) continue;
-        NSString *cls = NSStringFromClass([sub class]).lowercaseString;
-        if ([cls containsString:@"developer"] ||
-            [cls containsString:@"tagline"]) {
-            CGRect r = [sub convertRect:sub.bounds toView:content];
-            anchorBottom = MAX(anchorBottom, CGRectGetMaxY(r));
-        }
-    }
-    if (anchorBottom > 0 &&
-        anchorBottom + 4 + rowHeight <= content.bounds.size.height + 1)
-        y = anchorBottom + 4;
-    row.frame = CGRectMake(x, MAX(0, y), width, rowHeight);
+    row.frame = FStoreRowFrame(cell, content,
+        (CGFloat)FNum(@"storeIDRowHeight", 34));
     NSString *knownAdam = objc_getAssociatedObject(cell, kFStoreAdamKey);
     if ([knownAdam isEqualToString:adamID] && row.copiedValue.length)
         return;
