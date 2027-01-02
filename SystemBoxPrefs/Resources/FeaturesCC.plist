@@ -418,7 +418,7 @@
 			<key>label</key>
 			<string>状态栏指示图标</string>
 			<key>systemImage</key>
-			<string>dot.radiowaves.left.and.right</string>
+			<string>circle.grid.3x3.fill</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -438,7 +438,7 @@
 			<key>label</key>
 			<string>显示 VPN</string>
 			<key>systemImage</key>
-			<string>circle.fill</string>
+			<string>network</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -458,7 +458,7 @@
 			<key>label</key>
 			<string>显示静音</string>
 			<key>systemImage</key>
-			<string>circle.fill</string>
+			<string>speaker.slash.fill</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -478,7 +478,7 @@
 			<key>label</key>
 			<string>显示勿扰</string>
 			<key>systemImage</key>
-			<string>circle.fill</string>
+			<string>moon.fill</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -498,7 +498,7 @@
 			<key>label</key>
 			<string>显示方向锁</string>
 			<key>systemImage</key>
-			<string>circle.fill</string>
+			<string>lock.rotation</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -518,7 +518,7 @@
 			<key>label</key>
 			<string>显示手电筒</string>
 			<key>systemImage</key>
-			<string>circle.fill</string>
+			<string>flashlight.on.fill</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -538,7 +538,7 @@
 			<key>label</key>
 			<string>显示低电量</string>
 			<key>systemImage</key>
-			<string>circle.fill</string>
+			<string>battery.25</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -558,7 +558,7 @@
 			<key>label</key>
 			<string>显示蓝牙</string>
 			<key>systemImage</key>
-			<string>circle.fill</string>
+			<string>bluetooth</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -578,51 +578,7 @@
 			<key>label</key>
 			<string>显示录屏</string>
 			<key>systemImage</key>
-			<string>circle.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>cellClass</key>
-			<string>SBXSliderCell</string>
-			<key>default</key>
-			<real>3.0</real>
-			<key>defaults</key>
-			<string>com.systembox</string>
-			<key>key</key>
-			<string>indicatorsSize</string>
-			<key>label</key>
-			<string>指示图标大小</string>
-			<key>max</key>
-			<real>30.0</real>
-			<key>min</key>
-			<real>0.0</real>
-			<key>showValue</key>
-			<true/>
-			<key>systemImage</key>
-			<string>arrow.up.left.and.arrow.down.right</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>cellClass</key>
-			<string>SBXSliderCell</string>
-			<key>default</key>
-			<real>9.0</real>
-			<key>defaults</key>
-			<string>com.systembox</string>
-			<key>key</key>
-			<string>indicatorsSpacing</string>
-			<key>label</key>
-			<string>指示图标间距</string>
-			<key>max</key>
-			<real>20.0</real>
-			<key>min</key>
-			<real>0.0</real>
-			<key>showValue</key>
-			<true/>
-			<key>systemImage</key>
-			<string>arrow.left.and.right</string>
+			<string>record.circle</string>
 		</dict>
 		<dict>
 			<key>cell</key>
