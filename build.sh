@@ -45,7 +45,7 @@ cp SystemBox/SystemBoxBeam.plist \
 # 快照推送),解包落 SystemBoxPrefs.bundle/Flashlight27.bundle/
 CA_DIR="build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/Flashlight27.bundle"
 mkdir -p "$CA_DIR"
-base64 -d "$CA_DIR/Flashlight-Dynamic.ca.tar.xz.b64" | tar -xJf - -C "$CA_DIR"
+base64 -d -i "$CA_DIR/Flashlight-Dynamic.ca.tar.xz.b64" | tar -xJf - -C "$CA_DIR"
 rm -f "$CA_DIR/Flashlight-Dynamic.ca.tar.xz.b64"
 test "$(find "$CA_DIR/Flashlight-Dynamic.ca" -type f | wc -l | tr -d ' ')" -eq 18 || { echo "Flashlight-Dynamic.ca file count != 18"; exit 1; }
 test -s "$CA_DIR/Flashlight-Dynamic.ca/main.caml"
