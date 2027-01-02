@@ -284,7 +284,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>手电筒状态上岛，点击关闭。</string>
+			<string>手电筒状态上岛。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -304,7 +304,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>低电量模式上岛，点击切换。</string>
+			<string>低电量模式上岛。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

@@ -1,7 +1,8 @@
 // Batch5E 并入实现(完整逆向对齐版):
 //   HideSerialNumber com.wkk.hideserialnumber 1.0-4
 //   LiquidSiri iya.iapple.siri 1.1.11-2(默认 effect=newSiri 边缘光)
-//   DynamicX com.dynamicx.tweak 1.5.1(八模块)
+//   DynamicX com.dynamicx.tweak 1.5.1(只留五模块:方向锁/
+//   下载/蓝牙/手电筒/低电量;通知/温度/FPS 上岛已整删)
 // 接口:#import "MergedMore.h",导出 void MMInstallBatch5E(void),
 // 幂等、无 ctor —— 宿主在 ctor/prefschanged/延迟重试时调用。
 // 私有类一律 objc_getClass 动态查找;非 UIKit 框架不硬链
@@ -12,8 +13,7 @@
 // 差异为合并适配,见交付报告):
 //   hideSerialEnabled / hideSerialActivation / hideSerialHideAll
 //   liquidSiriEnabled
-//   dynamicX{Orientation,Download,Bluetooth,Flashlight,Notification,
-//            Temperature,LowPower,FPS}Enabled
+//   dynamicX{Orientation,Download,Bluetooth,Flashlight,LowPower}Enabled
 // hs* 文本键自读 com.systembox 域/文件(缺键不替换,serial 例外
 // 缺键=空格,同原版)。关闭任一开关:hook 走原逻辑、已上岛元素
 // invalidate 释放、Siri 边缘层拆除,恢复原状。
@@ -2056,53 +2056,54 @@ static void MM5EInstallLiquidSiri(void) {
 }
 
 #pragma mark - 3. DynamicX(仅 SpringBoard)
-// 原版架构(逆向实测):八模块各动态建 NSObject 子类 element
+// 原版架构(逆向实测):各模块动态建 NSObject 子类 element
 // (DynamicX<Name>Element,挂 SAElement 等协议),SBSystemAperture-
 // ViewController viewDidAppear: 捕获 controller,registerElement:
 // 返回 clientStorage 保存;clientIdentifier=com.apple.springboard,
-// elementIdentifier=UUID(flashlight/lowpower 为固定串),
+// elementIdentifier 一律 UUID(含手电筒/低电量,不再固定串),
 // layoutMode/preferredLayoutMode=2。岛占用仲裁 TryAcquire(name,
-// priority, preempt):notification100 flashlight90 orientation80
-// bluetooth70 download50 temperature10 lowpower5 fps1,高优先级
-// 抢占并回调旧模块隐藏。隐藏=invalidateWithReason:11 +
-// setClientStorage:nil + 删 fuse + Release。fuse 文件防重入
-// (orientation/download/bluetooth/notification/temperature/
-// fps 有,flashlight/lowpower 无)。
+// priority, preempt):flashlight90 orientation80 bluetooth70
+// download50 lowpower5,高优先级抢占并回调旧模块隐藏。隐藏=
+// invalidateWithReason:11 + 删 fuse + Release,不清
+// clientStorage/layoutHost/elementHost(CI #208)。fuse 文件防
+// 重入(orientation/download/bluetooth 有,flashlight/lowpower 无)。
+// 只留五模块:方向锁/下载/蓝牙/手电筒/低电量;通知/温度/FPS
+// 的 enum/Tick/视图/类名/fuse/图标键/preempt 已整删。
 // 合并适配:开关默认关且热开关(原版 ctor 时查 feature,关则
 // 不装);关开关立即 invalidate 释放。首次 install 清残留 fuse
 // (防崩溃残留致永不显示,原版靠隐藏删;有意修正见报告)。
-// 状态触发:原版各模块轮询线程/observer/hook;合并版统一
-// 0.25s 主线程 tick 读各状态源(orientation 原版即 250ms 轮询),
-// notification 另 hook 派发。视图按原版图标/颜色/尺寸构建。
+// 状态触发:统一 tick 读各状态源。视图按原版图标/颜色/尺寸构建。
+// 探针:DXLOG 带序号走 SBXProbeLog(@"dynamicx"),记 install
+// 五键/controller、Show/Hide 原因结果、promoted 异常(前20)、
+// 各源状态迁移;不记每 tick 心跳防刷屏。
 
 typedef NS_ENUM(NSInteger, MM5EDXModule) {
     MM5EDXOrientation = 0, MM5EDXDownload, MM5EDXBluetooth,
-    MM5EDXFlashlight, MM5EDXNotification, MM5EDXTemperature,
-    MM5EDXLowPower, MM5EDXFPS, MM5EDXCount
+    MM5EDXFlashlight, MM5EDXLowPower, MM5EDXCount
 };
 static NSString *const kMM5EDXNames[] = {
     @"orientation", @"download", @"bluetooth", @"flashlight",
-    @"notification", @"temperature", @"lowpower", @"fps"
+    @"lowpower"
 };
 static NSString *const kMM5EDXSwitchKeys[] = {
     @"dynamicXOrientationEnabled", @"dynamicXDownloadEnabled",
     @"dynamicXBluetoothEnabled", @"dynamicXFlashlightEnabled",
-    @"dynamicXNotificationRemoved", @"dynamicXTemperatureEnabled",
-    @"dynamicXLowPowerEnabled", @"dynamicXFPSRemoved"
+    @"dynamicXLowPowerEnabled"
 };
-static const int kMM5EDXPriorities[] = {80, 50, 70, 90, 100, 10, 5, 1};
+static const int kMM5EDXPriorities[] = {80, 50, 70, 90, 5};
 static NSString *const kMM5EDXFuseNames[] = {
     @"com.dynamicx.orientation.fuse", @"com.dynamicx.download.fuse",
-    @"com.dynamicx.bluetooth.fuse", nil,
-    @"com.dynamicx.notification.fuse",
-    @"com.dynamicx.temperature.fuse", nil,
-    @"com.dynamicx.fps.fresh.fuse"
+    @"com.dynamicx.bluetooth.fuse", nil, nil
 };
+// 探针序号:每条 DXLOG 自增,便于对时序/丢条。
+static unsigned long mm5eDXLogSeq;
+#define DXLOG(...) do { \
+    SBXProbeLog(@"dynamicx", [NSString stringWithFormat: \
+        @"#%lu %@", ++mm5eDXLogSeq, \
+        [NSString stringWithFormat:__VA_ARGS__]]); \
+} while (0)
 static BOOL MM5EDXEnabled(MM5EDXModule m) {
-    // 重构只留 5 功能:方向锁/下载/蓝牙/手电筒/低电量;
-    // 通知/温度/帧率上岛全删恒关。
-    if (m == MM5EDXNotification || m == MM5EDXTemperature ||
-        m == MM5EDXFPS) return NO;
+    if (m < 0 || m >= MM5EDXCount) return NO;
     if (MMOnDefaultOff(kMM5EDXSwitchKeys[m])) return YES;
     // 门控快照在 SpringBoard 可能恒关(开关后开、prefschanged
     // 未刷新到本批次):直读偏好文件/域兜底,显式值优先。
@@ -2178,8 +2179,16 @@ static IMP mm5eOrigApertureLayout;
 static IMP mm5eOrigReevaluatePromoted;
 static IMP mm5eOrigHostWillLayout;
 
-static void MM5EDXHide(MM5EDXModule m);
+static void MM5EDXHide(MM5EDXModule m, const char *reason);
 static void MM5EDXInstallCaptureHooks(void);
+// controller 捕获探针:只在实例变化时记一条。
+static void MM5EDXNoteController(id controller,
+                                 const char *source) {
+    if (!controller || mm5eDXController == controller) return;
+    mm5eDXController = controller;
+    DXLOG(@"controller captured source=%s class=%@", source,
+          NSStringFromClass([controller class]));
+}
 static UIView *MM5EDXBuildView(MM5EDXModule m, NSInteger kind);
 static void MM5EDXRefreshViews(MM5EDXModule m);
 
@@ -2260,8 +2269,13 @@ static id MM5EDXElemIvarGet(id self, SEL _cmd) {
         // 标识类 getter 永不 nil:系统 promoted 重算会把标识
         // insertObject 进数组,nil 即 NSInvalidArgument 崩注销。
         NSString *selName = NSStringFromSelector(_cmd);
-        if ([selName isEqualToString:@"elementIdentifier"])
-            return @"com.dynamicx.element";
+        if ([selName isEqualToString:@"elementIdentifier"]) {
+            // 兜底标识按模块唯一,五模块不得共用同一串。
+            MM5EDXModule m = MM5EDXModuleForElement(self);
+            if (m < 0 || m >= MM5EDXCount) m = MM5EDXOrientation;
+            return [NSString stringWithFormat:
+                @"com.dynamicx.%@.element", kMM5EDXNames[m]];
+        }
         if ([selName isEqualToString:@"clientIdentifier"])
             return @"com.apple.springboard";
     }
@@ -2359,7 +2373,7 @@ static void MM5EDXElemDealloc(__unsafe_unretained id self,
         @"_elementIdentifier", @"_leadingView", @"_trailingView",
         @"_minimalView", @"_detachedMinimalView",
         @"_UCS14IEnaSVdnmFCQzkkVMkRDOO", @"_appicon",
-        @"_notifiymvc", @"_imgview", @"_imgview2", @"_imgview3",
+        @"_imgview", @"_imgview2", @"_imgview3",
         @"_imgview4"};
     for (NSUInteger i = 0;
          i < sizeof(kStrong) / sizeof(kStrong[0]); i++) {
@@ -2477,8 +2491,7 @@ static Class MM5EDXElementClass(MM5EDXModule m) {
     static NSString *const kClassNames[] = {
         @"DynamicXOrientationElement", @"DynamicXDownloadElement",
         @"DynamicXBluetoothElement", @"DynamicXFlashlightElement",
-        @"DynamicXNotificationElement", @"DynamicXTemperatureElement",
-        @"DynamicXLowPowerElement", @"DynamicXFPSElement"
+        @"DynamicXLowPowerElement"
     };
     NSString *name = kClassNames[m];
     Class cls = objc_getClass(name.UTF8String);
@@ -2508,7 +2521,7 @@ static Class MM5EDXElementClass(MM5EDXModule m) {
         {"_minimalView", "@", 8, 3},
         {"_detachedMinimalView", "@", 8, 3},
         {"_UCS14IEnaSVdnmFCQzkkVMkRDOO", "@", 8, 3},
-        {"_appicon", "@", 8, 3}, {"_notifiymvc", "@", 8, 3},
+        {"_appicon", "@", 8, 3},
         {"_imgview", "@", 8, 3}, {"_imgview2", "@", 8, 3},
         {"_imgview3", "@", 8, 3}, {"_imgview4", "@", 8, 3},
         {"_layoutMode", "q", 8, 3},
@@ -2518,9 +2531,7 @@ static Class MM5EDXElementClass(MM5EDXModule m) {
         {"_miniwidth", "f", 4, 2}, {"_miniheight", "f", 4, 2},
         {"_expwidth", "f", 4, 2},
         {"_dxLastLayoutWidth10", "d", 8, 3},
-        {"_notificationCount", "q", 8, 3},
         {"_standardCompact", "B", 1, 0},
-        {"_notificationSecondary", "B", 1, 0},
     };
     for (NSUInteger i = 0; i < sizeof(ivars) / sizeof(ivars[0]); i++) {
         if (!class_addIvar(cls, ivars[i].name, ivars[i].size,
@@ -2583,8 +2594,6 @@ static Class MM5EDXElementClass(MM5EDXModule m) {
          "v24@0:8@16"},
         {"appicon", (IMP)MM5EDXElemIvarGet, "@16@0:8"},
         {"setAppicon:", (IMP)MM5EDXElemIvarSet, "v24@0:8@16"},
-        {"notifiymvc", (IMP)MM5EDXElemIvarGet, "@16@0:8"},
-        {"setNotifiymvc:", (IMP)MM5EDXElemIvarSet, "v24@0:8@16"},
         {"delaystarted", (IMP)MM5EDXElemBoolGet, "B16@0:8"},
         {"setDelaystarted:", (IMP)MM5EDXElemBoolSet, "v20@0:8B16"},
         {"miniwidth", (IMP)MM5EDXElemFloatGet, "f16@0:8"},
@@ -2650,9 +2659,7 @@ static double MM5EDXIconScale(MM5EDXModule m) {
     static NSString *const kKeys[] = {
         @"OrientationIconScalePercent", @"DownloadIconScalePercent",
         @"BluetoothIconScalePercent", @"FlashlightIconScalePercent",
-        @"NotificationIconScalePercent",
-        @"TemperatureIconScalePercent",
-        @"LowPowerIconScalePercent", @"FPSIconScalePercent"
+        @"LowPowerIconScalePercent"
     };
     double v = MMNumberOr(kKeys[m], 100);
     if (v <= 0) v = 100;
@@ -2664,10 +2671,7 @@ static double MM5EDXIconAdjust(MM5EDXModule m) {
         @"DownloadIconHorizontalAdjustment",
         @"BluetoothIconHorizontalAdjustment",
         @"FlashlightIconHorizontalAdjustment",
-        @"NotificationStandaloneIconHorizontalAdjustment",
-        @"TemperatureIconHorizontalAdjustment",
-        @"LowPowerIconHorizontalAdjustment",
-        @"FPSIconHorizontalAdjustment"
+        @"LowPowerIconHorizontalAdjustment"
     };
     return fmin(fmax(MMNumberOr(kKeys[m], 0), -40), 40);
 }
@@ -2794,58 +2798,6 @@ static UIView *MM5EDXBuildView(MM5EDXModule m, NSInteger kind) {
             }
             break;
         }
-        case MM5EDXNotification: {
-            if (kind == 0) {
-                UIImageView *iv = [[UIImageView alloc]
-                    initWithFrame:CGRectMake(6, 6, 32, 32)];
-                iv.image = mm5eDXLeadingImage[m];
-                iv.contentMode = UIViewContentModeScaleAspectFit;
-                iv.layer.cornerRadius = 8;
-                iv.layer.masksToBounds = YES;
-                iv.tag = 500;
-                [view addSubview:iv];
-            } else if (kind == 1) {
-                UILabel *label = MM5EDXLabel(
-                    mm5eDXTrailingText[m] ?: @"",
-                    [UIColor whiteColor], 14, NO);
-                label.textAlignment = NSTextAlignmentLeft;
-                label.frame = CGRectMake(4, 8, 170, 28);
-                [view addSubview:label];
-                view.frame = CGRectMake(0, 0, 178, 44);
-            } else {
-                UIImageView *iv = [[UIImageView alloc]
-                    initWithFrame:CGRectMake(8, 8, 28, 28)];
-                iv.image = mm5eDXLeadingImage[m];
-                iv.contentMode = UIViewContentModeScaleAspectFit;
-                iv.layer.cornerRadius = 7;
-                iv.layer.masksToBounds = YES;
-                iv.tag = 500;
-                [view addSubview:iv];
-            }
-            break;
-        }
-        case MM5EDXTemperature: {
-            if (kind == 0 || kind >= 2) {
-                double temp = mm5eDXProgress[m];
-                UIColor *tint = temp >= 40
-                    ? [UIColor systemRedColor]
-                    : temp >= 35 ? [UIColor systemOrangeColor]
-                    : temp <= 15 ? [UIColor systemBlueColor]
-                                 : [UIColor systemGrayColor];
-                UIImageView *iv = MM5EDXIconView(@"thermometer.high",
-                    tint, (CGFloat)(24 * scale));
-                iv.center = CGPointMake(22 + adjust, 22);
-                [view addSubview:iv];
-            } else {
-                UILabel *label = MM5EDXLabel(
-                    mm5eDXTrailingText[m] ?: @"",
-                    [UIColor whiteColor], 15, YES);
-                label.frame = CGRectMake(0, 8, 64, 28);
-                [view addSubview:label];
-                view.frame = CGRectMake(0, 0, 64, 44);
-            }
-            break;
-        }
         case MM5EDXLowPower: {
             // 原版手绘电池:黄填充+白边+黑缺口。
             if (kind == 1) break;
@@ -2863,16 +2815,6 @@ static UIView *MM5EDXBuildView(MM5EDXModule m, NSInteger kind) {
             tip.backgroundColor = [UIColor whiteColor];
             tip.layer.cornerRadius = 1.5;
             [view addSubview:tip];
-            break;
-        }
-        case MM5EDXFPS: {
-            if (kind == 1) break;
-            UILabel *label = MM5EDXLabel(
-                mm5eDXTrailingText[m] ?: @"0",
-                [UIColor systemGreenColor], 17, YES);
-            label.frame = CGRectMake(0, 8, 52, 28);
-            [view addSubview:label];
-            view.frame = CGRectMake(0, 0, 52, 44);
             break;
         }
         default: break;
@@ -2903,7 +2845,7 @@ static void MM5EDXRefreshViews(MM5EDXModule m) {
         if ([iv isKindOfClass:[UIImageView class]] &&
             mm5eDXLeadingImage[m] &&
             iv.image != mm5eDXLeadingImage[m] &&
-            (m == MM5EDXDownload || m == MM5EDXNotification))
+            m == MM5EDXDownload)
             iv.image = mm5eDXLeadingImage[m];
         for (CALayer *layer in view.layer.sublayers) {
             if ([layer isKindOfClass:[CAShapeLayer class]] &&
@@ -2917,7 +2859,7 @@ static void MM5EDXRefreshViews(MM5EDXModule m) {
 }
 
 // ---- 显示/隐藏(原版 register/invalidate 流程) ----
-static void MM5EDXHide(MM5EDXModule m) {
+static void MM5EDXHide(MM5EDXModule m, const char *reason) {
     // 重入守卫:invalidate 可能同步回调 tick/preempt 再进 Hide。
     static BOOL hiding[MM5EDXCount];
     if (m < 0 || m >= MM5EDXCount || hiding[m]) return;
@@ -2968,29 +2910,42 @@ static void MM5EDXHide(MM5EDXModule m) {
     }
     NSString *fuse = MM5EDXFusePath(m);
     if (fuse) unlink(fuse.UTF8String);
+    BOOL wasOwner = MM5EDXOwnedBy(m);
     MM5EDXRelease(m);
     hiding[m] = NO;
+    // 只记真隐藏(有 element 或占岛),每 tick 的空 Hide 不刷屏。
+    if (element || wasOwner)
+        DXLOG(@"hide module=%@ reason=%s hadElement=%d wasOwner=%d",
+              kMM5EDXNames[m], reason ?: "?", element != nil,
+              wasOwner);
 }
-static void MM5EDXPreemptOrientation(void) { MM5EDXHide(MM5EDXOrientation); }
-static void MM5EDXPreemptDownload(void) { MM5EDXHide(MM5EDXDownload); }
-static void MM5EDXPreemptBluetooth(void) { MM5EDXHide(MM5EDXBluetooth); }
-static void MM5EDXPreemptFlashlight(void) { MM5EDXHide(MM5EDXFlashlight); }
-static void MM5EDXPreemptNotification(void) {
-    MM5EDXHide(MM5EDXNotification);
+static void MM5EDXPreemptOrientation(void) {
+    MM5EDXHide(MM5EDXOrientation, "preempt");
 }
-static void MM5EDXPreemptTemperature(void) {
-    MM5EDXHide(MM5EDXTemperature);
+static void MM5EDXPreemptDownload(void) {
+    MM5EDXHide(MM5EDXDownload, "preempt");
 }
-static void MM5EDXPreemptLowPower(void) { MM5EDXHide(MM5EDXLowPower); }
-static void MM5EDXPreemptFPS(void) { MM5EDXHide(MM5EDXFPS); }
+static void MM5EDXPreemptBluetooth(void) {
+    MM5EDXHide(MM5EDXBluetooth, "preempt");
+}
+static void MM5EDXPreemptFlashlight(void) {
+    MM5EDXHide(MM5EDXFlashlight, "preempt");
+}
+static void MM5EDXPreemptLowPower(void) {
+    MM5EDXHide(MM5EDXLowPower, "preempt");
+}
 static void (*const kMM5EDXPreempts[])(void) = {
     MM5EDXPreemptOrientation, MM5EDXPreemptDownload,
     MM5EDXPreemptBluetooth, MM5EDXPreemptFlashlight,
-    MM5EDXPreemptNotification, MM5EDXPreemptTemperature,
-    MM5EDXPreemptLowPower, MM5EDXPreemptFPS
+    MM5EDXPreemptLowPower
 };
 static BOOL MM5EDXShow(MM5EDXModule m, NSTimeInterval duration) {
-    if (!MM5EDXEnabled(m)) return NO;
+    if (m < 0 || m >= MM5EDXCount) return NO;
+    if (!MM5EDXEnabled(m)) {
+        DXLOG(@"show module=%@ result=NO reason=disabled",
+              kMM5EDXNames[m]);
+        return NO;
+    }
     if (mm5eDXElements[m]) {
         // 系统已 invalidate 的 element(storage 失效)不得
         // 占槽假装显示:持久模块(duration=0)会永不上岛且
@@ -3000,12 +2955,19 @@ static BOOL MM5EDXShow(MM5EDXModule m, NSTimeInterval duration) {
         BOOL valid = storage && MM5EMsgBool(storage,
             NSSelectorFromString(@"isValid"));
         if (valid) {
-            // 已显示不重置过期、不刷新视图:0.25s tick 反复
-            // Show 是横幅不自动消失/岛常驻根源。状态变化由
-            // 各 Tick 显式 Refresh。
+            // 已显示:延长过期(duration>0)后 return YES,不重
+            // 注册、不刷新视图(状态变化由各 Tick 显式
+            // Refresh)。duration=0 常驻模块保持不过期。
+            if (duration > 0) {
+                mm5eDXExpireAt[m] =
+                    [NSDate timeIntervalSinceReferenceDate] + duration;
+                DXLOG(@"show module=%@ result=YES "
+                      @"reason=valid-extend duration=%.0f",
+                      kMM5EDXNames[m], duration);
+            }
             return YES;
         }
-        MM5EDXHide(m);
+        MM5EDXHide(m, "stale-element");
     }
     id controller = mm5eDXController;
     if (!controller) {
@@ -3050,14 +3012,24 @@ static BOOL MM5EDXShow(MM5EDXModule m, NSTimeInterval duration) {
                         [stack addObject:vc.presentedViewController];
                 }
             }
-            if (controller) mm5eDXController = controller;
+            if (controller)
+                MM5EDXNoteController(controller, "search");
         }
-        if (!controller) return NO;
+        if (!controller) {
+            DXLOG(@"show module=%@ result=NO reason=no-controller",
+                  kMM5EDXNames[m]);
+            return NO;
+        }
     }
     SEL regSel = @selector(registerElement:);
     if (!MM5ESignatureMatches(object_getClass(controller),
-            regSel, @[@"@", @"@"]))
+            regSel, @[@"@", @"@"])) {
+        DXLOG(@"show module=%@ result=NO "
+              @"reason=bad-register-signature controller=%@",
+              kMM5EDXNames[m],
+              NSStringFromClass([controller class]));
         return NO;
+    }
     NSString *fuse = MM5EDXFusePath(m);
     // 残留 fuse(element 槽已空:系统 dismiss/上次崩溃/
     // 原版残留)不得永久挡上岛,清掉再走正常流程。
@@ -3068,7 +3040,13 @@ static BOOL MM5EDXShow(MM5EDXModule m, NSTimeInterval duration) {
         if (i != m && MM5EDXOwnedBy((MM5EDXModule)i) &&
             !mm5eDXElements[i])
             MM5EDXRelease((MM5EDXModule)i);
-    if (!MM5EDXTryAcquire(m, kMM5EDXPreempts[m])) return NO;
+    if (!MM5EDXTryAcquire(m, kMM5EDXPreempts[m])) {
+        DXLOG(@"show module=%@ result=NO reason=acquire-denied "
+              @"owner=%s ownerPriority=%d priority=%d",
+              kMM5EDXNames[m], mm5eDXOwner, mm5eDXOwnerPriority,
+              kMM5EDXPriorities[m]);
+        return NO;
+    }
     @try {
         if (fuse) {
             int fd = open(fuse.UTF8String, O_CREAT | O_WRONLY, 0601);
@@ -3080,7 +3058,12 @@ static BOOL MM5EDXShow(MM5EDXModule m, NSTimeInterval duration) {
             }
         }
         Class cls = MM5EDXElementClass(m);
-        if (!cls) { MM5EDXHide(m); return NO; }
+        if (!cls) {
+            DXLOG(@"show module=%@ result=NO "
+                  @"reason=no-element-class", kMM5EDXNames[m]);
+            MM5EDXHide(m, "no-element-class");
+            return NO;
+        }
         id element = [[cls alloc] init];
         objc_setAssociatedObject(element, @selector(mm5eModuleIndex),
             @(m), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -3090,15 +3073,9 @@ static BOOL MM5EDXShow(MM5EDXModule m, NSTimeInterval duration) {
             @selector(setPreferredLayoutMode:), 2);
         ((void (*)(id, SEL, id))objc_msgSend)(element,
             @selector(setClientIdentifier:), @"com.apple.springboard");
-        NSString *elementID = nil;
-        if (m == MM5EDXFlashlight)
-            elementID = @"com.local.flashlightisland.element";
-        else if (m == MM5EDXLowPower)
-            elementID = @"com.dynamicx.lowpower.element";
-        else if (m == MM5EDXFPS)
-            elementID = @"dynamicx-fps-fresh1";
-        else
-            elementID = [[NSUUID UUID] UUIDString];
+        // 五模块一律 UUID(含手电筒/低电量):固定串会与残留
+        // element/原版同名标识撞车,系统按标识去重致不显示。
+        NSString *elementID = [[NSUUID UUID] UUIDString];
         ((void (*)(id, SEL, id))objc_msgSend)(element,
             @selector(setElementIdentifier:), elementID);
         // 注册前先占槽:register 同步触发布局/回调读 element,
@@ -3109,25 +3086,33 @@ static BOOL MM5EDXShow(MM5EDXModule m, NSTimeInterval duration) {
         if (!storage ||
             !MM5EPlausibleObjectPtr((__bridge const void *)storage) ||
             ![storage isKindOfClass:[NSObject class]]) {
-            MM5EDXHide(m);
+            DXLOG(@"show module=%@ result=NO reason=bad-storage",
+                  kMM5EDXNames[m]);
+            MM5EDXHide(m, "bad-storage");
             return NO;
         }
         ((void (*)(id, SEL, id))objc_msgSend)(element,
             @selector(setClientStorage:), storage);
         mm5eDXExpireAt[m] = duration > 0
             ? [NSDate timeIntervalSinceReferenceDate] + duration : 0;
+        DXLOG(@"show module=%@ result=YES reason=registered "
+              @"duration=%.0f elementID=%@",
+              kMM5EDXNames[m], duration, elementID);
         return YES;
     } @catch (NSException *e) {
-        MM5EDXHide(m);
+        DXLOG(@"show module=%@ result=NO reason=exception "
+              @"name=%@ reason=%@", kMM5EDXNames[m], e.name,
+              e.reason);
+        MM5EDXHide(m, "exception");
         return NO;
     }
 }
 
-// ---- 八模块状态源 ----
+// ---- 五模块状态源 ----
 static NSInteger mm5eDXLastOrientationState = -1;
 static void MM5EDXTickOrientation(void) {
     if (!MM5EDXEnabled(MM5EDXOrientation)) {
-        MM5EDXHide(MM5EDXOrientation);
+        MM5EDXHide(MM5EDXOrientation, "disabled");
         mm5eDXLastOrientationState = -1;
         return;
     }
@@ -3149,9 +3134,17 @@ static void MM5EDXTickOrientation(void) {
         orientation;
     if (state == mm5eDXLastOrientationState) return;
     BOOL first = mm5eDXLastOrientationState == -1;
-    mm5eDXLastOrientationState = state;
-    // 首次且未锁定不弹;已锁定时开开关/注销后应立即上岛。
-    if (first && !userLocked && !locked) return;
+    DXLOG(@"orientation state %ld->%ld userLocked=%d locked=%d "
+          @"orientation=%ld first=%d",
+          (long)mm5eDXLastOrientationState, (long)state,
+          userLocked, locked, (long)orientation, first);
+    // 首次且未锁定不弹只记基线;已锁定时开开关/注销后应立即
+    // 上岛。Show 成功才记 last,失败(被抢占/无 controller)
+    // 下 tick 重试补弹,不吞状态变化。
+    if (first && !userLocked && !locked) {
+        mm5eDXLastOrientationState = state;
+        return;
+    }
     // userLockOrientation:1 portrait,3/4 landscape(UIInterfaceOrientation)。
     mm5eDXTrailingText[MM5EDXOrientation] =
         (orientation == 3 || orientation == 4)
@@ -3165,7 +3158,8 @@ static void MM5EDXTickOrientation(void) {
             MM5EDXElemIvarSet(element,
                 NSSelectorFromString(setter), nil);
     }
-    MM5EDXShow(MM5EDXOrientation, 10);
+    if (MM5EDXShow(MM5EDXOrientation, 10))
+        mm5eDXLastOrientationState = state;
 }
 static UIImage *MM5EDXAppIcon(NSString *bundleID) {
     if (!bundleID.length) return nil;
@@ -3182,7 +3176,7 @@ static UIImage *MM5EDXAppIcon(NSString *bundleID) {
 }
 static void MM5EDXTickDownload(void) {
     if (!MM5EDXEnabled(MM5EDXDownload)) {
-        MM5EDXHide(MM5EDXDownload);
+        MM5EDXHide(MM5EDXDownload, "disabled");
         return;
     }
     // allApplications 全量枚举 LS 代理极重,0.25s tick 连打会崩
@@ -3230,23 +3224,39 @@ static void MM5EDXTickDownload(void) {
             break;
         } @catch (NSException *e) {}
     }
+    // 图标按 bundleID 缓存:同一应用下载期间不每 2s 重建
+    // (图标生成走 LS,反复重建是 churn/崩溃面)。
+    static NSString *cachedBundleID;
+    static UIImage *cachedIcon;
+    static BOOL completionShown;
     if (!installing) {
-        if (mm5eDXElements[MM5EDXDownload] &&
-            mm5eDXProgress[MM5EDXDownload] < 1) {
-            // 安装结束:进度满格短暂展示后隐藏(完成态)。
+        if (mm5eDXElements[MM5EDXDownload] && !completionShown) {
+            // 安装结束:无论此前进度多少,必设 100% 满格展示
+            // 2s 后过期隐藏(完成态只设一次,防反复续期常驻)。
+            completionShown = YES;
             mm5eDXProgress[MM5EDXDownload] = 1;
             mm5eDXTrailingText[MM5EDXDownload] = @"100%";
             MM5EDXRefreshViews(MM5EDXDownload);
             mm5eDXExpireAt[MM5EDXDownload] =
                 [NSDate timeIntervalSinceReferenceDate] + 2;
+            DXLOG(@"download state installing->complete "
+                  @"bundleID=%@", cachedBundleID ?: @"?");
         }
         return;
     }
+    completionShown = NO;
     NSString *bundleID = MM5EMsg(installing,
         @selector(applicationIdentifier))
         ?: MM5EMsg(installing, @selector(bundleIdentifier));
-    if ([bundleID isKindOfClass:[NSString class]])
-        mm5eDXLeadingImage[MM5EDXDownload] = MM5EDXAppIcon(bundleID);
+    if ([bundleID isKindOfClass:[NSString class]] &&
+        ![bundleID isEqualToString:cachedBundleID]) {
+        DXLOG(@"download state bundleID %@->%@",
+              cachedBundleID ?: @"(none)", bundleID);
+        cachedBundleID = [bundleID copy];
+        cachedIcon = MM5EDXAppIcon(bundleID);
+    }
+    if (cachedIcon)
+        mm5eDXLeadingImage[MM5EDXDownload] = cachedIcon;
     if (fraction >= 0 && fraction <= 1) {
         mm5eDXProgress[MM5EDXDownload] = fraction;
         mm5eDXTrailingText[MM5EDXDownload] = [NSString
@@ -3260,7 +3270,7 @@ static void MM5EDXTickDownload(void) {
 static NSInteger mm5eDXLastBluetoothCount = -1;
 static void MM5EDXTickBluetooth(void) {
     if (!MM5EDXEnabled(MM5EDXBluetooth)) {
-        MM5EDXHide(MM5EDXBluetooth);
+        MM5EDXHide(MM5EDXBluetooth, "disabled");
         mm5eDXLastBluetoothCount = -1;
         return;
     }
@@ -3272,7 +3282,10 @@ static void MM5EDXTickBluetooth(void) {
     NSInteger count = [devices isKindOfClass:[NSArray class]]
         ? (NSInteger)devices.count : 0;
     if (count == 0) {
-        MM5EDXHide(MM5EDXBluetooth);
+        if (mm5eDXLastBluetoothCount > 0)
+            DXLOG(@"bluetooth state count %ld->0",
+                  (long)mm5eDXLastBluetoothCount);
+        MM5EDXHide(MM5EDXBluetooth, "no-devices");
         mm5eDXLastBluetoothCount = 0;
         return;
     }
@@ -3293,43 +3306,54 @@ static void MM5EDXTickBluetooth(void) {
     }
     mm5eDXTrailingText[MM5EDXBluetooth] = trailing ?: @"";
     if (count != mm5eDXLastBluetoothCount) {
-        mm5eDXLastBluetoothCount = count;
-        MM5EDXShow(MM5EDXBluetooth, 8);
-        MM5EDXRefreshViews(MM5EDXBluetooth);
+        DXLOG(@"bluetooth state count %ld->%ld trailing=%@",
+              (long)mm5eDXLastBluetoothCount, (long)count,
+              trailing ?: @"");
+        // Show 成功才记 last,失败下 tick 重试补弹。
+        if (MM5EDXShow(MM5EDXBluetooth, 8)) {
+            mm5eDXLastBluetoothCount = count;
+            MM5EDXRefreshViews(MM5EDXBluetooth);
+        }
     }
 }
 static void MM5EDXTickFlashlight(void) {
+    static double lastLevel = -1;
     if (!MM5EDXEnabled(MM5EDXFlashlight)) {
-        MM5EDXHide(MM5EDXFlashlight);
+        MM5EDXHide(MM5EDXFlashlight, "disabled");
+        lastLevel = -1; // 重开开关后同亮度也要能补弹
         return;
     }
     Class cls = objc_getClass("SBUIFlashlightController");
     id controller = MM5EMsg(cls, @selector(sharedInstance));
     if (!controller) return;
     // 状态源同仓 Flashlight18 已验证读法:controller
-    // level(Q,0..4)或 _flashlight ivar flashlightLevel(f);
-    // 不用 isEnabled/isOn 猜测(isEnabled 可表可用性常真,
-    // 会让手电筒模块常占岛抢占其余五模块)。
+    // level(0..4,签名 Q/q/i 都接受)或 _flashlight ivar
+    // flashlightLevel(f);不用 isEnabled/isOn 猜测(isEnabled
+    // 可表可用性常真,会让手电筒模块常占岛抢占其余模块)。
     double level = -1;
     SEL levelSel = NSSelectorFromString(@"level");
-    if (MM5ESignatureMatches(object_getClass(controller),
-            levelSel, @[@"Q"])) {
+    char levelType = MM5EReturnType(controller, levelSel);
+    if (levelType == 'Q' || levelType == 'q' || levelType == 'i') {
         @try {
-            NSUInteger discrete = ((NSUInteger (*)(id, SEL))
-                objc_msgSend)(controller, levelSel);
+            NSInteger discrete = 0;
+            if (levelType == 'Q')
+                discrete = (NSInteger)((NSUInteger (*)(id, SEL))
+                    objc_msgSend)(controller, levelSel);
+            else if (levelType == 'q')
+                discrete = ((NSInteger (*)(id, SEL))
+                    objc_msgSend)(controller, levelSel);
+            else
+                discrete = ((int (*)(id, SEL))
+                    objc_msgSend)(controller, levelSel);
+            if (discrete < 0) discrete = 0;
             if (discrete > 4) discrete = 4;
             level = (double)discrete / 4.0;
         } @catch (NSException *e) {}
     }
     if (level <= 0) {
-        Ivar ivar = class_getInstanceVariable(
-            object_getClass(controller), "_flashlight");
-        id native = nil;
-        if (ivar) {
-            @try {
-                native = object_getIvar(controller, ivar);
-            } @catch (NSException *e) {}
-        }
+        // _flashlight 先校验 ivar 类型为 @ 再读(MM5EIvar
+        // 含类型/偏移/野指针校验),标量 ivar 误读不交 ARC。
+        id native = MM5EIvar(controller, "_flashlight");
         SEL flashSel = NSSelectorFromString(@"flashlightLevel");
         if (native && MM5ESignatureMatches(
                 object_getClass(native), flashSel, @[@"f"])) {
@@ -3339,119 +3363,44 @@ static void MM5EDXTickFlashlight(void) {
             } @catch (NSException *e) {}
         }
     }
-    static double lastLevel = -1;
     if (level <= 0) {
+        if (lastLevel > 0)
+            DXLOG(@"flashlight state level %.2f->off", lastLevel);
         lastLevel = -1;
-        MM5EDXHide(MM5EDXFlashlight);
+        MM5EDXHide(MM5EDXFlashlight, "off");
         return;
     }
-    // 只在亮度变化时上岛 8 秒,不常驻占岛挡横幅消失
-    if (fabs(level - lastLevel) < 0.001 &&
-        mm5eDXElements[MM5EDXFlashlight]) return;
-    lastLevel = level;
+    // 同亮度不重演:过期隐藏后同亮度也不再弹(不看 element
+    // 是否还在)。Show 成功才记 lastLevel,失败下 tick 重试。
+    if (fabs(level - lastLevel) < 0.001) return;
+    DXLOG(@"flashlight state level %.2f->%.2f", lastLevel, level);
     mm5eDXTrailingText[MM5EDXFlashlight] =
         [NSString stringWithFormat:@"%.0f%%",
             fmin(level, 1) * 100];
-    MM5EDXShow(MM5EDXFlashlight, 8);
-    MM5EDXRefreshViews(MM5EDXFlashlight);
-}
-static double MM5EDXBatteryTemperature(void) {
-    // IOKit AppleSmartBattery Temperature(原版状态源),dlopen。
-    static void *handle;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        handle = dlopen("/System/Library/Frameworks/"
-                        "IOKit.framework/IOKit", RTLD_LAZY);
-    });
-    if (!handle) return -1;
-    typedef CFMutableDictionaryRef (*MatchingFn)(const char *);
-    typedef uint32_t (*GetServiceFn)(uint32_t, CFDictionaryRef);
-    typedef CFTypeRef (*CopyPropFn)(uint32_t, CFStringRef,
-                                    CFAllocatorRef, uint32_t);
-    typedef int (*ReleaseFn)(uint32_t);
-    MatchingFn matching = (MatchingFn)dlsym(handle, "IOServiceMatching");
-    GetServiceFn getService = (GetServiceFn)dlsym(handle,
-        "IOServiceGetMatchingService");
-    CopyPropFn copyProp = (CopyPropFn)dlsym(handle,
-        "IORegistryEntryCreateCFProperty");
-    ReleaseFn release = (ReleaseFn)dlsym(handle, "IOObjectRelease");
-    if (!matching || !getService || !copyProp) return -1;
-    CFMutableDictionaryRef dict = matching("AppleSmartBattery");
-    if (!dict) return -1;
-    uint32_t service = getService(0, dict);
-    if (!service) return -1;
-    CFTypeRef value = copyProp(service, CFSTR("Temperature"),
-                               kCFAllocatorDefault, 0);
-    if (release) release(service);
-    if (!value) return -1;
-    double temp = -1;
-    if (CFGetTypeID(value) == CFNumberGetTypeID())
-        CFNumberGetValue((CFNumberRef)value, kCFNumberDoubleType, &temp);
-    CFRelease(value);
-    if (temp > 200) temp /= 100.0; // centi-°C
-    return temp;
-}
-static void MM5EDXTickTemperature(void) {
-    if (!MM5EDXEnabled(MM5EDXTemperature)) {
-        MM5EDXHide(MM5EDXTemperature);
-        return;
+    if (MM5EDXShow(MM5EDXFlashlight, 8)) {
+        lastLevel = level;
+        MM5EDXRefreshViews(MM5EDXFlashlight);
     }
-    double temp = MM5EDXBatteryTemperature();
-    if (temp < 0) return;
-    mm5eDXProgress[MM5EDXTemperature] = temp;
-    mm5eDXTrailingText[MM5EDXTemperature] =
-        [NSString stringWithFormat:@"%.0f°", temp];
-    // TemperaturePersistentEnabled 无设置键:温度开关开即常显,
-    // 不再只 >=38 才上岛(原判定致常温永不显示)。
-    MM5EDXShow(MM5EDXTemperature, 0);
-    MM5EDXRefreshViews(MM5EDXTemperature);
 }
 static void MM5EDXTickLowPower(void) {
+    static NSInteger lastLP = -1;
     if (!MM5EDXEnabled(MM5EDXLowPower)) {
-        MM5EDXHide(MM5EDXLowPower);
+        MM5EDXHide(MM5EDXLowPower, "disabled");
+        lastLP = -1; // 重开开关后同状态也要能补弹
         return;
     }
-    static NSInteger lastLP = -1;
     NSInteger lp = [NSProcessInfo processInfo]
         .isLowPowerModeEnabled ? 1 : 0;
     if (lp == lastLP) return; // 无变化不 churn
-    lastLP = lp;
-    if (lp) MM5EDXShow(MM5EDXLowPower, 8); // 变化时上岛 8 秒
-    else MM5EDXHide(MM5EDXLowPower);
-}
-static uint64_t mm5eDXLastFrameCount;
-static NSTimeInterval mm5eDXLastFrameTime;
-static void MM5EDXTickFPS(void) {
-    if (!MM5EDXEnabled(MM5EDXFPS)) {
-        MM5EDXHide(MM5EDXFPS);
-        mm5eDXLastFrameCount = 0;
-        return;
+    DXLOG(@"lowpower state %ld->%ld", (long)lastLP, (long)lp);
+    if (lp) {
+        // Show 成功才记 last,失败下 tick 重试补弹。
+        if (MM5EDXShow(MM5EDXLowPower, 8)) lastLP = lp;
+    } else {
+        MM5EDXHide(MM5EDXLowPower, "off");
+        lastLP = lp;
     }
-    dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore",
-           RTLD_LAZY);
-    typedef uint64_t (*FrameCountFn)(void);
-    static FrameCountFn frameCountFn;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        frameCountFn = (FrameCountFn)dlsym(RTLD_DEFAULT,
-            "CARenderServerGetDirtyFrameCount");
-    });
-    if (!frameCountFn) return;
-    uint64_t count = frameCountFn();
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (mm5eDXLastFrameCount && now > mm5eDXLastFrameTime) {
-        double fps = (double)(count - mm5eDXLastFrameCount) /
-                     (now - mm5eDXLastFrameTime);
-        if (isfinite(fps) && fps >= 0 && fps <= 240)
-            mm5eDXTrailingText[MM5EDXFPS] =
-                [NSString stringWithFormat:@"%ld", (long)lround(fps)];
-    }
-    mm5eDXLastFrameCount = count;
-    mm5eDXLastFrameTime = now;
-    MM5EDXShow(MM5EDXFPS, 0);
-    MM5EDXRefreshViews(MM5EDXFPS);
 }
-
 // ---- tick / controller 捕获 / install ----
 static NSTimer *mm5eDXTimer;
 static void MM5EDXTick(void) {
@@ -3463,10 +3412,10 @@ static void MM5EDXTick(void) {
         NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
         for (NSInteger i = 0; i < MM5EDXCount; i++) {
             if (!MM5EDXEnabled((MM5EDXModule)i) && mm5eDXElements[i])
-                MM5EDXHide((MM5EDXModule)i);
+                MM5EDXHide((MM5EDXModule)i, "disabled");
             else if (mm5eDXElements[i] && mm5eDXExpireAt[i] > 0 &&
                      now >= mm5eDXExpireAt[i])
-                MM5EDXHide((MM5EDXModule)i);
+                MM5EDXHide((MM5EDXModule)i, "expired");
         }
         // 单模块异常不拖垮其余模块/定时器。
         @try { MM5EDXTickOrientation(); } @catch (NSException *e) {}
@@ -3482,29 +3431,29 @@ static void MM5EDXApertureAppear(id self, SEL _cmd, BOOL animated) {
     if (mm5eOrigApertureAppear)
         ((void (*)(id, SEL, BOOL))mm5eOrigApertureAppear)
             (self, _cmd, animated);
-    mm5eDXController = self;
+    MM5EDXNoteController(self, "viewDidAppear");
 }
 static void MM5EDXApertureWillAppear(id self, SEL _cmd,
                                      BOOL animated) {
     if (mm5eOrigApertureWillAppear)
         ((void (*)(id, SEL, BOOL))mm5eOrigApertureWillAppear)
             (self, _cmd, animated);
-    mm5eDXController = self;
+    MM5EDXNoteController(self, "viewWillAppear");
 }
 static void MM5EDXApertureLoad(id self, SEL _cmd) {
     if (mm5eOrigApertureLoad)
         ((void (*)(id, SEL))mm5eOrigApertureLoad)(self, _cmd);
-    mm5eDXController = self;
+    MM5EDXNoteController(self, "viewDidLoad");
 }
 static void MM5EDXApertureLayout(id self, SEL _cmd) {
     if (mm5eOrigApertureLayout)
         ((void (*)(id, SEL))mm5eOrigApertureLayout)(self, _cmd);
-    mm5eDXController = self;
+    MM5EDXNoteController(self, "viewDidLayoutSubviews");
 }
 // registerElement: 捕获:强引用 controller,orig 返回原样透传;
 // 不 swizzle 外国 element 仲裁,只借注册时机拿到 controller。
 static id MM5EDXRegisterElement(id self, SEL _cmd, id element) {
-    mm5eDXController = self;
+    MM5EDXNoteController(self, "registerElement");
     if (!mm5eOrigRegisterElement) return nil;
     return ((id (*)(id, SEL, id))mm5eOrigRegisterElement)
         (self, _cmd, element);
@@ -3545,6 +3494,11 @@ static void MM5EDXReevaluatePromoted(id self, SEL _cmd) {
     } @catch (NSException *e) {
         // promoted 候选含已失效 element 时系统 insertObject:nil
         // 崩注销循环(CI #208 实锤);吞异常保注销,下轮布局重算。
+        static unsigned long promotedExceptions;
+        promotedExceptions++;
+        if (promotedExceptions <= 20)
+            DXLOG(@"promoted exception count=%lu name=%@ reason=%@",
+                  promotedExceptions, e.name, e.reason);
     }
 }
 static void MM5EDXHostWillLayout(id self, SEL _cmd) {
@@ -3562,9 +3516,29 @@ static void MM5EInstallDynamicX(void) {
     BOOL anyEnabled = NO;
     for (NSInteger i = 0; i < MM5EDXCount; i++)
         if (MM5EDXEnabled((MM5EDXModule)i)) anyEnabled = YES;
+    // install 探针:五键开关态+controller 是否捕获,只在签名
+    // 变化时记(install 会被 prefschanged/重试反复调用)。
+    {
+        static NSString *lastInstallSig;
+        NSString *sig = [NSString stringWithFormat:
+            @"orientation=%d download=%d bluetooth=%d "
+            @"flashlight=%d lowpower=%d controller=%@",
+            MM5EDXEnabled(MM5EDXOrientation),
+            MM5EDXEnabled(MM5EDXDownload),
+            MM5EDXEnabled(MM5EDXBluetooth),
+            MM5EDXEnabled(MM5EDXFlashlight),
+            MM5EDXEnabled(MM5EDXLowPower),
+            mm5eDXController
+                ? NSStringFromClass([mm5eDXController class])
+                : @"(none)"];
+        if (![sig isEqualToString:lastInstallSig]) {
+            lastInstallSig = [sig copy];
+            DXLOG(@"install %@", sig);
+        }
+    }
     if (!anyEnabled) {
         for (NSInteger i = 0; i < MM5EDXCount; i++)
-            MM5EDXHide((MM5EDXModule)i);
+            MM5EDXHide((MM5EDXModule)i, "all-disabled");
         [mm5eDXTimer invalidate];
         mm5eDXTimer = nil;
         return;

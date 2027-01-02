@@ -966,8 +966,11 @@ static BOOL MM5GAppLockHandleItem(id item, id iconView) {
     MM5GAppLockToggle(bundleID);
     return YES;
 }
+// 探针递增序号:should/activate/install 共用,看触发先后与双触发。
+static NSUInteger mm5gAppLockProbeSeq;
 static IMP mm5gOrigShouldActivate;
 static BOOL MM5GShouldActivate(id self, SEL _cmd, id item, NSInteger index) {
+    SBXProbeLog(@"applock", [NSString stringWithFormat:@"#%lu shouldActivate type=%@ bid=%@ index=%ld", (unsigned long)++mm5gAppLockProbeSeq, MM5GString(item, @selector(type)), MM5GAppLockBundleIDForIconView(self), (long)index]);
     if (MM5GAppLockHandleItem(item, self)) return NO;
     return mm5gOrigShouldActivate
         ? ((BOOL (*)(id, SEL, id, NSInteger))mm5gOrigShouldActivate)(
@@ -978,6 +981,7 @@ static IMP mm5gOrigControllerShouldActivate;
 static BOOL MM5GControllerShouldActivate(id self, SEL _cmd, id manager,
                                         id item, NSInteger index,
                                         id iconView) {
+    SBXProbeLog(@"applock", [NSString stringWithFormat:@"#%lu controllerShouldActivate type=%@ bid=%@ index=%ld", (unsigned long)++mm5gAppLockProbeSeq, MM5GString(item, @selector(type)), MM5GAppLockBundleIDForIconView(iconView), (long)index]);
     if (MM5GAppLockHandleItem(item, iconView)) return NO;
     return mm5gOrigControllerShouldActivate
         ? ((BOOL (*)(id, SEL, id, id, NSInteger, id))
@@ -1018,19 +1022,27 @@ static BOOL MM5GManagerShouldActivate(id self, SEL _cmd, id iconView, id item, N
         : YES;
 }
 static IMP mm5gOrigActivateShortcut;
-static BOOL MM5GActivateShortcut(id self, SEL _cmd, id shortcut,
+// 原方法签名为 void(旧版误写 BOOL)。文件夹内传入的 bundleID
+// 为空,旧版被 MM5GAppLockExempt 判豁免放行 orig,orig 对
+// bundleIdentifierToLaunch=nil 无动作,长按开关保护无效果;
+// 桌面 bid 非空故有效。空时从 iconView 解析 resolved 再判
+// 豁免/toggle(0.8s dedupe 在 toggle 内按 resolved 生效);
+// 原生项仍把原始 bundleID 原样传 orig,不改其行为。
+static void MM5GActivateShortcut(id self, SEL _cmd, id shortcut,
                                 NSString *bundleID, id iconView) {
     NSString *type = MM5GString(shortcut, @selector(type));
+    NSString *resolved = bundleID.length ? bundleID
+        : MM5GAppLockBundleIDForIconView(iconView);
+    SBXProbeLog(@"applock", [NSString stringWithFormat:@"#%lu activateShortcut type=%@ bid=%@ resolved=%@ location=%@", (unsigned long)++mm5gAppLockProbeSeq, type, bundleID, resolved, MM5GString(iconView, @selector(location))]);
     if (MM5GAppLockOn() &&
         [type isEqualToString:@"com.p2kdev.applock.toggleProtection"] &&
-        !MM5GAppLockExempt(bundleID)) {
-        MM5GAppLockToggle(bundleID);
-        return YES;
+        !MM5GAppLockExempt(resolved)) {
+        MM5GAppLockToggle(resolved);
+        return;
     }
-    return mm5gOrigActivateShortcut
-        ? ((BOOL (*)(id, SEL, id, NSString *, id))mm5gOrigActivateShortcut)(
-              self, _cmd, shortcut, bundleID, iconView)
-        : NO;
+    if (mm5gOrigActivateShortcut)
+        ((void (*)(id, SEL, id, NSString *, id))mm5gOrigActivateShortcut)(
+              self, _cmd, shortcut, bundleID, iconView);
 }
 
 // 启动拦截:从 transaction 提取目标 bundle id(多路径容错)。
@@ -1150,53 +1162,70 @@ static void MM5GAppDidExit(id self, SEL _cmd, id context) {
     if (mm5gOrigAppDidExit)
         ((void (*)(id, SEL, id))mm5gOrigAppDidExit)(self, _cmd, context);
 }
+// 记录每个 MMSwizzle 返回值(1=已装/本次装上,0=类或方法缺失)。
+static void MM5GAppLockSwizzleProbe(NSString *name, BOOL ok) {
+    SBXProbeLog(@"applock", [NSString stringWithFormat:@"#%lu install %@=%d", (unsigned long)++mm5gAppLockProbeSeq, name, ok]);
+}
 static void MM5GInstallAppLock(void) {
     Class iconView = objc_getClass("SBIconView");
     if (iconView) {
-        MMSwizzle(iconView, @selector(applicationShortcutItems),
-                  (IMP)MM5GShortcutItems, &mm5gOrigShortcutItems);
+        MM5GAppLockSwizzleProbe(@"SBIconView.applicationShortcutItems",
+            MMSwizzle(iconView, @selector(applicationShortcutItems),
+                  (IMP)MM5GShortcutItems, &mm5gOrigShortcutItems));
         // 原版 hook 的是类方法:必须装在 metaclass 上,装实例
         // 类永远触发不了(长按开关保护失效根因)。
-        MMSwizzle(object_getClass(iconView),
+        MM5GAppLockSwizzleProbe(@"+SBIconView.activateShortcut:withBundleIdentifier:forIconView:",
+            MMSwizzle(object_getClass(iconView),
                   @selector(activateShortcut:withBundleIdentifier:forIconView:),
-                  (IMP)MM5GActivateShortcut, &mm5gOrigActivateShortcut);
-        MMSwizzle(iconView, @selector(setApplicationShortcutItems:),
-                  (IMP)MM5GSetShortcutItems, &mm5gOrigSetShortcutItems);
-        MMSwizzle(iconView,
+                  (IMP)MM5GActivateShortcut, &mm5gOrigActivateShortcut));
+        MM5GAppLockSwizzleProbe(@"SBIconView.setApplicationShortcutItems:",
+            MMSwizzle(iconView, @selector(setApplicationShortcutItems:),
+                  (IMP)MM5GSetShortcutItems, &mm5gOrigSetShortcutItems));
+        MM5GAppLockSwizzleProbe(@"SBIconView.shouldActivateApplicationShortcutItem:atIndex:",
+            MMSwizzle(iconView,
                   @selector(shouldActivateApplicationShortcutItem:atIndex:),
-                  (IMP)MM5GShouldActivate, &mm5gOrigShouldActivate);
+                  (IMP)MM5GShouldActivate, &mm5gOrigShouldActivate));
     }
     Class iconController = objc_getClass("SBIconController");
     if (iconController) {
-        MMSwizzle(iconController,
+        MM5GAppLockSwizzleProbe(@"SBIconController.iconManager:applicationShortcutItemsForIconView:",
+            MMSwizzle(iconController,
                   @selector(iconManager:applicationShortcutItemsForIconView:),
                   (IMP)MM5GControllerShortcutItems,
-                  &mm5gOrigControllerShortcutItems);
-        MMSwizzle(iconController,
+                  &mm5gOrigControllerShortcutItems));
+        MM5GAppLockSwizzleProbe(@"SBIconController.iconManager:shouldActivateApplicationShortcutItem:atIndex:forIconView:",
+            MMSwizzle(iconController,
                   @selector(iconManager:shouldActivateApplicationShortcutItem:atIndex:forIconView:),
                   (IMP)MM5GControllerShouldActivate,
-                  &mm5gOrigControllerShouldActivate);
+                  &mm5gOrigControllerShouldActivate));
     }
     Class iconManager = objc_getClass("SBHIconManager");
     if (iconManager)
-        MMSwizzle(iconManager,
+        MM5GAppLockSwizzleProbe(@"SBHIconManager.iconView:shouldActivateApplicationShortcutItem:atIndex:",
+            MMSwizzle(iconManager,
                   @selector(iconView:shouldActivateApplicationShortcutItem:atIndex:),
-                  (IMP)MM5GManagerShouldActivate, &mm5gOrigManagerShouldActivate);
+                  (IMP)MM5GManagerShouldActivate, &mm5gOrigManagerShouldActivate));
+    else // 类缺失也要留痕,否则与未走到安装无法区分
+        MM5GAppLockSwizzleProbe(@"SBHIconManager(missing)", NO);
     Class workspace = objc_getClass("SBMainWorkspace");
     if (workspace)
-        MMSwizzle(workspace, @selector(setCurrentTransaction:),
-                  (IMP)MM5GSetCurrentTransaction, &mm5gOrigSetCurrentTransaction);
+        MM5GAppLockSwizzleProbe(@"SBMainWorkspace.setCurrentTransaction:",
+            MMSwizzle(workspace, @selector(setCurrentTransaction:),
+                  (IMP)MM5GSetCurrentTransaction, &mm5gOrigSetCurrentTransaction));
     Class lockManager = objc_getClass("SBLockScreenManager");
     if (lockManager) {
-        MMSwizzle(lockManager, @selector(lockUIFromSource:withOptions:),
-                  (IMP)MM5GLockUI, &mm5gOrigLockUI);
-        MMSwizzle(lockManager, @selector(unlockUIFromSource:withOptions:),
-                  (IMP)MM5GUnlockUI, &mm5gOrigUnlockUI);
+        MM5GAppLockSwizzleProbe(@"SBLockScreenManager.lockUIFromSource:withOptions:",
+            MMSwizzle(lockManager, @selector(lockUIFromSource:withOptions:),
+                  (IMP)MM5GLockUI, &mm5gOrigLockUI));
+        MM5GAppLockSwizzleProbe(@"SBLockScreenManager.unlockUIFromSource:withOptions:",
+            MMSwizzle(lockManager, @selector(unlockUIFromSource:withOptions:),
+                  (IMP)MM5GUnlockUI, &mm5gOrigUnlockUI));
     }
     Class sbApp = objc_getClass("SBApplication");
     if (sbApp)
-        MMSwizzle(sbApp, @selector(_didExitWithContext:),
-                  (IMP)MM5GAppDidExit, &mm5gOrigAppDidExit);
+        MM5GAppLockSwizzleProbe(@"SBApplication._didExitWithContext:",
+            MMSwizzle(sbApp, @selector(_didExitWithContext:),
+                  (IMP)MM5GAppDidExit, &mm5gOrigAppDidExit));
     if (!MM5GAppLockOn()) { // 关时清状态,恢复原样
         [MM5GAppLockUnlocked() removeAllObjects];
         mm5gAppLockPending = nil;
