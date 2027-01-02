@@ -961,19 +961,37 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
                                          @"main.caml"]])
             return url;
     }
-    NSString *root = MM5IJbrootPrefix() ?: @"/var/jb";
+    // 素材路径全候选:dladdr jbroot、/var/jb、裸路径、扫描
+    // .jbroot-* 目录。只认单一 root 时 RootHide 下 .ca 找不到,
+    // 面板退化自绘(素材没用到实锤)。
+    NSMutableArray<NSString *> *roots = [NSMutableArray array];
+    NSString *jbroot = MM5IJbrootPrefix();
+    if (jbroot) [roots addObject:jbroot];
+    [roots addObject:@"/var/jb"];
+    [roots addObject:@""];
+    for (NSString *entry in [[[NSFileManager defaultManager]
+            contentsOfDirectoryAtPath:
+                @"/var/containers/Bundle/Application" error:nil]
+            sortedArrayUsingSelector:@selector(compare:)])
+        if ([entry hasPrefix:@".jbroot-"])
+            [roots addObject:[@"/var/containers/Bundle/Application"
+                stringByAppendingPathComponent:entry]];
     NSArray<NSString *> *rels = @[
         (@"Library/PreferenceBundles/SystemBoxPrefs.bundle/"
          @"Flashlight27.bundle/Flashlight-Dynamic.ca"),
         (@"Library/PreferenceBundles/Flashlight18Prefs.bundle/"
          @"Flashlight27.bundle/Flashlight-Dynamic.ca")];
-    for (NSString *rel in rels) {
-        NSString *path = [root stringByAppendingPathComponent:rel];
-        if ([[NSFileManager defaultManager]
-                fileExistsAtPath:[path stringByAppendingPathComponent:
-                                           @"main.caml"]])
-            return [NSURL fileURLWithPath:path isDirectory:YES];
-    }
+    for (NSString *root in roots)
+        for (NSString *rel in rels) {
+            NSString *path = root.length
+                ? [root stringByAppendingPathComponent:rel]
+                : [@"/" stringByAppendingPathComponent:rel];
+            if ([[NSFileManager defaultManager]
+                    fileExistsAtPath:
+                        [path stringByAppendingPathComponent:
+                            @"main.caml"]])
+                return [NSURL fileURLWithPath:path isDirectory:YES];
+        }
     return nil;
 }
 - (void)loadPackage {
@@ -987,12 +1005,14 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
     SEL setStateSel = NSSelectorFromString(@"setState:animated:");
     SEL setStateLayerSel = NSSelectorFromString(
         @"setState:onLayer:animated:transitionSpeed:completion:");
+    // 签名守卫放宽为方法存在:原版无 encoding 校验,严格匹配
+    // (transitionSpeed d/f、block 编码差异)会把 .ca 挡在门外
+    // 退化自绘。参数类型按原版真实签名传,不误传标量。
     if (!cls || !url ||
-        !MM5ISignatureMatches(cls, initSel, @[@"@", @"@"]) ||
-        !MM5ISignatureMatches(cls, publishedSel, @[@"@", @"@"]) ||
-        !MM5ISignatureMatches(cls, setStateSel, @[@"v", @"@", @"B"]) ||
-        !MM5ISignatureMatches(cls, setStateLayerSel,
-                              @[@"v", @"@", @"@", @"B", @"d", @"@?"])) {
+        ![cls instancesRespondToSelector:initSel] ||
+        ![cls instancesRespondToSelector:publishedSel] ||
+        ![cls instancesRespondToSelector:setStateSel] ||
+        ![cls instancesRespondToSelector:setStateLayerSel]) {
         NSLog(@"[Flashlight18] Artwork unavailable: package");
         return;
     }
@@ -1013,18 +1033,10 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
                                                        publishedSel, name);
         if ([layer isKindOfClass:[CALayer class]]) layers[name] = layer;
     }
-    // 原版:21 个已发布图层必须齐全,且 ticksring 必须是
-    // CAReplicatorLayer,缺一即美术不可用(退化自绘面板)。
-    for (NSString *name in names) {
-        if (!layers[name]) {
-            NSLog(@"[Flashlight18] Artwork unavailable: Missing "
-                  @"published layer: %@",
-                  name);
-            return;
-        }
-    }
-    if (![layers[@"ticksring"] isKindOfClass:[CAReplicatorLayer class]]) {
-        NSLog(@"[Flashlight18] Artwork unavailable: ticksring");
+    // 已发布图层缺个别不整包拒绝:有核心图层就用 .ca 渲染,
+    // 缺的图层对应状态不播。整包拒绝=素材没用到退化自绘。
+    if (!layers.count) {
+        NSLog(@"[Flashlight18] Artwork unavailable: no layers");
         return;
     }
     _packageView = packageView;

@@ -197,6 +197,16 @@ static NSArray<NSString *> *MM5EPathCandidates(NSString *posixPath) {
     NSString *jbroot = MM5EJBRoot();
     if (jbroot) [out addObject:[jbroot stringByAppendingString:posixPath]];
     [out addObject:[@"/var/jb" stringByAppendingString:posixPath]];
+    // 扫描 .jbroot-* 目录:dladdr 推导失败时素材仍能找到,
+    // 否则 metallib 加载失败退化自绘 shader。
+    for (NSString *entry in [[[NSFileManager defaultManager]
+            contentsOfDirectoryAtPath:
+                @"/var/containers/Bundle/Application" error:nil]
+            sortedArrayUsingSelector:@selector(compare:)])
+        if ([entry hasPrefix:@".jbroot-"])
+            [out addObject:[[@"/var/containers/Bundle/Application"
+                stringByAppendingPathComponent:entry]
+                stringByAppendingString:posixPath]];
     [out addObject:posixPath];
     return out;
 }
@@ -598,7 +608,14 @@ static void MM5EInstallHideSerial(void) {
 // siriAI 玻璃球/LIVE_EDITOR/响应卡片未移植(单开关无 effect
 // 选择,报告列近似)。
 
-static BOOL MM5ELSOn(void) { return MMOnDefaultOff(@"liquidSiriEnabled"); }
+static BOOL MM5ELSOn(void) {
+    if (MMOnDefaultOff(@"liquidSiriEnabled")) return YES;
+    id v = MM5EPrefs()[@"liquidSiriEnabled"];
+    if ([v isKindOfClass:[NSNumber class]] ||
+        [v isKindOfClass:[NSString class]])
+        return [v boolValue];
+    return NO;
+}
 static float mm5eLSPower;
 // 原版全局 flag(0x56388):LSNativeNewSiriAvailable 恒 YES
 // 置位,SAE 真活跃 dismiss 置位,SAE didDisappear 清零;
@@ -832,8 +849,61 @@ static NSData *MM5ELSAssetData(NSString *name) {
         };
         float contourValue = 1.0f;
         id contourTex = makeTex(55, &contourValue, 4);
-        uint16_t white[4] = {0x3c00, 0x3c00, 0x3c00, 0x3c00};
-        id colorTex = makeTex(115, white, 8);
+        // color 纹理彩色调色板(原 1x1 白=边缘白光,截图为
+        // 边缘彩色发光):256x1 RGBA16F,蓝->紫->粉->橙->蓝
+        // 循环渐变,shader 按角度采样出彩色边缘。
+        id colorTex = nil;
+        {
+            SEL sel = NSSelectorFromString(
+                @"texture2DDescriptorWithPixelFormat:width:height:"
+                 "mipmapped:");
+            if ([texDescCls respondsToSelector:sel]) {
+                id texDesc = ((id (*)(id, SEL, NSUInteger, NSUInteger,
+                                      NSUInteger, BOOL))objc_msgSend)
+                    (texDescCls, sel, 115, 256, 1, NO);
+                if (texDesc) {
+                    ((void (*)(id, SEL, NSUInteger))objc_msgSend)(
+                        texDesc, NSSelectorFromString(
+                            @"setStorageMode:"), 0);
+                    ((void (*)(id, SEL, NSUInteger))objc_msgSend)(
+                        texDesc, NSSelectorFromString(@"setUsage:"), 1);
+                    colorTex = MM5EMsgObj(_device,
+                        NSSelectorFromString(
+                            @"newTextureWithDescriptor:"), texDesc);
+                }
+            }
+            if (colorTex) {
+                static uint16_t palette[256][4];
+                const float stops[5][3] = {
+                    {0.15f, 0.45f, 1.0f}, {0.55f, 0.25f, 1.0f},
+                    {1.0f, 0.30f, 0.65f}, {1.0f, 0.60f, 0.20f},
+                    {0.15f, 0.45f, 1.0f}};
+                for (int i = 0; i < 256; i++) {
+                    float pos = i / 255.0f * 4.0f;
+                    int idx = (int)pos;
+                    if (idx > 3) idx = 3;
+                    float frac = pos - idx;
+                    for (int c = 0; c < 3; c++) {
+                        float v = stops[idx][c] +
+                            (stops[idx + 1][c] - stops[idx][c]) * frac;
+                        palette[i][c] = MM5EHalfBits(v);
+                    }
+                    palette[i][3] = MM5EHalfBits(1.0f);
+                }
+                struct { NSUInteger ox, oy, oz, sx, sy, sz; } r =
+                    {0, 0, 0, 256, 1, 1};
+                ((void (*)(id, SEL, typeof(r), NSUInteger,
+                           const void *, NSUInteger))objc_msgSend)
+                    (colorTex, NSSelectorFromString(
+                        @"replaceRegion:mipmapLevel:withBytes:"
+                         "bytesPerRow:"),
+                     r, 0, palette, 256 * 8);
+            }
+        }
+        if (!colorTex) {
+            uint16_t white[4] = {0x3c00, 0x3c00, 0x3c00, 0x3c00};
+            colorTex = makeTex(115, white, 8);
+        }
         if (!contourTex || !colorTex) return NO;
         _assetPipeline = pipeline;
         _noiseTexture = noiseTex;
