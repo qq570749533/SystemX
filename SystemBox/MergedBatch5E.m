@@ -2486,19 +2486,26 @@ static void MM5EDXRefreshViews(MM5EDXModule m) {
         UIView *view = MM5EIvar(element,
             [@"_" stringByAppendingString:selName].UTF8String);
         if (![view isKindOfClass:[UIView class]]) continue;
+        // 值没变绝不重设:0.25s tick 反复 setText/setImage
+        // 触发灵动岛布局 churn,通知横幅自动消失定时被
+        // 反复重置、横幅常驻(关 5 模块即正常实锤根源)。
         UILabel *label = [view viewWithTag:501];
         if ([label isKindOfClass:[UILabel class]] &&
             mm5eDXTrailingText[m] &&
-            ![mm5eDXTrailingText[m] isEqualToString:@"landscape"])
+            ![mm5eDXTrailingText[m] isEqualToString:@"landscape"] &&
+            ![label.text isEqualToString:mm5eDXTrailingText[m]])
             label.text = mm5eDXTrailingText[m];
         UIImageView *iv = [view viewWithTag:500];
         if ([iv isKindOfClass:[UIImageView class]] &&
             mm5eDXLeadingImage[m] &&
+            iv.image != mm5eDXLeadingImage[m] &&
             (m == MM5EDXDownload || m == MM5EDXNotification))
             iv.image = mm5eDXLeadingImage[m];
         for (CALayer *layer in view.layer.sublayers) {
             if ([layer isKindOfClass:[CAShapeLayer class]] &&
-                [layer.name isEqualToString:@"ti.install.strokeEnd"])
+                [layer.name isEqualToString:@"ti.install.strokeEnd"] &&
+                fabs(((CAShapeLayer *)layer).strokeEnd -
+                     (CGFloat)mm5eDXProgress[m]) > 0.001)
                 ((CAShapeLayer *)layer).strokeEnd =
                     (CGFloat)mm5eDXProgress[m];
         }
