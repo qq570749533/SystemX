@@ -607,11 +607,20 @@ static void HIndUpdateCenterConstants(void) {
         NSLayoutConstraint *cy = objc_getAssociatedObject(dot, kHCenterY);
         // 原版公式:centerX 常数 = offsetX + (center.x - 宽/2)
         //   + spacing*倍数;centerY 常数 = offsetY - (高/2 - center.y)
-        cx.constant = (CGFloat)(HIndOffsetX() +
-            (center.x - bounds.size.width / 2.0) +
-            HIndSpacing() * HIndSpacingMultiplier(i));
-        cy.constant = (CGFloat)(HIndOffsetY() -
-            (bounds.size.height / 2.0 - center.y));
+        // 原生 _center 取不到(0,0)时公式把圆点推到屏外左上
+        // (指示灯无效实锤):回退原版固定位置——时间上方圆点,
+        // 左上时间区域居中排布,顶部安全区内。
+        if (center.x == 0 && center.y == 0) {
+            cx.constant = (CGFloat)(-bounds.size.width / 2.0 + 52 +
+                HIndSpacing() * (HIndSpacingMultiplier(i) - 1));
+            cy.constant = (CGFloat)(-bounds.size.height / 2.0 + 14);
+        } else {
+            cx.constant = (CGFloat)(HIndOffsetX() +
+                (center.x - bounds.size.width / 2.0) +
+                HIndSpacing() * HIndSpacingMultiplier(i));
+            cy.constant = (CGFloat)(HIndOffsetY() -
+                (bounds.size.height / 2.0 - center.y));
+        }
     }
 }
 static BOOL HIndEnsureDots(void) {
