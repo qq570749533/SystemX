@@ -9,6 +9,9 @@
 #import <objc/message.h>
 #import <dlfcn.h>
 #import <math.h>
+#import "SBXProbe.h"
+static NSUInteger mt2ProbeSeq;
+#define MT2LOG(fmt, ...) SBXProbeLog(@"ripple", [NSString stringWithFormat:@"#%lu " fmt, (unsigned long)++mt2ProbeSeq, ##__VA_ARGS__])
 
 #pragma mark - 门控
 static NSArray<NSString *> *MT2Keys(void) {
@@ -72,14 +75,19 @@ static void MT2ReloadGates(void) {
 }
 static BOOL MT2On(NSString *key) {
     NSNumber *v = mt2GateCache[key];
-    return v ? v.boolValue : YES;
+    if (v) return v.boolValue;
+    return ![key isEqualToString:@"rippleEnabled"]; // 双指清角标默认关
 }
+static void MT2RestoreBadgesIfOff(void);
 static void MT2InstallAll(void);
 static void MT2PrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n,
                             const void *obj, CFDictionaryRef u) {
     MT2ReloadGates();
+    MT2RestoreBadgesIfOff();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ MT2ReloadGates(); MT2InstallAll(); });
+                   dispatch_get_main_queue(), ^{
+                       MT2ReloadGates(); MT2RestoreBadgesIfOff(); MT2InstallAll();
+                   });
 }
 static BOOL MT2Install(Class cls, SEL sel, IMP imp, IMP *origOut) {
     if (!cls || !sel || !imp) return NO;
@@ -259,8 +267,10 @@ static void MT2ClearBadges(void) {
         if (!badge) continue;
         id application = MT2Call(icon, NSSelectorFromString(@"application"));
         NSString *bundleID = MT2Call(application, @selector(bundleIdentifier));
-        if ([bundleID isKindOfClass:[NSString class]] && bundleID.length)
+        if ([bundleID isKindOfClass:[NSString class]] && bundleID.length) {
             MT2SuppressionTable()[bundleID] = @(MT2BadgeNumber(badge));
+            MT2LOG(@"clear bid=%@ badge=%lld", bundleID, MT2BadgeNumber(badge));
+        }
     }
     MT2PersistSuppression();
     [mt2SuppressionLock unlock];
@@ -286,6 +296,34 @@ static void MT2ClearBadges(void) {
         if (badgeView.window) badgeView.hidden = YES;
     }
     [mt2PoppingBadges removeAllObjects];
+}
+static void MT2RestoreBadgesIfOff(void) {
+    if (MT2On(@"rippleEnabled")) return;
+    if (!mt2SuppressionLock) mt2SuppressionLock = [[NSLock alloc] init];
+    [mt2SuppressionLock lock];
+    NSDictionary *saved = [MT2SuppressionTable() copy];
+    if (saved.count) {
+        [MT2SuppressionTable() removeAllObjects];
+        MT2PersistSuppression();
+    }
+    [mt2SuppressionLock unlock];
+    if (!saved.count) return;
+    // 关开关还原:按抑制表恢复原数值(数值已变化的条目早已被删,不会旧值覆盖)
+    mt2InsideClear = YES;
+    for (id icon in MT2LeafIcons()) {
+        id application = MT2Call(icon, NSSelectorFromString(@"application"));
+        NSString *bid = MT2Call(application, @selector(bundleIdentifier));
+        NSNumber *num = [bid isKindOfClass:[NSString class]] ? saved[bid] : nil;
+        if (!num) continue;
+        if ([application respondsToSelector:NSSelectorFromString(@"setBadgeValue:")])
+            ((void (*)(id, SEL, id))objc_msgSend)
+                (application, NSSelectorFromString(@"setBadgeValue:"), num);
+        if ([icon respondsToSelector:NSSelectorFromString(@"noteBadgeDidChange")])
+            ((void (*)(id, SEL))objc_msgSend)
+                (icon, NSSelectorFromString(@"noteBadgeDidChange"));
+        MT2LOG(@"restore bid=%@ badge=%@", bid, num);
+    }
+    mt2InsideClear = NO;
 }
 static void MT2RippleResetCleanup(void);
 @interface SBXRipplePinch : UIPinchGestureRecognizer
@@ -625,7 +663,15 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
         (int64_t)((total + 0.02) * NSEC_PER_SEC)),
-        dispatch_get_main_queue(), ^{ MT2ClearBadges(); });
+        dispatch_get_main_queue(), ^{
+            if (!MT2On(@"rippleEnabled")) { // 动画途中关开关:不清除,还原角标视图
+                for (UIView *bv in [mt2PoppingBadges allObjects]) MT2CleanBadgeView(bv);
+                [mt2PoppingBadges removeAllObjects];
+                MT2LOG(@"clear cancelled switch-off");
+                return;
+            }
+            MT2ClearBadges();
+        });
 }
 @implementation SBXRippleObserver
 + (instancetype)shared {
@@ -639,7 +685,10 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
     return YES;
 }
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)recognizer {
-    return MT2On(@"rippleEnabled") && !MT2IsEditing();
+    BOOL ok = MT2On(@"rippleEnabled") && !MT2IsEditing();
+    MT2LOG(@"shouldBegin ok=%d on=%d editing=%d", ok,
+           MT2On(@"rippleEnabled"), MT2IsEditing());
+    return ok;
 }
 - (void)handlePinch:(SBXRipplePinch *)recognizer {
     if (!MT2On(@"rippleEnabled") || MT2IsEditing()) {
@@ -677,6 +726,8 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
         // span 无效(<=0)才退回 scale>1.02。
         BOOL trigger = recognizer.lastSpan > 0 ? delta >= 40
                                                : recognizer.scale > 1.02;
+        MT2LOG(@"ended delta=%.1f scale=%.3f trigger=%d", delta,
+               recognizer.scale, trigger);
         CGFloat carried = mt2FollowShare;
         [mt2FollowLink invalidate]; mt2FollowLink = nil;
         if (trigger) {
@@ -696,10 +747,22 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
 static NSHashTable *mt2AttachedScrollViews;
 static void MT2AttachRipple(UIView *scrollView) {
     if (!scrollView) return; // 挂载不看开关,handler 内判,开关后开也能用
-    // 文件夹内分页 scrollView 不装:双指展开只在桌面生效
-    for (UIView *v = scrollView; v; v = v.superview)
-        if ([NSStringFromClass([v class]) containsString:@"Folder"])
-            return;
+    // 文件夹内分页 scrollView 不装:双指展开只在桌面生效。
+    // 桌面祖先是 SBRootFolderView 同样含 Folder,旧判定把桌面也跳过
+    // 致手势从未挂上;改为首个 Folder 祖先是 RootFolder 才放行,
+    // 文件夹打开时内层 SBFolderView 先被遇到仍正确跳过。
+    for (UIView *v = scrollView; v; v = v.superview) {
+        NSString *name = NSStringFromClass([v class]);
+        if (![name containsString:@"Folder"]) continue;
+        if ([name containsString:@"RootFolder"]) break;
+        static char mt2SkipLoggedKey;
+        if (!objc_getAssociatedObject(scrollView, &mt2SkipLoggedKey)) {
+            objc_setAssociatedObject(scrollView, &mt2SkipLoggedKey, @YES,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            MT2LOG(@"attach skip folderAncestor=%@", name);
+        }
+        return;
+    }
     if (!mt2AttachedScrollViews)
         mt2AttachedScrollViews = [NSHashTable weakObjectsHashTable];
     if ([mt2AttachedScrollViews containsObject:scrollView]) return;
@@ -711,6 +774,7 @@ static void MT2AttachRipple(UIView *scrollView) {
     pinch.delaysTouchesBegan = NO;
     pinch.delaysTouchesEnded = NO;
     [scrollView addGestureRecognizer:pinch];
+    MT2LOG(@"attach ok scroll=%@", NSStringFromClass([scrollView class]));
     // 不再永久改 ancestor pan 的 maximumNumberOfTouches;
     // pinch 开始时临时限制、结束还原(MT2LimitAncestorPans)
 }
@@ -757,6 +821,20 @@ static void MT2InstallRipple(void) {
     Class iconCls = objc_getClass("SBIcon");
     if (!badgeCls && !appCls) return;
     mt2RippleInstalled = YES;
+    MT2LOG(@"install on=%d badgeCls=%d appCls=%d iconCls=%d",
+           MT2On(@"rippleEnabled"), !!badgeCls, !!appCls, !!iconCls);
+    if (!MT2On(@"rippleEnabled")) {
+        // 启动时关状态:抑制表是注销前残留,新进程角标为真实值,直接清表
+        // 防日后开开关误压同数值角标(不还原,底层值本就真实)。
+        if (!mt2SuppressionLock) mt2SuppressionLock = [[NSLock alloc] init];
+        [mt2SuppressionLock lock];
+        if (MT2SuppressionTable().count) {
+            [MT2SuppressionTable() removeAllObjects];
+            MT2PersistSuppression();
+            MT2LOG(@"startup cleared stale suppression");
+        }
+        [mt2SuppressionLock unlock];
+    }
     if (badgeCls) {
         MT2Install(badgeCls, NSSelectorFromString(@"prepareForReuse"),
                    (IMP)MT2BadgePrepare, &mt2OrigBadgePrepare);
