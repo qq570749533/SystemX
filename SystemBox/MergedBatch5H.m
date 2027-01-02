@@ -187,10 +187,8 @@ static UIColor *HIndDynamicColor(NSInteger type) {
             [UIColor class], sel, light, dark);
     return light;
 }
-static double HIndSize(void) { return HNum(@"indicatorsSize", 3.0); }
-static double HIndSpacing(void) {
-    return HNum(@"indicatorsSpacing", 9.0);
-}
+static double HIndSize(void) { return 3.0; }
+static double HIndSpacing(void) { return 9.0; }
 static double HIndOffsetX(void) {
     return HNum(@"indicatorsOffsetX", -350.0);
 }
