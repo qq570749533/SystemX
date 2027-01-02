@@ -404,7 +404,7 @@ static void HIndSetActive(NSInteger type, BOOL active) {
     hIndActive[type] = active;
     if (!HIndicatorsOn() || !HIndShow(type)) return;
     if (!hIndDots[type]) return;
-    HIndUpdateCenterConstants(); // 可见行居中随 active 数变化
+    HIndUpdateCenterConstants(); // 固定槽位,active 数变化不移位
     if (active) HIndShowDot(type);
     else HIndHideDot(type);
 }
@@ -598,7 +598,8 @@ static void HIndRemoveObservers(void) {
 #pragma mark - Indicators:建点 / 刷新 / 拆除
 
 // 状态栏带秒时间标签(HH:MM:SS):圆点行以分钟与秒之间的
-// 冒号为中心居中(用户规格),找不到时回退固定 x=100。
+// 冒号为中心居中(用户规格)。boundary 走缓存稳定化(见
+// HIndStableBoundaryX),无缓存且找不到标签时才回退固定 x=100。
 static __weak UILabel *hIndTimeLabel;
 static BOOL HIndIsTimeText(NSString *text) {
     if (text.length < 7 || text.length > 9) return NO;
@@ -630,14 +631,19 @@ static void HIndFindTimeLabelIn(UIView *view, UILabel **best,
     for (UIView *sub in view.subviews)
         HIndFindTimeLabelIn(sub, best, bestWidth);
 }
-static CGFloat HIndTimeBoundaryX(UIView *hostView) {
+// 原始冒号 x:标签有效时按文本宽度算,标签失效才重搜(节流
+// 2s)。找不到返回 found=NO,不回退 100——回退/误认值与真值
+// 差几十 pt,每 layout 直接采纳就是圆点跳位(截图一在时间
+// 上方、一跑顶部右侧)。
+static CGFloat HIndRawTimeBoundaryX(UIView *hostView, BOOL *found) {
+    *found = NO;
     UILabel *label = hIndTimeLabel;
     if (!label || !label.window || !HIndIsTimeText(label.text)) {
         // 找不到时节流重搜,layout 热路径不反复遍历窗口树
         static NSTimeInterval lastSearch;
         NSTimeInterval now =
             [NSDate timeIntervalSinceReferenceDate];
-        if (now - lastSearch < 2.0) return 100.0;
+        if (now - lastSearch < 2.0) return 0;
         lastSearch = now;
         label = nil;
         CGFloat bestWidth = 0;
@@ -657,12 +663,12 @@ static CGFloat HIndTimeBoundaryX(UIView *hostView) {
             HIndFindTimeLabelIn(w, &label, &bestWidth);
         hIndTimeLabel = label;
     }
-    if (!label || !label.font) return 100.0;
+    if (!label || !label.font) return 0;
     NSString *text = label.text;
     NSRange secondColon =
         [text rangeOfString:@":" options:0
                       range:NSMakeRange(3, text.length - 3)];
-    if (secondColon.location == NSNotFound) return 100.0;
+    if (secondColon.location == NSNotFound) return 0;
     NSDictionary *attrs = @{NSFontAttributeName: label.font};
     CGFloat textWidth =
         [text sizeWithAttributes:attrs].width;
@@ -676,7 +682,96 @@ static CGFloat HIndTimeBoundaryX(UIView *hostView) {
         startX = CGRectGetMidX(r) - textWidth / 2.0;
     else if (label.textAlignment == NSTextAlignmentRight)
         startX = CGRectGetMaxX(r) - textWidth;
+    *found = YES;
     return startX + prefixWidth;
+}
+
+// boundary 缓存稳定化:已采纳值守住不跳。新值与缓存差过大
+// (或出合理域)不采纳,只记候选;候选同标签同值稳定 >=1s、
+// 且(无缓存或标签已更换)才采纳——旧标签突然大跳多半误认/
+// 过渡帧。持续拒绝 >=5s 失效标签强制重搜真标签,缓存不动。
+static CGFloat hIndBoundaryCache; // 已采纳冒号 x,0=未建立
+static __weak UILabel *hIndBoundaryLabel; // 建立缓存时的标签
+static CGFloat hIndBoundaryCandidate;     // 待确认新值
+static __weak UILabel *hIndCandidateLabel;
+static NSTimeInterval hIndCandidateSince;
+static NSTimeInterval hIndBoundaryRejectedSince;
+static NSTimeInterval hIndBoundaryLastCompute;
+static CGFloat hIndBoundaryLastRejectLog; // 探针去重
+static void HIndBoundaryAccept(CGFloat x, UILabel *label,
+                               const char *why) {
+    CGFloat old = hIndBoundaryCache;
+    hIndBoundaryCache = x;
+    hIndBoundaryLabel = label;
+    hIndBoundaryCandidate = 0;
+    hIndCandidateLabel = nil;
+    hIndCandidateSince = 0;
+    hIndBoundaryRejectedSince = 0;
+    if (fabs(old - x) > 0.5)
+        SBXProbeLog(@"indicators", [NSString stringWithFormat:
+            @"boundary accept %.1f->%.1f %s", old, x, why]);
+}
+static CGFloat HIndStableBoundaryX(UIView *hostView) {
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    // 节流:layout 热路径 0.5s 内直接用缓存,不重算文本宽度
+    if (hIndBoundaryCache > 0 &&
+        now - hIndBoundaryLastCompute < 0.5)
+        return hIndBoundaryCache;
+    hIndBoundaryLastCompute = now;
+    BOOL found = NO;
+    CGFloat raw = HIndRawTimeBoundaryX(hostView, &found);
+    UILabel *label = hIndTimeLabel;
+    if (!found) {
+        // 标签失效/重搜节流中:守缓存;无缓存才用 100 且不入缓存
+        return hIndBoundaryCache > 0 ? hIndBoundaryCache : 100.0;
+    }
+    // 合理域:左上时间分钟后冒号不可能跑到屏右半(截图顶部
+    // 右侧即误认标签/过渡帧),域外永不采纳。
+    BOOL sane = raw >= 24.0 && raw <= 200.0;
+    if (sane && hIndBoundaryCache > 0 &&
+        fabs(raw - hIndBoundaryCache) <= 12.0) {
+        // 小漂移(9->10 时等)直接跟随
+        HIndBoundaryAccept(raw, label, "small-delta");
+        return hIndBoundaryCache;
+    }
+    // 大跳变/域外/首次:先作候选待确认,不动缓存
+    if (hIndBoundaryCandidate == 0 ||
+        label != hIndCandidateLabel ||
+        fabs(raw - hIndBoundaryCandidate) > 2.0) {
+        hIndBoundaryCandidate = raw;
+        hIndCandidateLabel = label;
+        hIndCandidateSince = now;
+        if (!hIndBoundaryRejectedSince)
+            hIndBoundaryRejectedSince = now;
+    }
+    BOOL labelChanged = (label != hIndBoundaryLabel);
+    if (sane && now - hIndCandidateSince >= 1.0 &&
+        (hIndBoundaryCache == 0 || labelChanged)) {
+        HIndBoundaryAccept(raw, label,
+            hIndBoundaryCache == 0 ? "first-confirmed"
+                                   : "new-label-confirmed");
+        return hIndBoundaryCache;
+    }
+    if (fabs(raw - hIndBoundaryLastRejectLog) > 1.0) {
+        hIndBoundaryLastRejectLog = raw;
+        SBXProbeLog(@"indicators", [NSString stringWithFormat:
+            @"boundary reject raw=%.1f cache=%.1f sane=%d "
+             "labelChanged=%d",
+            raw, hIndBoundaryCache, sane, labelChanged]);
+    }
+    if (now - hIndBoundaryRejectedSince >= 5.0) {
+        // 持续对不上:当前标签多半误认,失效它下轮重搜;
+        // 缓存不动圆点不跳。重置计时,下次失效至少 5s 后。
+        SBXProbeLog(@"indicators", [NSString stringWithFormat:
+            @"boundary invalidate label raw=%.1f cache=%.1f",
+            raw, hIndBoundaryCache]);
+        hIndTimeLabel = nil;
+        hIndBoundaryCandidate = 0;
+        hIndCandidateLabel = nil;
+        hIndCandidateSince = 0;
+        hIndBoundaryRejectedSince = now;
+    }
+    return hIndBoundaryCache > 0 ? hIndBoundaryCache : 100.0;
 }
 
 static void HIndUpdateCenterConstants(void) {
@@ -686,15 +781,24 @@ static void HIndUpdateCenterConstants(void) {
     CGPoint center = HIndNativeCenter();
     CGRect bounds = view.bounds;
     if (!view.window) return; // 未进window不算,layout时重算
-    CGFloat boundaryX = HIndTimeBoundaryX(view);
-    CGFloat multSum = 0;
+    CGFloat boundaryX = HIndStableBoundaryX(view);
     NSInteger activeCount = 0;
-    for (NSInteger j = 0; j < HIndCount; j++) {
-        if (!hIndActive[j]) continue;
-        multSum += HIndSpacingMultiplier(j);
-        activeCount++;
+    for (NSInteger j = 0; j < HIndCount; j++)
+        if (hIndActive[j]) activeCount++;
+    // 固定槽位:间距倍数 1..8 的固定中心 4.5,整行中心恒对准
+    // 冒号;不再用 active 平均倍数——active 数一变整行左右移,
+    // 单个圆点位置随其它开关漂移。槽位只由类型决定。
+    const CGFloat fixedCenterMult = (HIndCount + 1) / 2.0; // 4.5
+    static CGFloat lastLoggedBoundary;
+    static NSInteger lastLoggedActive = -1;
+    if (fabs(boundaryX - lastLoggedBoundary) > 0.5 ||
+        activeCount != lastLoggedActive) {
+        lastLoggedBoundary = boundaryX;
+        lastLoggedActive = activeCount;
+        SBXProbeLog(@"indicators", [NSString stringWithFormat:
+            @"boundary=%.1f active=%ld y=4.8 fixedSlots=1",
+            boundaryX, (long)activeCount]);
     }
-    CGFloat avgMult = activeCount ? multSum / activeCount : 4.5;
     for (NSInteger i = 0; i < HIndCount; i++) {
         UIView *dot = hIndDots[i];
         if (!dot) continue;
@@ -713,12 +817,13 @@ static void HIndUpdateCenterConstants(void) {
         // 固化偏移算出屏外时回退时间上方,不让圆点消失
         (void)fx; (void)fy;
         // 屏幕坐标->window->view,不假设window原点。用户规格:
-        // 可见圆点行在时间与秒钟之间(分钟后冒号)居中,再往
-        // 上一点:中心y=4.8(旧6.5压数字上沿)。
+        // 圆点行在时间与秒钟之间(分钟后冒号)居中,再往上一
+        // 点:中心y=4.8(旧6.5压数字上沿)。每点固定槽位,
+        // 行中心(倍数均值4.5处)恒在冒号,不随 active 数移。
         CGPoint target = CGPointMake(
             boundaryX +
                 HIndSpacing() *
-                    (HIndSpacingMultiplier(i) - avgMult),
+                    (HIndSpacingMultiplier(i) - fixedCenterMult),
             4.8);
         CGPoint inWindow = [view.window convertPoint:target
                                             fromView:nil];

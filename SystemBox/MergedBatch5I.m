@@ -587,24 +587,106 @@ static BOOL MM5IBeamOwnAuditToken(uint8_t token[32]) {
     return task_info(mach_task_self(), TASK_AUDIT_TOKEN,
                      (task_info_t)token, &count) == KERN_SUCCESS;
 }
-static BOOL MM5IBeamPeerIsMediaServer(const uint8_t token[32]) {
-    // 原版:csops_audittoken 取对端 bundle id 校验。
-    static int (*csopsAudittoken)(pid_t, unsigned int, void *, size_t,
-                                  audit_token_t *);
+// 原版:csops_audittoken 取对端 bundle id 校验。该符号在
+// libSystem:直接 extern 弱导入链接,不靠 dlsym(RTLD_DEFAULT)
+// (可能取不到,旧版取不到就静默全拒,exchange 永远 ok=0)。
+// 弱导入取不到时地址为 NULL,再 dlsym 兜底;仍取不到或调用
+// 失败时用 audit token 的 pid 做进程路径/comm 校验,不静默
+// 全拒。csops 成功但 bundle 不符是确定性拒绝,不走 pid 兜底。
+extern int csops_audittoken(pid_t, unsigned int, void *, size_t,
+                            audit_token_t *)
+    __attribute__((weak_import));
+extern int proc_pidpath(int, void *, uint32_t)
+    __attribute__((weak_import));
+typedef int (*MM5IBeamCsopsFn)(pid_t, unsigned int, void *, size_t,
+                               audit_token_t *);
+typedef int (*MM5IBeamPidPathFn)(int, void *, uint32_t);
+static MM5IBeamCsopsFn MM5IBeamCsopsFnResolved(const char **via) {
+    static MM5IBeamCsopsFn fn;
+    static const char *source = "none";
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        csopsAudittoken = (int (*)(pid_t, unsigned int, void *, size_t,
-                                   audit_token_t *))
-            dlsym(RTLD_DEFAULT, "csops_audittoken");
+        if (&csops_audittoken) {
+            fn = csops_audittoken;
+            source = "extern";
+        } else {
+            fn = (MM5IBeamCsopsFn)dlsym(RTLD_DEFAULT,
+                                        "csops_audittoken");
+            source = fn ? "dlsym" : "none";
+        }
     });
-    if (!csopsAudittoken) return NO;
-    char bundle[256] = {0};
+    if (via) *via = source;
+    return fn;
+}
+static BOOL MM5IBeamPeerPidIsMediaServer(pid_t pid, const char **via,
+                                         char *name,
+                                         size_t nameSize) {
+    if (name && nameSize) name[0] = '\0';
+    if (pid <= 1 || pid == getpid()) {
+        *via = "badpid";
+        return NO;
+    }
+    static MM5IBeamPidPathFn pidPathFn;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        pidPathFn = &proc_pidpath ? proc_pidpath
+            : (MM5IBeamPidPathFn)dlsym(RTLD_DEFAULT, "proc_pidpath");
+    });
+    if (pidPathFn) {
+        char path[4096] = {0};
+        if (pidPathFn((int)pid, path, sizeof(path)) > 0) {
+            const char *base = strrchr(path, '/');
+            base = base ? base + 1 : path;
+            if (name) snprintf(name, nameSize, "%s", base);
+            *via = "pidpath";
+            return strcmp(base, "mediaserverd") == 0;
+        }
+    }
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)pid};
+    struct kinfo_proc info;
+    size_t size = sizeof(info);
+    memset(&info, 0, sizeof(info));
+    if (sysctl(mib, 4, &info, &size, NULL, 0) == 0 && size > 0) {
+        if (name) snprintf(name, nameSize, "%s", info.kp_proc.p_comm);
+        *via = "comm";
+        return strcmp(info.kp_proc.p_comm, "mediaserverd") == 0;
+    }
+    *via = "pid-unresolved";
+    return NO;
+}
+static BOOL MM5IBeamPeerIsMediaServer(const uint8_t token[32]) {
     audit_token_t peer;
     memcpy(&peer, token, sizeof(peer));
-    // CS_OPS_BUNDLEID = 11
-    if (csopsAudittoken(0, 11, bundle, sizeof(bundle), &peer) != 0)
-        return NO;
-    return strcmp(bundle, "com.apple.mediaserverd") == 0;
+    pid_t pid = (pid_t)peer.val[5]; // audit_token_to_pid
+    const char *via = "none";
+    MM5IBeamCsopsFn fn = MM5IBeamCsopsFnResolved(&via);
+    if (fn) {
+        char bundle[256] = {0};
+        errno = 0;
+        // CS_OPS_BUNDLEID = 11
+        int rc = fn(0, 11, bundle, sizeof(bundle), &peer);
+        if (rc == 0) {
+            BOOL ok = strcmp(bundle, "com.apple.mediaserverd") == 0;
+            SBXProbeLog(@"flashlight", [NSString stringWithFormat:
+                @"peer pid=%d via=csops-%s bundle=%s ok=%d",
+                (int)pid, via, bundle[0] ? bundle : "(empty)", ok]);
+            return ok;
+        }
+        SBXProbeLog(@"flashlight", [NSString stringWithFormat:
+            @"peer pid=%d via=csops-%s rc=%d errno=%d, pid fallback",
+            (int)pid, via, rc, errno]);
+    } else {
+        SBXProbeLog(@"flashlight", [NSString stringWithFormat:
+            @"peer pid=%d csops unavailable, pid fallback", (int)pid]);
+    }
+    const char *pidVia = "none";
+    char name[64] = {0};
+    BOOL ok = MM5IBeamPeerPidIsMediaServer(pid, &pidVia, name,
+                                           sizeof(name));
+    SBXProbeLog(@"flashlight", [NSString stringWithFormat:
+        @"peer pid=%d via=%s name=%s ok=%d",
+        (int)pid, pidVia, name[0] ? name : "(unknown)", ok]);
+    return ok;
 }
 static void MM5IBeamReverseHeader(MM5IBeamPacket *packet) {
     uint32_t *words = (uint32_t *)packet;
@@ -613,14 +695,31 @@ static void MM5IBeamReverseHeader(MM5IBeamPacket *packet) {
 // 同步交换(须在后台队列调用,原 F18BeamExchange):先清回复槽,
 // 写请求@0x40,notify wake,等 reply 通知后读回复@0x80 并校验
 // magic/version/sequence/op/width 与对端 audit token。
-static BOOL MM5IBeamExchange(MM5IBeamPacket *packet) {
+static BOOL MM5IBeamExchange(MM5IBeamPacket *packet,
+                             const char **reason) {
+    // reason 区分失败环节:lock-busy/open-failed/token-failed/
+    // write-failed/timeout-no-reply(服务端没回)/peer-rejected
+    // (回了但本端校验拒)/reply-mismatch,探针 exchange 行带出。
+    if (reason) *reason = "unknown";
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-    if (pthread_mutex_trylock(&lock) != 0) return NO;
+    if (pthread_mutex_trylock(&lock) != 0) {
+        if (reason) *reason = "lock-busy";
+        return NO;
+    }
     BOOL ok = NO;
+    BOOL sawPeerReject = NO, sawMismatch = NO;
+    // channel 路径与服务端 candidate/handle-recv 行对照,
+    // 两端路径不一致一眼可见(同内容探针自动去重,只记一次)。
+    SBXProbeLog(@"flashlight", [NSString stringWithFormat:
+        @"channel path=%@", MM5IBeamChannelPath()]);
     int fd = MM5IBeamOpenChannel(YES);
     int token = 0;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-    if (fd >= 0 && MM5IBeamOwnAuditToken(packet->auditToken)) {
+    if (fd < 0) {
+        if (reason) *reason = "open-failed";
+    } else if (!MM5IBeamOwnAuditToken(packet->auditToken)) {
+        if (reason) *reason = "token-failed";
+    } else {
         notify_register_dispatch(
             "iya.banana.flashlight18/beam-reply", &token,
             dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
@@ -648,8 +747,15 @@ static BOOL MM5IBeamExchange(MM5IBeamPacket *packet) {
                 if (pread(fd, &reply, sizeof(reply), 0x80) !=
                     (ssize_t)sizeof(reply))
                     continue;
-                if (!MM5IBeamPeerIsMediaServer(reply.auditToken))
+                // 回复槽已被清零:全零 token 是空槽(杂散/迟到
+                // 通知),不是对端拒绝,不记 peer-rejected。
+                static const uint8_t zeroToken[32] = {0};
+                if (memcmp(reply.auditToken, zeroToken, 32) == 0)
                     continue;
+                if (!MM5IBeamPeerIsMediaServer(reply.auditToken)) {
+                    sawPeerReject = YES;
+                    continue;
+                }
                 MM5IBeamReverseHeader(&reply);
                 if (reply.magic == packet->magic &&
                     reply.version == packet->version &&
@@ -657,10 +763,17 @@ static BOOL MM5IBeamExchange(MM5IBeamPacket *packet) {
                     reply.op <= 7 && reply.widthMicro <= 1000000) {
                     *packet = reply;
                     ok = YES;
+                } else {
+                    sawMismatch = YES;
                 }
             }
+        } else if (reason) {
+            *reason = "write-failed";
         }
     }
+    if (!ok && reason && strcmp(*reason, "unknown") == 0)
+        *reason = sawPeerReject ? "peer-rejected"
+            : sawMismatch ? "reply-mismatch" : "timeout-no-reply";
     if (token) notify_cancel(token);
     if (fd >= 0) close(fd);
     pthread_mutex_unlock(&lock);
@@ -778,15 +891,20 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
         packet.op = op;
         packet.widthMicro =
             (uint32_t)lroundf(MM5IClampF(width, 0, 1) * 1000000.0f);
-        BOOL ok = MM5IBeamExchange(&packet);
-        SBXProbeLog(@"flashlight", [NSString stringWithFormat:@"exchange op=%u ok=%d status=%u width=%u", op, ok, packet.status, packet.widthMicro]);
+        const char *reason = "unknown";
+        BOOL ok = MM5IBeamExchange(&packet, &reason);
+        SBXProbeLog(@"flashlight", [NSString stringWithFormat:@"exchange op=%u ok=%d status=%u width=%u reason=%s", op, ok, packet.status, packet.widthMicro, ok ? "ok" : reason]);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (completion) completion(ok, packet);
         });
     });
 }
 - (void)refresh {
-    if (!_active || _refreshInFlight || _widthPending || _widthInFlight)
+    // guard 不含 _widthPending:requestWidth 未 available 时先
+    // 置 _widthPending=YES 再 refresh,旧 guard 把这次 refresh
+    // 挡死,avail 永不恢复、pending 永不发出(光束不变根因)。
+    // pending 时 refresh 成功后 completion 里 scheduleWidth 补发。
+    if (!_active || _refreshInFlight || _widthInFlight)
         return;
     _refreshInFlight = YES;
     NSUInteger revision = _revision;
@@ -802,7 +920,9 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
                   self->_refreshRetries = 0;
                   self.available = YES;
                   self.status = (int)reply.status;
-                  if (reply.status == 4)
+                  // 有 pending 拖动时不拿服务端旧宽度覆盖用户
+                  // 宽度,scheduleWidth 发出后以其回复为准。
+                  if (reply.status == 4 && !self->_widthPending)
                       self.width = reply.widthMicro / 1000000.0f;
               } else {
                   self.available = NO;
@@ -816,6 +936,22 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
                           ^{
                               if (revision == self->_revision)
                                   [self refresh];
+                          });
+                  } else if (self->_widthPending) {
+                      // 重试耗尽但拖动 pending 还在:低频续重试
+                      // refresh,不丢 pending,直到成功补发或
+                      // restore/reloadSettings 清掉 pending
+                      // (revision 变化即取消)。
+                      dispatch_after(
+                          dispatch_time(DISPATCH_TIME_NOW,
+                                        (int64_t)(2.0 * NSEC_PER_SEC)),
+                          dispatch_get_main_queue(),
+                          ^{
+                              if (revision == self->_revision &&
+                                  self->_widthPending) {
+                                  self->_refreshRetries = 0;
+                                  [self refresh];
+                              }
                           });
                   }
               }
@@ -882,7 +1018,24 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
     [_backend refresh];
     if (!_available || _backend.level <= 0 || !_backend.available ||
         _backend.overheated) {
-        SBXProbeLog(@"flashlight", [NSString stringWithFormat:@"scheduleWidth deferred avail=%d level=%.3f backendAvail=%d over=%d pending=%.3f", _available, _backend.level, _backend.available, _backend.overheated, _pendingWidth]);
+        // 同状态只记一次,pending 变化不刷爆探针。
+        static int lastDeferKey = -1;
+        int deferKey = (_available ? 1 : 0) |
+                       (_backend.level > 0 ? 2 : 0) |
+                       (_backend.available ? 4 : 0) |
+                       (_backend.overheated ? 8 : 0);
+        if (deferKey != lastDeferKey) {
+            lastDeferKey = deferKey;
+            SBXProbeLog(@"flashlight", [NSString stringWithFormat:@"scheduleWidth deferred avail=%d level=%.3f backendAvail=%d over=%d pending=%.3f", _available, _backend.level, _backend.available, _backend.overheated, _pendingWidth]);
+        }
+        // defer 不只是保留 pending:通道未 available 时主动
+        // 触发 refresh 重试链(重置重试计数),refresh 成功后
+        // completion 里 scheduleWidth 补发,不等下一次拖动/
+        // 开灯事件才恢复。refreshInFlight guard 防重复交换。
+        if (!_available) {
+            _refreshRetries = 0;
+            [self refresh];
+        }
         return; // 保留pending,refresh成功后补发,不丢拖动
     }
     _widthPending = NO;
@@ -911,10 +1064,15 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
                   // 不再宽度后重申亮度:原生段位+Individual
                   // 会覆盖重映射(实际光束不变根因之一)。
               } else {
-                  // 交换失败保留用户宽度并重试,不回弹
+                  // 交换失败保留用户宽度并重试,不回弹。available
+                  // 置 NO:旧版保留 YES,紧接着的 scheduleWidth
+                  // 会立刻重发 op2 自旋;置 NO 后走 defer->
+                  // refresh->成功补发链,0.6s 定时亦 refresh。
+                  self.available = NO;
                   self.status = ok ? (int)reply.status : 0;
                   self->_pendingWidth = width;
                   self->_widthPending = YES;
+                  self->_refreshRetries = 0;
                   dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                       (int64_t)(0.6 * NSEC_PER_SEC)),
                       dispatch_get_main_queue(), ^{

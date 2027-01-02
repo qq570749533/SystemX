@@ -107,23 +107,107 @@ static BOOL SBBeamOwnAuditToken(uint8_t token[32]) {
     return task_info(mach_task_self(), TASK_AUDIT_TOKEN,
                      (task_info_t)token, &count) == KERN_SUCCESS;
 }
-static BOOL SBBeamPeerIsClient(const uint8_t token[32]) {
-    static int (*csopsAudittoken)(pid_t, unsigned int, void *, size_t,
-                                  audit_token_t *);
+// csops_audittoken 在 libSystem:直接 extern 弱导入链接,不靠
+// dlsym(RTLD_DEFAULT)(mediaserverd 内可能取不到,旧版取不到就
+// 静默全拒,exchange 永远 ok=0、handle 日志永不出现)。弱导入
+// 取不到时地址为 NULL,再 dlsym 兜底;仍取不到或调用失败时用
+// audit token 的 pid 做进程路径/comm 校验,不静默全拒。csops
+// 成功但 bundle 不符是确定性拒绝,不走 pid 兜底。
+extern int csops_audittoken(pid_t, unsigned int, void *, size_t,
+                            audit_token_t *)
+    __attribute__((weak_import));
+extern int proc_pidpath(int, void *, uint32_t)
+    __attribute__((weak_import));
+typedef int (*SBBeamCsopsFn)(pid_t, unsigned int, void *, size_t,
+                             audit_token_t *);
+typedef int (*SBBeamPidPathFn)(int, void *, uint32_t);
+static SBBeamCsopsFn SBBeamCsopsFnResolved(const char **via) {
+    static SBBeamCsopsFn fn;
+    static const char *source = "none";
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        csopsAudittoken = (int (*)(pid_t, unsigned int, void *, size_t,
-                                   audit_token_t *))
-            dlsym(RTLD_DEFAULT, "csops_audittoken");
+        if (&csops_audittoken) {
+            fn = csops_audittoken;
+            source = "extern";
+        } else {
+            fn = (SBBeamCsopsFn)dlsym(RTLD_DEFAULT,
+                                      "csops_audittoken");
+            source = fn ? "dlsym" : "none";
+        }
     });
-    if (!csopsAudittoken) return NO;
-    char bundle[256] = {0};
+    if (via) *via = source;
+    return fn;
+}
+static BOOL SBBeamPeerPidIsClient(pid_t pid, const char **via,
+                                  char *name, size_t nameSize) {
+    if (name && nameSize) name[0] = '\0';
+    if (pid <= 1 || pid == getpid()) {
+        *via = "badpid";
+        return NO;
+    }
+    static SBBeamPidPathFn pidPathFn;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        pidPathFn = &proc_pidpath ? proc_pidpath
+            : (SBBeamPidPathFn)dlsym(RTLD_DEFAULT, "proc_pidpath");
+    });
+    if (pidPathFn) {
+        char path[4096] = {0};
+        if (pidPathFn((int)pid, path, sizeof(path)) > 0) {
+            const char *base = strrchr(path, '/');
+            base = base ? base + 1 : path;
+            if (name) snprintf(name, nameSize, "%s", base);
+            *via = "pidpath";
+            return strcmp(base, "SpringBoard") == 0 ||
+                   strcmp(base, "Preferences") == 0;
+        }
+    }
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)pid};
+    struct kinfo_proc info;
+    size_t size = sizeof(info);
+    memset(&info, 0, sizeof(info));
+    if (sysctl(mib, 4, &info, &size, NULL, 0) == 0 && size > 0) {
+        if (name) snprintf(name, nameSize, "%s", info.kp_proc.p_comm);
+        *via = "comm";
+        return strcmp(info.kp_proc.p_comm, "SpringBoard") == 0 ||
+               strcmp(info.kp_proc.p_comm, "Preferences") == 0;
+    }
+    *via = "pid-unresolved";
+    return NO;
+}
+static BOOL SBBeamPeerIsClient(const uint8_t token[32]) {
     audit_token_t peer;
     memcpy(&peer, token, sizeof(peer));
-    if (csopsAudittoken(0, 11, bundle, sizeof(bundle), &peer) != 0)
-        return NO;
-    return strcmp(bundle, "com.apple.springboard") == 0 ||
-           strcmp(bundle, "com.apple.Preferences") == 0;
+    pid_t pid = (pid_t)peer.val[5]; // audit_token_to_pid
+    const char *via = "none";
+    SBBeamCsopsFn fn = SBBeamCsopsFnResolved(&via);
+    if (fn) {
+        char bundle[256] = {0};
+        errno = 0;
+        // CS_OPS_BUNDLEID = 11
+        int rc = fn(0, 11, bundle, sizeof(bundle), &peer);
+        if (rc == 0) {
+            BOOL ok = strcmp(bundle, "com.apple.springboard") == 0 ||
+                      strcmp(bundle, "com.apple.Preferences") == 0;
+            SBXProbeLog(@"beam", [NSString stringWithFormat:
+                @"peer pid=%d via=csops-%s bundle=%s ok=%d",
+                (int)pid, via, bundle[0] ? bundle : "(empty)", ok]);
+            return ok;
+        }
+        SBXProbeLog(@"beam", [NSString stringWithFormat:
+            @"peer pid=%d via=csops-%s rc=%d errno=%d, pid fallback",
+            (int)pid, via, rc, errno]);
+    } else {
+        SBXProbeLog(@"beam", [NSString stringWithFormat:
+            @"peer pid=%d csops unavailable, pid fallback", (int)pid]);
+    }
+    const char *pidVia = "none";
+    char name[64] = {0};
+    BOOL ok = SBBeamPeerPidIsClient(pid, &pidVia, name, sizeof(name));
+    SBXProbeLog(@"beam", [NSString stringWithFormat:
+        @"peer pid=%d via=%s name=%s ok=%d",
+        (int)pid, pidVia, name[0] ? name : "(unknown)", ok]);
+    return ok;
 }
 static void SBBeamReverseHeader(SBBeamPacket *packet) {
     uint32_t *words = (uint32_t *)packet;
@@ -265,14 +349,47 @@ SB_GEN_HOOKS(0)
 SB_GEN_HOOKS(1)
 
 static void SBBeamHandleRequest(void) {
+    // handle-recv/reply 限频(前 20 次+每 50 次),拖动 op2
+    // 高频不刷爆 300 行探针;peer 拒绝/坏包/打开失败不限频
+    // (同内容探针自动去重)。
+    static volatile int handleCount;
+    int count = ++handleCount;
+    BOOL logHandle = count <= 20 || count % 50 == 0;
+    NSString *path = SBBeamChannelPath();
     int fd = SBBeamOpenChannel();
-    if (fd < 0) return;
+    if (fd < 0) {
+        SBXProbeLog(@"beam", [NSString stringWithFormat:
+            @"handle open-failed path=%@ errno=%d", path, errno]);
+        return;
+    }
     SBBeamPacket packet;
     memset(&packet, 0, sizeof(packet));
-    if (pread(fd, &packet, sizeof(packet), 0x40) ==
-            (ssize_t)sizeof(packet) &&
-        SBBeamPeerIsClient(packet.auditToken)) {
-        SBBeamReverseHeader(&packet);
+    ssize_t readBytes = pread(fd, &packet, sizeof(packet), 0x40);
+    if (readBytes != (ssize_t)sizeof(packet)) {
+        SBXProbeLog(@"beam", [NSString stringWithFormat:
+            @"handle short-read path=%@ bytes=%zd errno=%d",
+            path, readBytes, errno]);
+        close(fd);
+        return;
+    }
+    // 校验前先记收到请求:旧版 handle 日志在 peer 校验之后,
+    // 校验全拒时永不出现,分不清没收到还是被拒。
+    SBBeamReverseHeader(&packet);
+    audit_token_t peerToken;
+    memcpy(&peerToken, packet.auditToken, sizeof(peerToken));
+    if (logHandle)
+        SBXProbeLog(@"beam", [NSString stringWithFormat:
+            @"handle-recv #%d path=%@ op=%u seq=%u width=%u "
+            @"magicOk=%d version=%u peerPid=%d",
+            count, path, packet.op, packet.sequence,
+            packet.widthMicro, packet.magic == 0x46313842,
+            packet.version, (int)peerToken.val[5]]);
+    if (!SBBeamPeerIsClient(packet.auditToken)) {
+        SBXProbeLog(@"beam", @"handle peer-rejected (see peer line)");
+        close(fd);
+        return;
+    }
+    {
         if (packet.magic == 0x46313842 && packet.version == 1 &&
             packet.sequence != 0 && packet.op >= 1 && packet.op <= 3 &&
             packet.widthMicro <= 1000000) {
@@ -297,11 +414,26 @@ static void SBBeamHandleRequest(void) {
                 (uint32_t)lroundf(sbBeamWidth * 1000000.0f);
             packet.status = sbBeamConfirmed ? 4 : 5;
             pthread_mutex_unlock(&sbBeamLock);
+            uint32_t replyOp = packet.op;
+            uint32_t replyStatus = packet.status;
             SBBeamOwnAuditToken(packet.auditToken);
             SBBeamReverseHeader(&packet);
-            if (pwrite(fd, &packet, sizeof(packet), 0x80) ==
-                (ssize_t)sizeof(packet))
+            errno = 0;
+            ssize_t wrote = pwrite(fd, &packet, sizeof(packet), 0x80);
+            int writeErrno = errno;
+            if (wrote == (ssize_t)sizeof(packet))
                 notify_post("iya.banana.flashlight18/beam-reply");
+            if (logHandle || wrote != (ssize_t)sizeof(packet))
+                SBXProbeLog(@"beam", [NSString stringWithFormat:
+                    @"handle-reply #%d op=%u status=%u write=%zd "
+                    @"errno=%d",
+                    count, replyOp, replyStatus, wrote, writeErrno]);
+        } else {
+            SBXProbeLog(@"beam", [NSString stringWithFormat:
+                @"handle bad-header path=%@ op=%u seq=%u width=%u "
+                @"magicOk=%d version=%u",
+                path, packet.op, packet.sequence, packet.widthMicro,
+                packet.magic == 0x46313842, packet.version]);
         }
     }
     close(fd);
@@ -315,7 +447,9 @@ static void SBBeamInstall(void) {
         char build[64] = {0};
         size_t buildSize = sizeof(build);
         sysctlbyname("kern.osversion", build, &buildSize, NULL, 0);
-        SBXProbeLog(@"beam", [NSString stringWithFormat:@"candidate=loaded eligible=%d selfCheck=%d", SBBeamEligible(), SBBeamSelfCheck()]);
+        const char *csopsVia = "none";
+        SBBeamCsopsFnResolved(&csopsVia);
+        SBXProbeLog(@"beam", [NSString stringWithFormat:@"candidate=loaded eligible=%d selfCheck=%d channel=%@ csops=%s", SBBeamEligible(), SBBeamSelfCheck(), SBBeamChannelPath(), csopsVia]);
         NSLog(@"[Flashlight18Beam] candidate=loaded build=%s; "
               @"awaiting active beam client",
               build[0] ? build : "unknown");

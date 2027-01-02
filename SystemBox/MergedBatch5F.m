@@ -1799,10 +1799,13 @@ static CALayer *FKbrcNamedLayer(CALayer *parent, NSString *name,
     [parent addSublayer:layer];
     return layer;
 }
-// 液态玻璃视图:照用户 QPBatteryGlass QPGlassView 源码配方——
-// CABackdropLayer + gaussianBlur(半径5,normalizeEdges) +
+// 液态玻璃视图:只留边缘高光,不做 backdrop 模糊——
+// 玻璃容器插在 anchor 之上(host 最上层),若用
+// CABackdropLayer + gaussianBlur 会把下方整个键盘+候选栏
+// 一起模糊(探针 glassIdx=1/subviews=2 实锤),故改普通
+// CALayer、filters=nil,内里全透明,按键/候选文字清晰;
 // 对角高光渐变(0.22)+ overlay 高光增强(0.40),高光以
-// 0.75 宽描边 mask 裁出边缘亮线;白 tint 0.12 在容器层叠加。
+// 0.75 宽描边 mask 裁出边缘亮线,圆角/描边/无阴影不变。
 @interface SBXKBGlassView : UIView {
     CAGradientLayer *_specular;
     CALayer *_specularMask;
@@ -1813,7 +1816,9 @@ static CALayer *FKbrcNamedLayer(CALayer *parent, NSString *name,
 @end
 @implementation SBXKBGlassView
 + (Class)layerClass {
-    return NSClassFromString(@"CABackdropLayer") ?: [CALayer class];
+    // 普通 CALayer,禁止 CABackdropLayer:backdrop 会采样并
+    // 模糊下方按键(见上),普通层只画边缘高光子层。
+    return [CALayer class];
 }
 - (CAGradientLayer *)sbx_specularWithAlpha:(CGFloat)alpha
                                    overlay:(BOOL)overlay {
@@ -1835,29 +1840,11 @@ static CALayer *FKbrcNamedLayer(CALayer *parent, NSString *name,
         self.backgroundColor = [UIColor clearColor];
         self.opaque = NO;
         CALayer *layer = self.layer;
-        [layer setValue:@NO forKey:@"layerUsesCoreImageFilters"];
-        [layer setValue:@YES forKey:@"windowServerAware"];
-        [layer setValue:[NSString stringWithFormat:
-            @"dylv.kbglass.p%d.g%u", (int)getpid(),
-            (unsigned)arc4random()] forKey:@"groupName"];
-        [layer setValue:@"dylv.liqlite.kbglass"
-                 forKey:@"groupNamespace"];
-        [layer setValue:@NO forKey:@"ignoresScreenClip"]; // 不得渲染到frame外盖上方插件栏
-        [layer setValue:@1.0 forKey:@"scale"];
-        Class filterCls = NSClassFromString(@"CAFilter");
-        id blur = nil;
-        if ([filterCls respondsToSelector:@selector(filterWithType:)])
-            blur = [filterCls performSelector:@selector(filterWithType:)
-                                   withObject:@"gaussianBlur"];
-        if (!blur &&
-            [filterCls respondsToSelector:@selector(filterWithName:)])
-            blur = [filterCls performSelector:@selector(filterWithName:)
-                                   withObject:@"gaussianBlur"];
-        if (blur) {
-            [blur setValue:@5.0 forKey:@"inputRadius"];
-            [blur setValue:@YES forKey:@"inputNormalizeEdges"];
-            layer.filters = @[blur];
-        }
+        // 无 backdrop/无模糊/无阴影:不采样下方内容,frame 外
+        // 不渲染(容器 clipsToBounds+mask 裁剪,不盖上方插件栏)。
+        layer.filters = nil;
+        layer.backgroundColor = [UIColor clearColor].CGColor;
+        layer.shadowOpacity = 0;
         _specular = [self sbx_specularWithAlpha:0.22 overlay:NO];
         _specularMask = [CALayer layer];
         _specularMask.backgroundColor = [UIColor clearColor].CGColor;
@@ -1983,7 +1970,7 @@ static void FKbrcLayoutHost(UIView *host) {
                 sub.backgroundColor = savedBg;
         }
     }
-    // 玻璃容器:blur + tint,置于 host 最底层。
+    // 玻璃容器:无 blur/tint,只承载边缘高光(见 SBXKBGlassView)。
     UIView *glass = objc_getAssociatedObject(host, kKbrcGlassKey);
     if (!glass) {
         glass = [[UIView alloc] initWithFrame:CGRectZero];
@@ -2003,8 +1990,10 @@ static void FKbrcLayoutHost(UIView *host) {
     [[glass viewWithTag:90212] removeFromSuperview];
     for (UIView *sub in glass.subviews.copy)
         if (sub.tag != 90211) [sub removeFromSuperview];
-    // 玻璃确定性z序:优先backdrop直接子视图之上、永不assistant之上
-    // (firstObject可能是assistant,插其上=模糊盖全部按键)。
+    // 玻璃确定性z序:插在 anchor 之上(host 最上层)——已无
+    // backdrop 模糊,内里全透明只剩边缘高光/描边,不盖按键
+    // 内容、不吃触摸(userInteractionEnabled=NO);放 anchor
+    // 之下则高光会被不透明 backdrop 盖住看不见。
     UIView *backdrop = nil;
     for (UIView *cand in candidates)
         if (backdropClass && [cand isKindOfClass:backdropClass]) { backdrop = cand; break; }

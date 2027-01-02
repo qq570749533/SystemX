@@ -598,8 +598,10 @@ static void MM5EInstallHideSerial(void) {
 // 以 1x1 白近似原版 LSColorField 多光源 pass(近似项)。
 // 素材随包 layout/Library/Application Support/
 // SystemBox.bundle/*.b64(base64,运行时解码;亦认同目录
-// 明文与原版 LiquidSiri.bundle 路径)。素材缺失降级运行时
-// 编译同构 shader,Metal 不可用降级圆角描边发光。
+// 明文与原版 LiquidSiri.bundle 路径)。两条管线都建:同一
+// render pass 先画运行时编译的边缘 shader 保底、再叠 asset
+// 原素材,asset 渲染不可见时仍有贴边细彩光;Metal 不可用
+// 降级圆角描边发光。
 // 层级对齐原版:边缘层 frame=window.bounds 并 addSubview
 // 到 window(非 blur VC 的 view);SAE 抑制对齐原版 c5dc:
 // 仅 iOS>=18 且 _supportsSAE 且 systemLightView 在窗可见
@@ -726,9 +728,13 @@ static void MM5ELSEnableBlending(id att0) {
     // Metal(全部 id 动态消息,不硬链 Metal.framework)
     id _device, _queue, _pipeline, _metalLayer;
     BOOL _metalReady;
-    // 原版素材管线(metallib+噪声纹理),就绪时优先于自绘 shader
+    // 原版素材管线(metallib+噪声纹理),叠在自绘 shader 保底上
     id _assetPipeline, _noiseTexture, _contourTexture, _colorTexture;
     BOOL _assetReady;
+    // 每帧有效值(带下限,见 drawMetalFrame):shader 保底与
+    // asset 素材共用,防弹簧爬升期/待机时边缘淡到不可见。
+    float _effOn, _effGlow, _effOpacity, _effFalloff;
+    int _probeStage; // 首帧/0.5s 探针日志阶段,startAnimating 清零
     CALayer *_fallbackLayer;
 }
 - (BOOL)animating { return _animating; }
@@ -744,6 +750,9 @@ static void MM5ELSEnableBlending(id att0) {
         for (int i = 0; i < 33; i++)
             _seeds[i] = (float)arc4random_uniform(10000) / 10000.0f;
         [self setupMetal];
+        SBXProbeLog(@"siri", [NSString stringWithFormat:
+            @"setup assetReady=%d shaderPipeline=%d metalReady=%d",
+            _assetReady, _pipeline != nil, _metalReady]);
         if (!_metalReady) [self setupFallback];
     }
     return self;
@@ -946,6 +955,22 @@ static void MM5ELSEnableBlending(id att0) {
         return YES;
     } @catch (NSException *e) { return NO; }
 }
+// 建 CAMetalLayer 并挂上(任一管线就绪即可);shader 保底与
+// asset 素材在同一 render pass 内先后绘制,见 drawMetalFrame。
+- (void)attachMetalLayer:(Class)layerCls {
+    _metalLayer = [layerCls layer];
+    ((void (*)(id, SEL, id))objc_msgSend)(_metalLayer,
+        NSSelectorFromString(@"setDevice:"), _device);
+    ((void (*)(id, SEL, NSUInteger))objc_msgSend)(_metalLayer,
+        NSSelectorFromString(@"setPixelFormat:"), 80);
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(_metalLayer,
+        NSSelectorFromString(@"setFramebufferOnly:"), YES);
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(_metalLayer,
+        NSSelectorFromString(@"setOpaque:"), NO);
+    [self.layer addSublayer:_metalLayer];
+    _metalReady = YES;
+    [self setNeedsLayout];
+}
 - (void)setupMetal {
     @try {
         dlopen("/System/Library/Frameworks/Metal.framework/Metal",
@@ -960,22 +985,11 @@ static void MM5ELSEnableBlending(id att0) {
         _queue = MM5EMsg(_device,
             NSSelectorFromString(@"newCommandQueue"));
         if (!_queue) return;
+        // 两条管线都建:asset 原素材(NewSiri.metallib/EdgeNoise)
+        // 叠在边缘 shader 保底之上。旧版 asset 就绪即 return、
+        // shader 永不建,asset 一旦渲染不可见(探针 assetReady=1
+        // 但截图无边缘)就全无;现 asset 失效也至少有贴边细彩光。
         BOOL assetOK = [self setupAssetPipeline];
-        SBXProbeLog(@"siri", [NSString stringWithFormat:@"assetPipeline=%d assetReady=%d", assetOK, _assetReady]);
-        if (assetOK) { // 原素材 NewSiri.metallib/EdgeNoise 真正用上,失败落回边缘shader
-            _metalLayer = [layerCls layer];
-            ((void (*)(id, SEL, id))objc_msgSend)(_metalLayer,
-                NSSelectorFromString(@"setDevice:"), _device);
-            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(_metalLayer,
-                NSSelectorFromString(@"setPixelFormat:"), 80);
-            ((void (*)(id, SEL, BOOL))objc_msgSend)(_metalLayer,
-                NSSelectorFromString(@"setFramebufferOnly:"), YES);
-            ((void (*)(id, SEL, BOOL))objc_msgSend)(_metalLayer,
-                NSSelectorFromString(@"setOpaque:"), NO);
-            [self.layer addSublayer:_metalLayer];
-            _metalReady = YES;
-            return;
-        }
         static NSString *const kShader =
             @"#include <metal_stdlib>\n"
             @"using namespace metal;\n"
@@ -1012,16 +1026,16 @@ static void MM5ELSEnableBlending(id att0) {
             @"  float seed = mix(u.seeds[i0], u.seeds[i1], fract(fi));\n"
             @"  float wave = 0.72 + 0.28 * sin(u.time * 1.7 +\n"
             @"      ang * 18.85 + seed * 6.28);\n"
-            @"  float width = min(6.0 + 12.0 * u.energy * wave +\n"
-            @"      8.0 * u.power, 22.0);\n"
+            @"  float width = min(5.0 + 9.0 * u.energy * wave +\n"
+            @"      6.0 * u.power, 16.0);\n"
             @"  float fall = exp(-max(d, 0.0) / max(width, 1.0));\n"
             @"  float core = exp(-max(d, 0.0) / 2.4);\n"
-            @"  float intensity = u.glow * (0.38 + 0.50 * u.power +\n"
-            @"      0.30 * u.energy) * wave;\n"
+            @"  float intensity = u.glow * (0.34 + 0.45 * u.power +\n"
+            @"      0.26 * u.energy) * wave;\n"
             @"  float3 col = palette(ang - u.time * 0.015 + seed * 0.08);\n"
             @"  col = mix(col, float3(1.0), core * 0.4 * u.lightness);\n"
-            @"  float a = clamp(fall * intensity + core * u.glow * 0.85, 0.0, 1.0);\n"
-            @"  a *= 1.0 - smoothstep(20.0, 38.0, d);\n"
+            @"  float a = clamp(fall * intensity + core * u.glow * 0.75, 0.0, 1.0);\n"
+            @"  a *= 1.0 - smoothstep(16.0, 30.0, d);\n"
             @"  return float4(col, a); }\n";
         id library = nil;
         SEL libSel = NSSelectorFromString(
@@ -1031,13 +1045,19 @@ static void MM5ELSEnableBlending(id att0) {
             library = ((id (*)(id, SEL, id, id, NSError **))objc_msgSend)
                 (_device, libSel, kShader, nil, &err);
         }
-        if (!library) return;
+        if (!library) {
+            if (assetOK) [self attachMetalLayer:layerCls];
+            return;
+        }
         id vfn = MM5EMsgObj(library,
             NSSelectorFromString(@"newFunctionWithName:"), @"lsVertex");
         id ffn = MM5EMsgObj(library,
             NSSelectorFromString(@"newFunctionWithName:"), @"lsFragment");
         Class descCls = objc_getClass("MTLRenderPipelineDescriptor");
-        if (!vfn || !ffn || !descCls) return;
+        if (!vfn || !ffn || !descCls) {
+            if (assetOK) [self attachMetalLayer:layerCls];
+            return;
+        }
         id desc = [[descCls alloc] init];
         ((void (*)(id, SEL, id))objc_msgSend)(desc,
             NSSelectorFromString(@"setVertexFunction:"), vfn);
@@ -1047,31 +1067,23 @@ static void MM5ELSEnableBlending(id att0) {
             NSSelectorFromString(@"colorAttachments"));
         id att0 = ((id (*)(id, SEL, NSUInteger))objc_msgSend)(
             attachments, @selector(objectAtIndexedSubscript:), 0);
-        if (!att0) return;
+        if (!att0) {
+            if (assetOK) [self attachMetalLayer:layerCls];
+            return;
+        }
         // MTLPixelFormatBGRA8Unorm = 80
         ((void (*)(id, SEL, NSUInteger))objc_msgSend)(att0,
             NSSelectorFromString(@"setPixelFormat:"), 80);
         MM5ELSEnableBlending(att0);
-        MM5ELSEnableBlending(att0);
         SEL pipeSel = NSSelectorFromString(
             @"newRenderPipelineStateWithDescriptor:error:");
-        if (![_device respondsToSelector:pipeSel]) return;
-        NSError *err = nil;
-        _pipeline = ((id (*)(id, SEL, id, NSError **))objc_msgSend)
-            (_device, pipeSel, desc, &err);
-        if (!_pipeline) return;
-        _metalLayer = [layerCls layer];
-        ((void (*)(id, SEL, id))objc_msgSend)(_metalLayer,
-            NSSelectorFromString(@"setDevice:"), _device);
-        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(_metalLayer,
-            NSSelectorFromString(@"setPixelFormat:"), 80);
-        ((void (*)(id, SEL, BOOL))objc_msgSend)(_metalLayer,
-            NSSelectorFromString(@"setFramebufferOnly:"), YES);
-        ((void (*)(id, SEL, BOOL))objc_msgSend)(_metalLayer,
-            NSSelectorFromString(@"setOpaque:"), NO);
-        [self.layer addSublayer:_metalLayer];
-        _metalReady = YES;
-    } @catch (NSException *e) { _metalReady = NO; }
+        if ([_device respondsToSelector:pipeSel]) {
+            NSError *err = nil;
+            _pipeline = ((id (*)(id, SEL, id, NSError **))objc_msgSend)
+                (_device, pipeSel, desc, &err);
+        }
+        if (_pipeline || assetOK) [self attachMetalLayer:layerCls];
+    } @catch (NSException *e) { _metalReady = _metalLayer != nil; }
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
@@ -1119,6 +1131,7 @@ static void MM5ELSEnableBlending(id att0) {
     }
     _animating = YES;
     _dismissing = NO;
+    _probeStage = 0;
     [self resetPhysics];
     [self.layer removeAllAnimations];
     self.alpha = 1;
@@ -1207,25 +1220,101 @@ static void MM5ELSEnableBlending(id att0) {
     MM5ESpringStep(&_energy, dt, 70, 12);
     MM5ESpringStep(&_lightness, dt, 60, 12);
     _rotation += dt * (0.01f + 0.05f * _energy.value);
-    if (_assetReady) [self drawAssetMetal];
-    else if (_metalReady) [self drawMetal];
+    if (_metalReady) [self drawMetalFrame];
     else if (_fallbackLayer) {
         float a = _on.value * (0.45f + 0.55f * _volume.value);
         _fallbackLayer.opacity = fminf(fmaxf(a, 0), 1);
         _fallbackLayer.shadowRadius = 12 + 22 * _energy.value;
     }
 }
-// 原版素材每帧绘制:uniform 布局/常量/绑定序号照原版
-// drawFrame 反汇编(geometry 0x30,edge 0x18,layout 0x20,
-// contour 4;tex noise0/color1/contour2,buffer edge0/
-// layout2/contour3),物理量以合并弹簧近似原版 physics。
-- (void)drawAssetMetal {
+// 首帧/0.5s 探针:定位 assetReady=1 却无边缘时卡在哪一环
+// (bounds/drawable 为零、opacity/on/glow 太低、管线缺失)。
+- (void)logSiriProbe:(NSString *)stage drawable:(id)drawable
+             texture:(id)texture {
+    CGSize dsz = CGSizeZero;
+    if (_metalLayer)
+        dsz = ((CGSize (*)(id, SEL))objc_msgSend)(_metalLayer,
+            NSSelectorFromString(@"drawableSize"));
+    NSUInteger tw = 0, th = 0;
+    if (texture) {
+        tw = ((NSUInteger (*)(id, SEL))objc_msgSend)(texture,
+            NSSelectorFromString(@"width"));
+        th = ((NSUInteger (*)(id, SEL))objc_msgSend)(texture,
+            NSSelectorFromString(@"height"));
+    }
+    SBXProbeLog(@"siri", [NSString stringWithFormat:
+        @"%@ bounds=%.0fx%.0f drawableSize=%.0fx%.0f tex=%lux%lu "
+         "drawable=%d asset=%d shader=%d alpha=%.2f hidden=%d "
+         "on=%.3f glow=%.3f effOn=%.3f effGlow=%.3f opacity=%.3f "
+         "falloff=%.3f energy=%.3f volume=%.3f elapsed=%.2f",
+        stage, self.bounds.size.width, self.bounds.size.height,
+        dsz.width, dsz.height, (unsigned long)tw,
+        (unsigned long)th, drawable != nil, _assetReady,
+        _pipeline != nil, self.alpha, self.hidden,
+        _on.value, _glow.value, _effOn, _effGlow, _effOpacity,
+        _effFalloff, _energy.value, _volume.value, _elapsed]);
+}
+// 每帧绘制:同一 render pass 先画边缘 shader 保底、再叠原版
+// 素材(asset uniform 布局/常量/绑定序号照原版 drawFrame 反
+// 汇编:geometry 0x30,edge 0x18,layout 0x20,contour 4;tex
+// noise0/color1/contour2,buffer edge0/layout2/contour3)。
+// 两层都开 alpha 混合且中央 alpha 低,叠加仍是贴边细彩光。
+- (void)drawMetalFrame {
     @try {
+        // 有效值下限:弹簧从 0 爬升 + 待机 volume=0 时旧公式
+        // opacity=on*glow*0.45、falloff 随 energy=0.3 衰减,
+        // 边缘淡到看不见。ramp 让 on/glow 0.3s 内至少到 0.9
+        // (dismiss 时不托底,照常淡出);opacity 待机下限约
+        // 0.9*0.9*0.75=0.61,falloff 输入 energy 托底 0.65。
+        float ramp = _dismissing ? 0
+            : fminf(0.9f, (float)_elapsed * 3.0f);
+        _effOn = fminf(fmaxf(_on.value, ramp), 1);
+        _effGlow = fminf(fmaxf(_glow.value, ramp), 1);
+        _effOpacity = fminf(fmaxf(_effOn * _effGlow *
+            (0.75f + 0.25f * _volume.value), 0), 1);
+        _effFalloff = powf(fmaxf(_energy.value, 0.65f), 0.3f) *
+            0.9f * (0.75f + 0.25f * _effOn);
+        CGFloat scale = self.window.screen.scale
+            ?: UIScreen.mainScreen.scale;
+        // drawableSize 自愈:layout 时机错过会让 drawable 为
+        // 零尺寸/nextDrawable nil,整层不可见。
+        CGSize want = CGSizeMake(self.bounds.size.width * scale,
+                                 self.bounds.size.height * scale);
+        if (_metalLayer && want.width > 0 && want.height > 0) {
+            CGSize cur = ((CGSize (*)(id, SEL))objc_msgSend)(
+                _metalLayer, NSSelectorFromString(@"drawableSize"));
+            if (fabs(cur.width - want.width) > 1 ||
+                fabs(cur.height - want.height) > 1) {
+                ((CALayer *)_metalLayer).frame = self.bounds;
+                ((void (*)(id, SEL, CGSize))objc_msgSend)(
+                    _metalLayer,
+                    NSSelectorFromString(@"setDrawableSize:"), want);
+                ((void (*)(id, SEL, CGFloat))objc_msgSend)(
+                    _metalLayer,
+                    NSSelectorFromString(@"setContentsScale:"), scale);
+            }
+        }
         id drawable = MM5EMsg(_metalLayer,
             NSSelectorFromString(@"nextDrawable"));
-        if (!drawable) return;
+        if (!drawable) {
+            if (_probeStage == 0) {
+                [self logSiriProbe:@"frame0-nodrawable"
+                          drawable:nil texture:nil];
+                _probeStage = 1;
+            }
+            return;
+        }
         id texture = MM5EMsg(drawable,
             NSSelectorFromString(@"texture"));
+        if (_probeStage < 2) {
+            [self logSiriProbe:@"frame0" drawable:drawable
+                       texture:texture];
+            _probeStage = 2;
+        } else if (_probeStage == 2 && _elapsed >= 0.5) {
+            [self logSiriProbe:@"frame05" drawable:drawable
+                       texture:texture];
+            _probeStage = 3;
+        }
         Class passCls = objc_getClass("MTLRenderPassDescriptor");
         if (!texture || !passCls) return;
         id pass = MM5EMsg(passCls,
@@ -1251,96 +1340,102 @@ static void MM5ELSEnableBlending(id att0) {
             NSSelectorFromString(@"renderCommandEncoderWithDescriptor:"),
             pass);
         if (!buffer || !encoder) return;
-        ((void (*)(id, SEL, id))objc_msgSend)(encoder,
-            NSSelectorFromString(@"setRenderPipelineState:"),
-            _assetPipeline);
-        CGFloat scale = self.window.screen.scale
-            ?: UIScreen.mainScreen.scale;
-        float w = (float)(self.bounds.size.width * scale);
-        float h = (float)(self.bounds.size.height * scale);
-        float maxDim = fmaxf(fmaxf(w, h), 1);
-        // LSNewSiriGeometry: scale=size/max*1.5, offset=0,
-        // noiseScale=size/max*0.5, noiseOffset 随时间轮转
-        struct {
-            float scaleX, scaleY, offsetX, offsetY;
-            float noiseScaleX, noiseScaleY, pad0, pad1;
-            float noiseOffsetX, noiseOffsetY, noiseOffsetZ, pad2;
-        } geometry;
-        memset(&geometry, 0, sizeof(geometry));
-        geometry.scaleX = w / maxDim * 1.5f;
-        geometry.scaleY = h / maxDim * 1.5f;
-        geometry.noiseScaleX = w / maxDim * 0.5f;
-        geometry.noiseScaleY = h / maxDim * 0.5f;
-        geometry.noiseOffsetX = fmodf((float)_elapsed * 0.03f, 1);
-        geometry.noiseOffsetY = fmodf((float)_elapsed * 0.021f, 1);
-        geometry.noiseOffsetZ = fmodf((float)_elapsed * 0.017f +
-                                      _rotation, 1);
-        // LSEdgeUniforms: burstCenter(0.75,-0.175) 原版常量,
-        // directionRadius=100, falloffScale=pow(energy,0.3)*0.9,
-        // time=min(elapsed,10), noiseRotation, opacity
-        struct {
-            float burstX, burstY;
-            uint16_t directionX, directionY;
-            uint16_t directionRadius, falloffScale;
-            uint16_t time, noiseRotation, opacity, pad;
-        } edge;
-        memset(&edge, 0, sizeof(edge));
-        edge.burstX = 0.75f;
-        edge.burstY = -0.175f;
-        edge.directionRadius = MM5EHalfBits(100);
-        edge.falloffScale = MM5EHalfBits(
-            powf(fmaxf(_energy.value, 0.001f), 0.3f) * 0.9f *
-            (0.35f + 0.65f * _on.value));
-        edge.time = MM5EHalfBits(fminf((float)_elapsed, 10));
-        edge.noiseRotation = MM5EHalfBits(_rotation * 6.28318f);
-        edge.opacity = MM5EHalfBits(fminf(fmaxf(
-            _on.value * _glow.value *
-            (0.45f + 0.55f * _volume.value), 0), 1));
-        // LSEdgeLayout: resolution, yxRatio, screenRadiusRatio
-        // =max(corner,5)*2/height, falloffCoefficient=1,
-        // flameScale=1, burstOpacity=1, contrast=0
-        struct {
-            float resX, resY, yxRatio, screenRadiusRatio;
-            uint16_t pad0, pad1, falloffCoefficient, flameScale;
-            uint16_t burstOpacity, contrast, pad2, pad3;
-        } layout;
-        memset(&layout, 0, sizeof(layout));
-        layout.resX = w;
-        layout.resY = h;
-        layout.yxRatio = h / fmaxf(w, 1);
-        layout.screenRadiusRatio =
-            fmaxf((float)self.layer.cornerRadius * scale, 5) * 2 /
-            fmaxf(h, 1);
-        layout.falloffCoefficient = MM5EHalfBits(1);
-        layout.flameScale = MM5EHalfBits(1);
-        layout.burstOpacity = MM5EHalfBits(1);
-        uint32_t contourEnabled = 0;
-        SEL vBytes = NSSelectorFromString(
-            @"setVertexBytes:length:atIndex:");
-        SEL fBytes = NSSelectorFromString(
-            @"setFragmentBytes:length:atIndex:");
-        SEL fTex = NSSelectorFromString(@"setFragmentTexture:atIndex:");
-        ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))
-            objc_msgSend)(encoder, vBytes, &geometry,
-                          sizeof(geometry), 0);
-        ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))
-            objc_msgSend)(encoder, fBytes, &edge, sizeof(edge), 0);
-        ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))
-            objc_msgSend)(encoder, fBytes, &layout,
-                          sizeof(layout), 2);
-        ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))
-            objc_msgSend)(encoder, fBytes, &contourEnabled, 4, 3);
-        ((void (*)(id, SEL, id, NSUInteger))objc_msgSend)(
-            encoder, fTex, _noiseTexture, 0);
-        ((void (*)(id, SEL, id, NSUInteger))objc_msgSend)(
-            encoder, fTex, _colorTexture, 1);
-        ((void (*)(id, SEL, id, NSUInteger))objc_msgSend)(
-            encoder, fTex, _contourTexture, 2);
-        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))
-            objc_msgSend)(encoder,
-            NSSelectorFromString(
-                @"drawPrimitives:vertexStart:vertexCount:"),
-            3, 0, 3);
+        // 先 shader 保底,再叠 asset 原素材(同 pass,混合叠加)
+        if (_pipeline) [self encodeShaderGlowWithEncoder:encoder];
+        if (_assetReady) {
+            ((void (*)(id, SEL, id))objc_msgSend)(encoder,
+                NSSelectorFromString(@"setRenderPipelineState:"),
+                _assetPipeline);
+            float w = (float)(self.bounds.size.width * scale);
+            float h = (float)(self.bounds.size.height * scale);
+            float maxDim = fmaxf(fmaxf(w, h), 1);
+            // LSNewSiriGeometry: scale=size/max*1.5, offset=0,
+            // noiseScale=size/max*0.5, noiseOffset 随时间轮转
+            struct {
+                float scaleX, scaleY, offsetX, offsetY;
+                float noiseScaleX, noiseScaleY, pad0, pad1;
+                float noiseOffsetX, noiseOffsetY, noiseOffsetZ, pad2;
+            } geometry;
+            memset(&geometry, 0, sizeof(geometry));
+            geometry.scaleX = w / maxDim * 1.5f;
+            geometry.scaleY = h / maxDim * 1.5f;
+            geometry.noiseScaleX = w / maxDim * 0.5f;
+            geometry.noiseScaleY = h / maxDim * 0.5f;
+            geometry.noiseOffsetX = fmodf((float)_elapsed * 0.03f, 1);
+            geometry.noiseOffsetY = fmodf((float)_elapsed * 0.021f, 1);
+            geometry.noiseOffsetZ = fmodf((float)_elapsed * 0.017f +
+                                          _rotation, 1);
+            // LSEdgeUniforms: burstCenter(0.75,-0.175) 原版常量,
+            // directionRadius=100, falloffScale=pow(energy,0.3)*0.9,
+            // time=min(elapsed,10), noiseRotation, opacity
+            struct {
+                float burstX, burstY;
+                uint16_t directionX, directionY;
+                uint16_t directionRadius, falloffScale;
+                uint16_t time, noiseRotation, opacity, pad;
+            } edge;
+            memset(&edge, 0, sizeof(edge));
+            edge.burstX = 0.75f;
+            edge.burstY = -0.175f;
+            // direction 旧版恒 (0,0):fragment 内 normalize(0 向量)
+            // 得 NaN 可让整层 alpha 失效——assetReady=1 却无边缘
+            // 的首要嫌疑。给单位向量:自上(0,-1)随 rotation 缓转。
+            float dirAngle = _rotation * 6.28318f;
+            edge.directionX = MM5EHalfBits(sinf(dirAngle));
+            edge.directionY = MM5EHalfBits(-cosf(dirAngle));
+            edge.directionRadius = MM5EHalfBits(100);
+            edge.falloffScale = MM5EHalfBits(_effFalloff);
+            edge.time = MM5EHalfBits(fminf((float)_elapsed, 10));
+            edge.noiseRotation = MM5EHalfBits(_rotation * 6.28318f);
+            edge.opacity = MM5EHalfBits(_effOpacity);
+            // LSEdgeLayout: resolution, yxRatio, screenRadiusRatio
+            // =max(corner,5)*2/height, falloffCoefficient=1,
+            // flameScale=1, burstOpacity=1, contrast=0
+            struct {
+                float resX, resY, yxRatio, screenRadiusRatio;
+                uint16_t pad0, pad1, falloffCoefficient, flameScale;
+                uint16_t burstOpacity, contrast, pad2, pad3;
+            } layout;
+            memset(&layout, 0, sizeof(layout));
+            layout.resX = w;
+            layout.resY = h;
+            layout.yxRatio = h / fmaxf(w, 1);
+            layout.screenRadiusRatio =
+                fmaxf((float)self.layer.cornerRadius * scale, 5) * 2 /
+                fmaxf(h, 1);
+            layout.falloffCoefficient = MM5EHalfBits(1);
+            layout.flameScale = MM5EHalfBits(1);
+            layout.burstOpacity = MM5EHalfBits(1);
+            uint32_t contourEnabled = 0;
+            SEL vBytes = NSSelectorFromString(
+                @"setVertexBytes:length:atIndex:");
+            SEL fBytes = NSSelectorFromString(
+                @"setFragmentBytes:length:atIndex:");
+            SEL fTex = NSSelectorFromString(@"setFragmentTexture:atIndex:");
+            ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))
+                objc_msgSend)(encoder, vBytes, &geometry,
+                              sizeof(geometry), 0);
+            ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))
+                objc_msgSend)(encoder, fBytes, &edge, sizeof(edge), 0);
+            ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))
+                objc_msgSend)(encoder, fBytes, &layout,
+                              sizeof(layout), 2);
+            ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))
+                objc_msgSend)(encoder, fBytes, &contourEnabled, 4, 3);
+            ((void (*)(id, SEL, id, NSUInteger))objc_msgSend)(
+                encoder, fTex, _noiseTexture, 0);
+            ((void (*)(id, SEL, id, NSUInteger))objc_msgSend)(
+                encoder, fTex, _colorTexture, 1);
+            ((void (*)(id, SEL, id, NSUInteger))objc_msgSend)(
+                encoder, fTex, _contourTexture, 2);
+            ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))
+                objc_msgSend)(encoder,
+                NSSelectorFromString(
+                    @"drawPrimitives:vertexStart:vertexCount:"),
+                3, 0, 3);
+        } // _assetReady
+        // endEncoding/commit 返回 void,必须直调(MM5EMsg 会
+        // 跳过 -> encoder 未 end 就 dealloc,Metal 断言 abort)。
         ((void (*)(id, SEL))objc_msgSend)(encoder,
             NSSelectorFromString(@"endEncoding"));
         ((void (*)(id, SEL, id))objc_msgSend)(buffer,
@@ -1349,39 +1444,10 @@ static void MM5ELSEnableBlending(id att0) {
             NSSelectorFromString(@"commit"));
     } @catch (NSException *e) {}
 }
-- (void)drawMetal {
+// 边缘 shader 保底:编码进调用方的 render pass(不自建
+// drawable/pass),glow 用带下限的有效值。
+- (void)encodeShaderGlowWithEncoder:(id)encoder {
     @try {
-        id drawable = MM5EMsg(_metalLayer,
-            NSSelectorFromString(@"nextDrawable"));
-        if (!drawable) return;
-        id texture = MM5EMsg(drawable,
-            NSSelectorFromString(@"texture"));
-        Class passCls = objc_getClass("MTLRenderPassDescriptor");
-        if (!texture || !passCls) return;
-        id pass = MM5EMsg(passCls,
-            NSSelectorFromString(@"renderPassDescriptor"));
-        id attachments = MM5EMsg(pass,
-            NSSelectorFromString(@"colorAttachments"));
-        id att0 = ((id (*)(id, SEL, NSUInteger))objc_msgSend)(
-            attachments, @selector(objectAtIndexedSubscript:), 0);
-        if (!att0) return;
-        ((void (*)(id, SEL, id))objc_msgSend)(att0,
-            NSSelectorFromString(@"setTexture:"), texture);
-        // loadAction clear=2, storeAction store=1
-        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(att0,
-            NSSelectorFromString(@"setLoadAction:"), 2);
-        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(att0,
-            NSSelectorFromString(@"setStoreAction:"), 1);
-        typedef struct { double r, g, b, a; } MM5EClearColor;
-        ((void (*)(id, SEL, MM5EClearColor))objc_msgSend)(att0,
-            NSSelectorFromString(@"setClearColor:"),
-            (MM5EClearColor){0, 0, 0, 0});
-        id buffer = MM5EMsg(_queue,
-            NSSelectorFromString(@"commandBuffer"));
-        id encoder = MM5EMsgObj(buffer,
-            NSSelectorFromString(@"renderCommandEncoderWithDescriptor:"),
-            pass);
-        if (!buffer || !encoder) return;
         ((void (*)(id, SEL, id))objc_msgSend)(encoder,
             NSSelectorFromString(@"setRenderPipelineState:"), _pipeline);
         struct {
@@ -1393,7 +1459,7 @@ static void MM5ELSEnableBlending(id att0) {
             ?: UIScreen.mainScreen.scale;
         uniforms.time = (float)_elapsed;
         uniforms.power = _volume.value;
-        uniforms.glow = _on.value * _glow.value;
+        uniforms.glow = _effOn * _effGlow;
         uniforms.energy = _energy.value;
         uniforms.lightness = _lightness.value;
         uniforms.rotation = _rotation;
@@ -1412,15 +1478,6 @@ static void MM5ELSEnableBlending(id att0) {
             NSSelectorFromString(
                 @"drawPrimitives:vertexStart:vertexCount:"),
             3, 0, 3);
-        // endEncoding/commit 返回 void,MM5EMsg 只调返回对象
-        // 的 selector 会跳过 -> encoder 未 end 就 dealloc,
-        // Metal 断言 abort(长按电源 ips 实锤)。必须直调。
-        ((void (*)(id, SEL))objc_msgSend)(encoder,
-            NSSelectorFromString(@"endEncoding"));
-        ((void (*)(id, SEL, id))objc_msgSend)(buffer,
-            NSSelectorFromString(@"presentDrawable:"), drawable);
-        ((void (*)(id, SEL))objc_msgSend)(buffer,
-            NSSelectorFromString(@"commit"));
     } @catch (NSException *e) {}
 }
 - (void)didMoveToWindow {
