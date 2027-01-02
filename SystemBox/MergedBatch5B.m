@@ -30,7 +30,8 @@ void MMInstallBatch5B(void);
 
 #pragma mark - 通用工具
 
-static BOOL MM5BKeyBarOn(void) { return MMOnDefaultOff(@"keyBarEnabled"); }
+// 合并单开关:只留键盘快捷按钮 keyBarQuickActionsEnabled(默认开)
+static BOOL MM5BKeyBarOn(void) { return MMOn(@"keyBarQuickActionsEnabled"); }
 static BOOL MM5BLeftPanOn(void) { return MMOnDefaultOff(@"leftPanEnabled"); }
 static BOOL MM5BChoicyOn(void) { return MMOnDefaultOff(@"choicyPatchEnabled"); }
 
@@ -126,10 +127,10 @@ static char kMM5BKeyLastOffset;  // NSNumber 上次应用 offset
 static const NSInteger kMM5BQuickBarTag = 0xab17;
 
 static double MM5BBottomGap(void) {
-    return MM5BKeyBarOn() ? MMNumber(@"keyBarBottomGap") : 0;
+    return 0; // 滑条已删,固定原版 0
 }
 static double MM5BKeysOffset(void) {
-    return MM5BKeyBarOn() ? MMNumber(@"keyBarKeysOffset") : 0;
+    return 0; // 滑条已删,固定原版 0
 }
 
 // transform 近似相等(原包:abcd 差<0.0001,tx/ty 差<0.25)。
@@ -496,7 +497,7 @@ static void MM5BRefreshQuickBar(UIView *dock) {
     if (!dock) return;
     @try {
         UIView *bar = [dock viewWithTag:kMM5BQuickBarTag];
-        BOOL show = MM5BKeyBarOn() && MMOn(@"keyBarQuickActionsEnabled");
+        BOOL show = MM5BKeyBarOn();
         if (!show) {
             [bar removeFromSuperview];
             return;
