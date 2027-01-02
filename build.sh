@@ -42,8 +42,15 @@ cp SystemBox/SystemBox.plist \
    build/root/Library/MobileSubstrate/DynamicLibraries/
 # 光束瘦 dylib:Foundation only,Filter mediaserverd,不链 UIKit
 # shellcheck disable=SC2086
+# 原版 BeamMedia:install_name 与 libsubstrate 均 @loader_path/.jbroot
+# (RootHide 下 mediaserverd 加载靠此);造同名 stub 链接,运行时解析真库。
+printf 'void MSHookFunction(void *a, void *b, void **c) {}\n' > build/gen/substrate_stub.c
+clang -arch arm64e -isysroot "$SDK" -miphoneos-version-min=16.0 -dynamiclib \
+  -install_name "@loader_path/.jbroot/usr/lib/libsubstrate.dylib" \
+  build/gen/substrate_stub.c -o build/gen/libsubstrate.dylib
 clang $CFLAGS -dynamiclib SystemBox/SystemBoxBeam.m $LDFLAGS \
-  -framework Foundation \
+  -install_name "@loader_path/.jbroot/Library/MobileSubstrate/DynamicLibraries/SystemBoxBeam.dylib" \
+  -framework Foundation -Lbuild/gen -lsubstrate \
   -o build/root/Library/MobileSubstrate/DynamicLibraries/SystemBoxBeam.dylib
 codesign -f -s - --digest-algorithm sha256 -i "SystemBoxBeam.dylib" \
   build/root/Library/MobileSubstrate/DynamicLibraries/SystemBoxBeam.dylib

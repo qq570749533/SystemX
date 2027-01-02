@@ -304,26 +304,6 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>电池温度上岛显示。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.systembox</string>
-			<key>key</key>
-			<string>dynamicXTemperatureEnabled</string>
-			<key>label</key>
-			<string>灵动岛温度</string>
-			<key>systemImage</key>
-			<string>thermometer</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
 			<string>低电量模式上岛，点击切换。</string>
 		</dict>
 		<dict>

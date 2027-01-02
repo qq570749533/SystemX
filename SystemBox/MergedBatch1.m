@@ -641,6 +641,11 @@ static BOOL B1BatteryDesired(UIView *view, BOOL *known) {
     NSNumber *n = objc_getAssociatedObject(view, kB1DesiredPctKey);
     if (known) *known = n != nil;
     if (n) return n.boolValue;
+    // 已强制内显时 ivar 被写 YES,不能反推系统开百分比
+    if ([objc_getAssociatedObject(view, kB1ForcedPctKey) boolValue]) {
+        if (known) *known = YES;
+        return NO;
+    }
     NSInteger iv = 0;
     if (B1IvarInt(view, @"_showsPercentage", &iv) ||
         B1IvarInt(view, @"showsPercentage", &iv)) {
@@ -668,11 +673,21 @@ static void B1BatteryApplyLabel(UIView *view) {
     // 只留电池内 iOS27 数字,外侧必须隐藏;开时恢复原生显隐。
     static const void *kB1OuterHiddenKey = &kB1OuterHiddenKey;
     // 外侧百分比 label 可能嵌在容器里:同级+同级子视图两层都查
+    // 外侧百分比可能与电池不在同一容器:向上 3 层祖先全子树查
+    // (排除电池自身子树内侧数字),纯数字/% 文本才命中。
     NSMutableArray<UIView *> *candidates = [NSMutableArray array];
-    for (UIView *s in view.superview.subviews) {
-        if (s == view) continue; // 不查电池自身子视图(内侧数字)
-        [candidates addObject:s];
-        [candidates addObjectsFromArray:s.subviews];
+    UIView *ancestor = view.superview;
+    for (int depth = 0; ancestor && depth < 3; depth++) {
+        NSMutableArray<UIView *> *stack =
+            [NSMutableArray arrayWithArray:ancestor.subviews];
+        while (stack.count) {
+            UIView *s = stack.lastObject;
+            [stack removeLastObject];
+            if (s == view) continue;
+            [candidates addObject:s];
+            [stack addObjectsFromArray:s.subviews];
+        }
+        ancestor = ancestor.superview;
     }
     for (UIView *sibling in candidates) {
         if (sibling == view) continue;
@@ -697,7 +712,7 @@ static void B1BatteryApplyLabel(UIView *view) {
             }
         }
         if (!isPercentText) continue;
-        if (forced) {
+        if (!show) { // 系统关百分比:外侧必藏,与样式开关无关
             if (![objc_getAssociatedObject(sibling, kB1OuterHiddenKey)
                     boolValue]) {
                 objc_setAssociatedObject(sibling, kB1OuterHiddenKey,

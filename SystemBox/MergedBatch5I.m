@@ -698,7 +698,8 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
     if ((self = [super init])) {
         _queue = dispatch_queue_create("iya.banana.flashlight18.client",
                                        DISPATCH_QUEUE_SERIAL);
-        _width = 0.5f;
+        _width = MM5IClampF((float)MMNumberOr(
+            @"flashlight18BeamWidth", 0.5), 0, 1);
         __weak __typeof(self) weakSelf = self;
         int token = 0;
         notify_register_dispatch(
@@ -750,6 +751,8 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
     if (_backend.level > 0 && _backend.available &&
         !_backend.overheated) {
         [self refresh];
+        if (fabsf(_width - 0.5f) > 0.001f)
+            [self requestWidth:_width]; // 开灯重申持久宽度
     } else if (_restoreNeeded) {
         [self restore];
     }
@@ -812,6 +815,17 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
 }
 - (void)requestWidth:(float)width {
     if (!_active) return;
+    // 宽度持久化:拖动值落偏好,未确认/失败也不回弹旧值
+    _width = MM5IClampF(width, 0, 1);
+    static NSTimeInterval lastSave;
+    NSTimeInterval nowSave = CFAbsoluteTimeGetCurrent();
+    if (nowSave - lastSave > 0.5) {
+        lastSave = nowSave;
+        CFPreferencesSetAppValue(CFSTR("flashlight18BeamWidth"),
+            (__bridge CFPropertyListRef)@(_width),
+            CFSTR("com.systembox"));
+        CFPreferencesAppSynchronize(CFSTR("com.systembox"));
+    }
     if (!_available) {
         // 通道未就绪不丢弃拖动:排队并重试 refresh,就绪后
         // scheduleWidth 发出(展开面板左右拖宽窄照原版)。
@@ -884,8 +898,18 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
                   // 宽度改了 LED 分段后重申亮度,防被 ISP 复位。
                   [self.backend reapplyBrightness];
               } else {
-                  self.available = NO;
+                  // 交换失败保留用户宽度并重试,不回弹
                   self.status = ok ? (int)reply.status : 0;
+                  self->_pendingWidth = width;
+                  self->_widthPending = YES;
+                  dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                      (int64_t)(0.6 * NSEC_PER_SEC)),
+                      dispatch_get_main_queue(), ^{
+                          if (revision == self->_revision) {
+                              [self refresh];
+                              [self scheduleWidth];
+                          }
+                      });
               }
               [self publish];
               if (self->_widthPending) [self scheduleWidth];
@@ -1945,7 +1969,7 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
         [self updateArtwork];
         return;
     }
-    if (available && _widthPreviewing && _torchAvailable) {
+    if (_widthPreviewing && _torchAvailable) {
         if (_power.panActive || _widthIndicator.isTracking) {
             [self updateArtwork];
             return;
@@ -1959,7 +1983,7 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
     _widthIndicator.previewing = NO;
     _widthIndicator.confirmed = confirmed;
     _widthIndicator.value = MM5IClampF(width, 0, 1);
-    _beam.width = confirmed ? _widthIndicator.value : 0.5f;
+    _beam.width = _widthIndicator.value; // 未确认保持用户宽度不回弹
     if (!confirmed)
         _widthIndicator.accessibilityValue =
             MM5IText(@"尚未确认", @"Unconfirmed");
@@ -2495,8 +2519,9 @@ static BOOL MM5IParsePercentage(NSString *text, float *out) {
     }
     CGFloat width = _islandHardware ? 196 : 110;
     CGFloat height = _islandHardware ? 37 : 44;
+    // 收起 pill 与灵动岛黑边完全对齐(y=11),不下移重叠双黑边
     CGFloat top = _islandHardware
-                      ? MAX(11, _root.view.safeAreaInsets.top - 26)
+                      ? 11
                       : MAX(12, _root.view.safeAreaInsets.top + 8);
     return CGRectMake((CGRectGetWidth(bounds) - width) / 2, top, width,
                       height);
@@ -2513,7 +2538,7 @@ static BOOL MM5IParsePercentage(NSString *text, float *out) {
                           size.width, size.height);
     }
     CGRect collapsed = [self collapsedFrame];
-    CGFloat y = CGRectGetMaxY(collapsed) + 10;
+    CGFloat y = CGRectGetMaxY(collapsed) + 6; // 岛黑边下方不重叠
     if (y + size.height > CGRectGetHeight(bounds) - 12)
         y = CGRectGetHeight(bounds) - size.height - 12;
     return CGRectMake((CGRectGetWidth(bounds) - size.width) / 2, MAX(12, y),

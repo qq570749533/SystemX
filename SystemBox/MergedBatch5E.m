@@ -883,7 +883,7 @@ static void MM5ELSEnableBlending(id att0) {
             if ([texDescCls respondsToSelector:sel]) {
                 id texDesc = ((id (*)(id, SEL, NSUInteger, NSUInteger,
                                       NSUInteger, BOOL))objc_msgSend)
-                    (texDescCls, sel, 115, 256, 1, NO);
+                    (texDescCls, sel, 115, 256, 256, NO);
                 if (texDesc) {
                     ((void (*)(id, SEL, NSUInteger))objc_msgSend)(
                         texDesc, NSSelectorFromString(
@@ -896,25 +896,34 @@ static void MM5ELSEnableBlending(id att0) {
                 }
             }
             if (colorTex) {
-                static uint16_t palette[256][4];
+                // 2D 颜色场(原 LSColorField pass 近似):按角度
+                // 彩色、向中心衰减到黑,中央不再糊粉色光晕。
+                static uint16_t palette[256][256][4];
                 const float stops[5][3] = {
                     {0.15f, 0.45f, 1.0f}, {0.55f, 0.25f, 1.0f},
                     {1.0f, 0.30f, 0.65f}, {1.0f, 0.60f, 0.20f},
                     {0.15f, 0.45f, 1.0f}};
-                for (int i = 0; i < 256; i++) {
-                    float pos = i / 255.0f * 4.0f;
-                    int idx = (int)pos;
-                    if (idx > 3) idx = 3;
-                    float frac = pos - idx;
-                    for (int c = 0; c < 3; c++) {
-                        float v = stops[idx][c] +
-                            (stops[idx + 1][c] - stops[idx][c]) * frac;
-                        palette[i][c] = MM5EHalfBits(v);
+                for (int y = 0; y < 256; y++) {
+                    for (int x = 0; x < 256; x++) {
+                        float dx = (x - 127.5f) / 127.5f;
+                        float dy = (y - 127.5f) / 127.5f;
+                        float r = sqrtf(dx * dx + dy * dy);
+                        float ang = atan2f(dy, dx) / 6.28318f + 0.5f;
+                        float pos = ang * 4.0f;
+                        int idx = (int)pos;
+                        if (idx > 3) idx = 3;
+                        float frac = pos - idx;
+                        float edge = powf(fminf(r, 1.0f), 2.2f);
+                        for (int c = 0; c < 3; c++) {
+                            float v = stops[idx][c] +
+                                (stops[idx + 1][c] - stops[idx][c]) * frac;
+                            palette[y][x][c] = MM5EHalfBits(v * edge);
+                        }
+                        palette[y][x][3] = MM5EHalfBits(1.0f);
                     }
-                    palette[i][3] = MM5EHalfBits(1.0f);
                 }
                 struct { NSUInteger ox, oy, oz, sx, sy, sz; } r =
-                    {0, 0, 0, 256, 1, 1};
+                    {0, 0, 0, 256, 256, 1};
                 ((void (*)(id, SEL, typeof(r), NSUInteger,
                            const void *, NSUInteger))objc_msgSend)
                     (colorTex, NSSelectorFromString(
@@ -1033,6 +1042,7 @@ static void MM5ELSEnableBlending(id att0) {
         // MTLPixelFormatBGRA8Unorm = 80
         ((void (*)(id, SEL, NSUInteger))objc_msgSend)(att0,
             NSSelectorFromString(@"setPixelFormat:"), 80);
+        MM5ELSEnableBlending(att0);
         MM5ELSEnableBlending(att0);
         SEL pipeSel = NSSelectorFromString(
             @"newRenderPipelineStateWithDescriptor:error:");
@@ -1697,8 +1707,10 @@ static NSString *const kMM5EDXFuseNames[] = {
     @"com.dynamicx.fps.fresh.fuse"
 };
 static BOOL MM5EDXEnabled(MM5EDXModule m) {
-    // 通知上岛/帧率上岛已删除:恒关,不装钩子
-    if (m == MM5EDXNotification || m == MM5EDXFPS) return NO;
+    // 重构只留 5 功能:方向锁/下载/蓝牙/手电筒/低电量;
+    // 通知/温度/帧率上岛全删恒关。
+    if (m == MM5EDXNotification || m == MM5EDXTemperature ||
+        m == MM5EDXFPS) return NO;
     if (MMOnDefaultOff(kMM5EDXSwitchKeys[m])) return YES;
     // 门控快照在 SpringBoard 可能恒关(开关后开、prefschanged
     // 未刷新到本批次):直读偏好文件/域兜底,显式值优先。
@@ -2596,10 +2608,9 @@ static BOOL MM5EDXShow(MM5EDXModule m, NSTimeInterval duration) {
         BOOL valid = storage && MM5EMsgBool(storage,
             NSSelectorFromString(@"isValid"));
         if (valid) {
-            if (duration > 0)
-                mm5eDXExpireAt[m] =
-                    [NSDate timeIntervalSinceReferenceDate] + duration;
-            MM5EDXRefreshViews(m);
+            // 已显示不重置过期、不刷新视图:0.25s tick 反复
+            // Show 是横幅不自动消失/岛常驻根源。状态变化由
+            // 各 Tick 显式 Refresh。
             return YES;
         }
         MM5EDXHide(m);
@@ -2892,8 +2903,8 @@ static void MM5EDXTickBluetooth(void) {
     if (count != mm5eDXLastBluetoothCount) {
         mm5eDXLastBluetoothCount = count;
         MM5EDXShow(MM5EDXBluetooth, 8);
+        MM5EDXRefreshViews(MM5EDXBluetooth);
     }
-    MM5EDXRefreshViews(MM5EDXBluetooth);
 }
 static void MM5EDXTickFlashlight(void) {
     if (!MM5EDXEnabled(MM5EDXFlashlight)) {
@@ -2936,14 +2947,20 @@ static void MM5EDXTickFlashlight(void) {
             } @catch (NSException *e) {}
         }
     }
+    static double lastLevel = -1;
     if (level <= 0) {
+        lastLevel = -1;
         MM5EDXHide(MM5EDXFlashlight);
         return;
     }
+    // 只在亮度变化时上岛 8 秒,不常驻占岛挡横幅消失
+    if (fabs(level - lastLevel) < 0.001 &&
+        mm5eDXElements[MM5EDXFlashlight]) return;
+    lastLevel = level;
     mm5eDXTrailingText[MM5EDXFlashlight] =
         [NSString stringWithFormat:@"%.0f%%",
             fmin(level, 1) * 100];
-    MM5EDXShow(MM5EDXFlashlight, 0);
+    MM5EDXShow(MM5EDXFlashlight, 8);
     MM5EDXRefreshViews(MM5EDXFlashlight);
 }
 static double MM5EDXBatteryTemperature(void) {
@@ -3002,10 +3019,13 @@ static void MM5EDXTickLowPower(void) {
         MM5EDXHide(MM5EDXLowPower);
         return;
     }
-    if ([NSProcessInfo processInfo].isLowPowerModeEnabled)
-        MM5EDXShow(MM5EDXLowPower, 0);
-    else
-        MM5EDXHide(MM5EDXLowPower);
+    static NSInteger lastLP = -1;
+    NSInteger lp = [NSProcessInfo processInfo]
+        .isLowPowerModeEnabled ? 1 : 0;
+    if (lp == lastLP) return; // 无变化不 churn
+    lastLP = lp;
+    if (lp) MM5EDXShow(MM5EDXLowPower, 8); // 变化时上岛 8 秒
+    else MM5EDXHide(MM5EDXLowPower);
 }
 static uint64_t mm5eDXLastFrameCount;
 static NSTimeInterval mm5eDXLastFrameTime;
@@ -3061,11 +3081,7 @@ static void MM5EDXTick(void) {
         @try { MM5EDXTickDownload(); } @catch (NSException *e) {}
         @try { MM5EDXTickBluetooth(); } @catch (NSException *e) {}
         @try { MM5EDXTickFlashlight(); } @catch (NSException *e) {}
-        if (!MM5EDXEnabled(MM5EDXNotification))
-            MM5EDXHide(MM5EDXNotification);
-        @try { MM5EDXTickTemperature(); } @catch (NSException *e) {}
         @try { MM5EDXTickLowPower(); } @catch (NSException *e) {}
-        @try { MM5EDXTickFPS(); } @catch (NSException *e) {}
     } @catch (NSException *e) {}
     ticking = NO;
 }
@@ -3170,7 +3186,7 @@ static void MM5EInstallDynamicX(void) {
     }
     if (!mm5eDXTimer) {
         mm5eDXTimer = [NSTimer
-            scheduledTimerWithTimeInterval:0.25
+            scheduledTimerWithTimeInterval:1.0
                                    repeats:YES
                                      block:^(NSTimer *timer) {
                                          MM5EDXTick();

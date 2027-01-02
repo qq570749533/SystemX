@@ -330,7 +330,9 @@ static void FPopLayerParams(NSInteger idx, CGFloat *yOffset,
     NSString *p = prefixes[idx];
     *yOffset = (CGFloat)MMNumber([p stringByAppendingString:@"YOffset"]);
     *sizeOffset = (CGFloat)MMNumber([p stringByAppendingString:@"SizeOffset"]);
-    *curvedness = (CGFloat)MMNumber([p stringByAppendingString:@"Curvedness"]);
+    *curvedness = (CGFloat)MMNumberOr(
+        [p stringByAppendingString:@"Curvedness"], 14);
+    if (*curvedness == 0) *curvedness = 14; // 凸起圆润默认
 }
 // 显示/隐藏 path(原版 updatePathsWithFrame:hidden: 精确曲线):
 // h=frame 高,inner=backwards?2:-2,outer=backwards?-5:5,
@@ -416,6 +418,8 @@ static void FPopLayoutLayers(void) {
             ([[UIDevice currentDevice].model
                  isEqualToString:@"iPod touch"] ||
              [FDeviceMachine() containsString:@"iPhone8,4"]);
+        layer.lineJoin = kCALineJoinRound;
+        layer.lineCap = kCALineCapRound;
         layer.fillColor = [UIColor blackColor].CGColor;
         layer.strokeColor =
             [UIColor colorWithWhite:0x5C / 255.0 alpha:1].CGColor;
@@ -470,7 +474,9 @@ static void FPopSetShowing(NSInteger idx, BOOL showing, BOOL animate) {
             [CABasicAnimation animationWithKeyPath:@"path"];
         anim.fromValue = (__bridge id)layer.path;
         anim.toValue = (__bridge id)to.CGPath;
-        anim.duration = showing ? 0.1 : 0.2;
+        anim.duration = showing ? 0.14 : 0.22;
+        anim.timingFunction = [CAMediaTimingFunction
+            functionWithName:kCAMediaTimingFunctionEaseOut];
         [layer addAnimation:anim forKey:@"pathAnimation"];
     }
     [CATransaction begin];

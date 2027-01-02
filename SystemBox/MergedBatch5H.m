@@ -220,14 +220,8 @@ static UIColor *HIndDynamicColor(NSInteger type) {
 }
 static double HIndSize(void) { return 3.0; }
 static double HIndSpacing(void) { return 9.0; }
-static double HIndOffsetX(void) {
-    // 原版公式 cx=-宽/2+center.x+spacing*倍数,offset 缺省 0。
-    // 旧固化 -350 把圆点移出屏外(真机无效),精确命中时按 0。
-    return 0.0; // 固化偏移写死
-}
-static double HIndOffsetY(void) {
-    return 0.0; // 固化偏移写死
-}
+static double HIndOffsetX(void) { return -350.0; } // 原包固化
+static double HIndOffsetY(void) { return -25.0; }  // 原包固化
 // 自定义顺序:com.systembox 域 indicatorsCustomOrder 数组优先,
 // 缺键/非法用固化顺序。
 static NSArray<NSString *> *HIndCustomOrder(void) {
@@ -610,16 +604,23 @@ static void HIndUpdateCenterConstants(void) {
         // 原生 _center 取不到(0,0)时公式把圆点推到屏外左上
         // (指示灯无效实锤):回退原版固定位置——时间上方圆点,
         // 左上时间区域居中排布,顶部安全区内。
-        if (center.x == 0 && center.y == 0) {
+        CGFloat fx = HIndOffsetX() +
+            (center.x - bounds.size.width / 2.0) +
+            HIndSpacing() * HIndSpacingMultiplier(i);
+        CGFloat fy = HIndOffsetY() -
+            (bounds.size.height / 2.0 - center.y);
+        // 固化偏移算出屏外时回退时间上方,不让圆点消失
+        if ((center.x == 0 && center.y == 0) ||
+            fx < -bounds.size.width / 2.0 + 8 ||
+            fx > bounds.size.width / 2.0 - 8 ||
+            fy < -bounds.size.height / 2.0 + 6 ||
+            fy > bounds.size.height / 2.0 - 6) {
             cx.constant = (CGFloat)(-bounds.size.width / 2.0 + 52 +
                 HIndSpacing() * (HIndSpacingMultiplier(i) - 1));
             cy.constant = (CGFloat)(-bounds.size.height / 2.0 + 14);
         } else {
-            cx.constant = (CGFloat)(HIndOffsetX() +
-                (center.x - bounds.size.width / 2.0) +
-                HIndSpacing() * HIndSpacingMultiplier(i));
-            cy.constant = (CGFloat)(HIndOffsetY() -
-                (bounds.size.height / 2.0 - center.y));
+            cx.constant = fx;
+            cy.constant = fy;
         }
     }
 }
