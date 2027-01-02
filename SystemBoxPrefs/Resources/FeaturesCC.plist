@@ -74,7 +74,7 @@
 			<key>label</key>
 			<string>铃声音量</string>
 			<key>systemImage</key>
-			<string>bell.fill</string>
+			<string>battery.50</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -338,7 +338,7 @@
 			<key>label</key>
 			<string>灵动岛通知</string>
 			<key>systemImage</key>
-			<string>bell.fill</string>
+			<string>battery.50</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -628,7 +628,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>CowBellX 功能。</string>
+			<string>控制中心低电量模式模块显示电量百分比。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -640,9 +640,9 @@
 			<key>key</key>
 			<string>cowbellXEnabled</string>
 			<key>label</key>
-			<string>CowBellX</string>
+			<string>低电量百分比</string>
 			<key>systemImage</key>
-			<string>bell.fill</string>
+			<string>battery.50</string>
 		</dict>
 		<dict>
 			<key>cell</key>
