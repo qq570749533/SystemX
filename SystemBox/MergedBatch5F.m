@@ -1736,6 +1736,7 @@ static const void *kKbrcSavedEffectKey = &kKbrcSavedEffectKey;
 static const void *kKbrcSavedBgEffectsKey = &kKbrcSavedBgEffectsKey;
 
 static const void *kKbrcSampledBgKey = &kKbrcSampledBgKey;
+static const void *kKbrcContentMaskKey = &kKbrcContentMaskKey;
 // 第三方键盘(搜狗等)内容是远程视图,backgroundColor 取不到,
 // 采样其顶部一条的平均色作统一底色,使插件栏与键盘内容同底
 // (照原生键盘图二:候选/工具栏与按键区同一背景、顶部圆角)。
@@ -1825,6 +1826,12 @@ static void FKbrcRestoreHost(UIView *host) {
     NSMutableArray *subs = [NSMutableArray array];
     FCollectSubviews(host, subs);
     for (UIView *sub in subs) {
+        CALayer *contentMask =
+            objc_getAssociatedObject(sub, kKbrcContentMaskKey);
+        if (contentMask && sub.layer.mask == contentMask)
+            sub.layer.mask = nil;
+        objc_setAssociatedObject(sub, kKbrcContentMaskKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         id saved = objc_getAssociatedObject(sub, kKbrcSavedBgKey);
         if (saved) {
             sub.backgroundColor =
@@ -2087,7 +2094,18 @@ static void FKbrcLayoutHost(UIView *host) {
             [cls containsString:@"uikeyboard"];
         BOOL hairline = r.size.height <= 1.5 &&
             r.size.width >= panel.size.width * 0.8;
-        if (bgClass || hairline) [clearViews addObject:sub];
+        // 第三方键盘:插件工具栏的整幅容器底色(类名不含上述
+        // 关键词)不清会留一条深色带,与搜狗内容底色不统一、
+        // 顶部圆角被直角带盖住。只清内容区上方整幅矮容器,
+        // 工具栏按钮本身宽度不足整幅,不受影响;原色存关联
+        // 对象,关开关还原。
+        BOOL toolbarBand = thirdPartyContent &&
+            sub != thirdPartyContent &&
+            r.size.width >= panel.size.width * 0.8 &&
+            r.size.height <= 90 &&
+            CGRectGetMaxY(r) <= CGRectGetMinY(contentRect) + 2;
+        if (bgClass || hairline || toolbarBand)
+            [clearViews addObject:sub];
     }
     for (UIView *sub in clearViews) {
         NSNumber *savedHidden =
@@ -2220,6 +2238,28 @@ static void FKbrcLayoutHost(UIView *host) {
     mask.frame = glassBounds;
     mask.path = maskPath.CGPath;
     if (glass.layer.mask != mask) glass.layer.mask = mask;
+    // 第三方键盘内容(搜狗远程视图)在玻璃之上且不透明,只裁
+    // 玻璃时白色直角仍盖住圆角(图一)。给内容视图本身套同弧
+    // 顶部圆角遮罩,角部透出下方统一背景,照原生键盘图二;
+    // 遮罩存关联对象,FKbrcRestoreHost 关开关时移除还原。
+    if (thirdPartyContent) {
+        CAShapeLayer *contentMask = objc_getAssociatedObject(
+            thirdPartyContent, kKbrcContentMaskKey);
+        if (!contentMask) {
+            contentMask = [CAShapeLayer layer];
+            contentMask.fillColor = [UIColor blackColor].CGColor;
+            contentMask.fillRule = kCAFillRuleNonZero;
+            objc_setAssociatedObject(thirdPartyContent,
+                kKbrcContentMaskKey, contentMask,
+                OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        CGRect cb = thirdPartyContent.bounds;
+        contentMask.frame = cb;
+        contentMask.path =
+            FKbrcTopRoundedPath(cb, radius, 4000).CGPath;
+        if (thirdPartyContent.layer.mask != contentMask)
+            thirdPartyContent.layer.mask = contentMask;
+    }
     // 旧版描边/阴影层(glow/highlight/hairline/rim)全部移除,
     // 不再叠顶部白描边与第二层圆角。
     for (CALayer *l in [glass.layer.sublayers copy]) {
