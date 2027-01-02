@@ -195,7 +195,8 @@ static BOOL MM5IUsesNativeIsland(void) {
            objc_getClass("SBFlashlightActivityElement") != Nil;
 }
 static CGSize MM5IPanelSize(void) {
-    return CGSizeMake(238.66666666666666, 339.3333333333333);
+    // 缩短面板(原 339.3):下移后不与状态栏/岛重叠,黑边对齐。
+    return CGSizeMake(238.66666666666666, 296.0);
 }
 
 // 签名校验(仿原版 F18Hook):返回类型与参数类型逐字匹配才装。
@@ -1504,8 +1505,10 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
     CGFloat dy = point.y - _startPoint.y;
     if (!_moved && hypot(dx, dy) > 8) {
         _moved = YES;
-        _vertical = fabs(dy) >= fabs(dx);
-        _horizontal = !_vertical;
+        // 左右滑调光束粗细、上下滑调亮度:横向占优即判横向,
+        // 不被轻微斜滑锁成竖向。
+        _horizontal = fabs(dx) > fabs(dy) * 0.8;
+        _vertical = !_horizontal;
     }
     if (!_moved) return;
     self.highlighted = YES;
@@ -1803,7 +1806,9 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
         };
         _power.widthDragged = ^(CGFloat deltaX) {
             __strong __typeof(weakSelf) self = weakSelf;
-            if (!self || !self->_widthIndicator.isEnabled) return;
+            // 左右滑调粗细不被 beam 通道可用性挡:开着就能拖,
+            // 视觉宽度先变,硬件宽度排队发出。
+            if (!self || self->_level <= 0) return;
             float start = MM5IClampF(self->_iconStartWidth, 0.001f, 0.999f);
             float value = (float)tanh(atanh(start) + deltaX / 66.667);
             value = MM5IClampF(value, 0, 1);
@@ -1915,13 +1920,17 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
         _level > 0 ? MM5IText(@"关闭手电筒", @"Turn flashlight off")
                    : MM5IText(@"打开手电筒", @"Turn flashlight on");
     if (!_messageTimer) {
+        // 彻底关闭(level=0)显示已关闭,不报不可用。
         _message.text = overheated
                             ? MM5IText(@"温度过高，请稍后再试",
                                        @"Too warm. Try again later.")
-                            : (!available
-                                   ? MM5IText(@"手电筒暂不可用",
-                                              @"Flashlight unavailable")
-                                   : nil);
+                            : (_level <= 0
+                                   ? MM5IText(@"手电筒已关闭",
+                                              @"Flashlight off")
+                                   : (!available
+                                          ? MM5IText(@"手电筒暂不可用",
+                                                     @"Flashlight unavailable")
+                                          : nil));
     }
     [self updateArtwork];
 }
@@ -1932,6 +1941,10 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
     // enabled 不要求 level>0;预览中不被外部值覆盖。
     _beamAvailable = available;
     _widthIndicator.enabled = available && _torchAvailable;
+    if (_power.panActive && _widthPreviewing) {
+        [self updateArtwork];
+        return;
+    }
     if (available && _widthPreviewing && _torchAvailable) {
         if (_power.panActive || _widthIndicator.isTracking) {
             [self updateArtwork];
@@ -1965,9 +1978,7 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
     BOOL touching = _power.panActive;
     float brightness =
         (_power.panActive && _slider.isEnabled) ? _visualBrightness : _level;
-    float width = (_power.panActive && _widthIndicator.isEnabled)
-                      ? _visualWidth
-                      : _beam.width;
+    float width = _power.panActive ? _visualWidth : _beam.width;
     [_artwork updateBrightness:brightness
                          width:width
                       touching:touching
@@ -2241,7 +2252,10 @@ static BOOL MM5IParsePercentage(NSString *text, float *out) {
             [reason isEqualToString:@"overheated"]
                 ? MM5IText(@"温度过高，请稍后再试",
                            @"Too warm. Try again later.")
-                : MM5IText(@"手电筒暂不可用", @"Flashlight unavailable");
+                : (self->_backend.level <= 0
+                       ? MM5IText(@"手电筒已关闭", @"Flashlight off")
+                       : MM5IText(@"手电筒暂不可用",
+                                  @"Flashlight unavailable"));
         [self->_panel showMessage:message];
         [self syncState];
     };
@@ -2784,8 +2798,11 @@ static BOOL MM5IParsePercentage(NSString *text, float *out) {
                 showMessage:[reason isEqualToString:@"overheated"]
                                 ? MM5IText(@"温度过高，请稍后再试",
                                            @"Too warm. Try again later.")
-                                : MM5IText(@"手电筒暂不可用",
-                                           @"Flashlight unavailable")];
+                                : (self->_backend.level <= 0
+                                       ? MM5IText(@"手电筒已关闭",
+                                                  @"Flashlight off")
+                                       : MM5IText(@"手电筒暂不可用",
+                                                  @"Flashlight unavailable"))];
             [self updatePanel];
         };
         _panel.brightnessChanged = ^(float brightness) {
@@ -3359,16 +3376,18 @@ static MM5IDirectionalInsets MM5IPreferredEdgeOutsets(
                      (window && CGRectGetWidth(window.bounds) >
                                     CGRectGetHeight(window.bounds));
     if (!landscape) {
-        // 竖屏:top=0,leading=trailing=-(面板宽-传感器宽)/2,
-        // bottom=-(面板高-传感器高);须在 maximum 允许内。
+        // 竖屏:top 内缩 44 把面板下移(不与状态栏/传感器重叠),
+        // leading=trailing=-(面板宽-传感器宽)/2 黑边对齐,
+        // bottom 补回下移量使总高=面板高(已缩短)。
         if (!(sensorHeight > 0 && sensorHeight <= 100)) return result;
         double leading = -(panel.width - sensorWidth) / 2.0;
-        double bottom = -(panel.height - sensorHeight);
+        double topInset = 44.0;
+        double bottom = -(panel.height - sensorHeight + topInset);
         if (!(leading >= -100 && leading <= -20)) return result;
         if (maximum.bottom > bottom || maximum.leading > leading ||
             maximum.trailing > leading)
             return result;
-        result.top = 0;
+        result.top = topInset;
         result.leading = leading;
         result.bottom = bottom;
         result.trailing = leading;
