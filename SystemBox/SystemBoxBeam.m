@@ -244,15 +244,17 @@ static void SBBeamInstall(void) {
     if (origSetSegment) installed = YES;
 }
 
+static void SBBeamImageAdded(const struct mach_header *mh,
+                             intptr_t slide) {
+    (void)mh; (void)slide;
+    SBBeamInstall();
+}
 __attribute__((constructor)) static void SBBeamCtor(void) {
     @autoreleasepool {
         NSString *name = [NSProcessInfo processInfo].processName ?: @"";
         if (![name isEqualToString:@"mediaserverd"]) return;
         SBBeamInstall();
         // ISP 镜像晚加载:新镜像加入时重试补装(原版同)。
-        _dyld_register_func_for_add_image(
-            ^(const struct mach_header *mh, intptr_t slide) {
-                SBBeamInstall();
-            });
+        _dyld_register_func_for_add_image(SBBeamImageAdded);
     }
 }

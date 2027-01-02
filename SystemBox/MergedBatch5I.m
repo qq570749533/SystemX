@@ -804,10 +804,10 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
     // 方案B:.ca 随包落 SystemBoxPrefs.bundle 内;旧
     // Flashlight18Prefs.bundle 路径保留 fallback(同装原版时)。
     NSArray<NSString *> *rels = @[
-        @"Library/PreferenceBundles/SystemBoxPrefs.bundle/"
-        @"Flashlight27.bundle/Flashlight-Dynamic.ca",
-        @"Library/PreferenceBundles/Flashlight18Prefs.bundle/"
-        @"Flashlight27.bundle/Flashlight-Dynamic.ca"];
+        (@"Library/PreferenceBundles/SystemBoxPrefs.bundle/"
+         @"Flashlight27.bundle/Flashlight-Dynamic.ca"),
+        (@"Library/PreferenceBundles/Flashlight18Prefs.bundle/"
+         @"Flashlight27.bundle/Flashlight-Dynamic.ca")];
     for (NSString *rel in rels) {
         for (NSString *root in roots) {
             NSString *path = [root stringByAppendingPathComponent:rel];

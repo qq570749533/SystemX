@@ -2120,6 +2120,41 @@ static void B5CCCShowAlert(id vc, NSInteger type) {
     [root presentViewController:alert animated:YES completion:nil];
 }
 
+static void B5CCCPopulateActions(id self, SEL _cmd);
+static void B5CCCShowMenuPanel(void) {
+    if (!MMOnDefaultOff(kB5CCCRespring)) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        Class cls = objc_getClass("SBXCCRespringMenuViewController");
+        if (!cls) return;
+        static id panelVC;
+        if (!panelVC) {
+            panelVC = [[cls alloc] init];
+            ((UIViewController *)panelVC).modalPresentationStyle =
+                UIModalPresentationPageSheet;
+        }
+        B5CCCPopulateActions(panelVC,
+            NSSelectorFromString(@"populateActions"));
+        UIViewController *root = [UIApplication sharedApplication]
+            .keyWindow.rootViewController;
+        while (root.presentedViewController)
+            root = root.presentedViewController;
+        if (!root || root == panelVC ||
+            [(UIViewController *)panelVC presentingViewController])
+            return;
+        [root presentViewController:panelVC animated:YES
+                         completion:nil];
+    });
+}
+static void B5CCCRegisterShowNotify(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        int token = 0;
+        notify_register_dispatch("com.systembox.ccrespring.show",
+            &token, dispatch_get_main_queue(),
+            ^(__unused int t) { B5CCCShowMenuPanel(); });
+    });
+}
+
 // ---- MenuSleep 菜单确保逻辑(作用于自有菜单 VC) ----
 static id B5CIvarObject(id obj, const char *name) {
     if (!obj || !name) return nil;
@@ -2270,9 +2305,9 @@ static UIColor *B5CCCSelectedColor(id self, SEL _cmd) {
 }
 static BOOL B5CCCIsSelected(id self, SEL _cmd) { return NO; }
 static void B5CCCSetSelected(id self, SEL _cmd, BOOL selected) {
-    (void)selected; // 原版不看参数
-    if (MMOnDefaultOff(kB5CCCRespring)) B5CSpawn(@"/usr/bin/killall",
-        @[@"/usr/bin/killall", @"SpringBoard"]);
+    (void)selected;
+    // 点按弹电源菜单面板(长按走 contentViewController 展开)。
+    B5CCCShowMenuPanel();
 }
 static BOOL B5CCCExpandOnTap(id self, SEL _cmd) {
     NSNumber *value = objc_getAssociatedObject(self,
@@ -2673,6 +2708,7 @@ static id B5CCCInstanceForID(id self, SEL _cmd, id identifier) {
         : nil;
 }
 static void B5CInstallCC(void) {
+    B5CCCRegisterShowNotify();
     B5CEnsureCCClasses();
     Class collection = objc_getClass("CCUIModuleCollection");
     if (collection) {

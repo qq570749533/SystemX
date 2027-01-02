@@ -950,10 +950,15 @@ static void MM5ESpringStep(MM5ESpring *s, float dt, float stiffness,
             NSSelectorFromString(
                 @"drawPrimitives:vertexStart:vertexCount:"),
             3, 0, 3);
-        MM5EMsg(encoder, NSSelectorFromString(@"endEncoding"));
+        // endEncoding/commit 返回 void,MM5EMsg 只调返回对象
+        // 的 selector 会跳过 -> encoder 未 end 就 dealloc,
+        // Metal 断言 abort(长按电源 ips 实锤)。必须直调。
+        ((void (*)(id, SEL))objc_msgSend)(encoder,
+            NSSelectorFromString(@"endEncoding"));
         ((void (*)(id, SEL, id))objc_msgSend)(buffer,
             NSSelectorFromString(@"presentDrawable:"), drawable);
-        MM5EMsg(buffer, NSSelectorFromString(@"commit"));
+        ((void (*)(id, SEL))objc_msgSend)(buffer,
+            NSSelectorFromString(@"commit"));
     } @catch (NSException *e) {}
 }
 - (void)didMoveToWindow {
