@@ -123,7 +123,7 @@ static void MM5GSetStringArrayPref(NSString *key, NSArray<NSString *> *value) {
         NSMutableDictionary *d = [[NSDictionary dictionaryWithContentsOfFile:path] mutableCopy]
             ?: [NSMutableDictionary dictionary];
         d[key] = value;
-        if ([d writeToFile:path atomically:YES]) break;
+        [d writeToFile:path atomically:YES]; // 全路径都写,不只第一条
     }
 }
 
@@ -142,13 +142,14 @@ static NSArray<NSString *> *MM5GStringArrayFromDict(NSDictionary *d,
     return out;
 }
 static NSArray<NSString *> *MM5GAppLockProtectedApps(void) {
+    // 合并所有来源取并集:域里残留空数组/旧值时不再遮蔽文件里
+    // 新写的列表(长按启用后打开不验证实锤)。
+    NSMutableSet<NSString *> *all = [NSMutableSet set];
     CFPreferencesAppSynchronize(CFSTR("com.systembox"));
     id v = CFBridgingRelease(CFPreferencesCopyAppValue(
         (__bridge CFStringRef)kAppLockApps, CFSTR("com.systembox")));
     if ([v isKindOfClass:[NSArray class]])
-        return MM5GStringArrayFromDict(@{kAppLockApps: v}, kAppLockApps) ?: @[];
-    // 域里没有再看 com.systembox 文件本身(沙盒/CFPrefs 读不到时)。
-    NSString *rel = @"/var/mobile/Library/Preferences/com.systembox.plist";
+        [all addObjectsFromArray:MM5GStringArrayFromDict(@{kAppLockApps: v}, kAppLockApps) ?: @[]];
     NSMutableArray<NSString *> *roots = [NSMutableArray array];
     Dl_info info;
     if (dladdr((void *)MMInstallBatch5G, &info) && info.dli_fname) {
@@ -162,33 +163,21 @@ static NSArray<NSString *> *MM5GAppLockProtectedApps(void) {
                 [roots addObject:[image substringToIndex:slash.location]];
         }
     }
-    [roots addObject:@"/var/jb"];
-    [roots addObject:@""];
+    [roots addObject:@"/var/jb"]; [roots addObject:@""];
     for (NSString *root in roots) {
-        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:
-            [root stringByAppendingString:rel]];
-        NSArray<NSString *> *apps =
-            MM5GStringArrayFromDict(d, kAppLockApps);
-        if (apps) return apps;
+        for (NSString *rel in @[@"/var/mobile/Library/Preferences/com.systembox.plist",
+                                @"/var/mobile/Library/Preferences/com.p2kdev.applock.plist"]) {
+            NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:[root stringByAppendingString:rel]];
+            NSArray *a = MM5GStringArrayFromDict(d, kAppLockApps)
+                ?: MM5GStringArrayFromDict(d, @"protectedApps");
+            if (a) [all addObjectsFromArray:a];
+        }
     }
-    // 回退原版:先 CFPreferences 域,再原 plist 文件。
     CFPreferencesAppSynchronize(CFSTR("com.p2kdev.applock"));
-    v = CFBridgingRelease(CFPreferencesCopyAppValue(
-        CFSTR("protectedApps"), CFSTR("com.p2kdev.applock")));
+    v = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("protectedApps"), CFSTR("com.p2kdev.applock")));
     if ([v isKindOfClass:[NSArray class]])
-        return MM5GStringArrayFromDict(@{@"protectedApps": v},
-                                       @"protectedApps") ?: @[];
-    NSString *origRel =
-        @"/var/mobile/Library/Preferences/com.p2kdev.applock.plist";
-    for (NSString *root in roots) {
-        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:
-            [root stringByAppendingString:origRel]];
-        NSArray<NSString *> *apps =
-            MM5GStringArrayFromDict(d, @"protectedApps")
-            ?: MM5GStringArrayFromDict(d, kAppLockApps);
-        if (apps) return apps;
-    }
-    return @[];
+        [all addObjectsFromArray:MM5GStringArrayFromDict(@{@"protectedApps": v}, @"protectedApps") ?: @[]];
+    return all.allObjects;
 }
 
 #pragma mark - 1. BoardSwipe(UIKit 进程)
@@ -1004,6 +993,44 @@ static NSString *MM5GAppLockBundleIDFromTransaction(id transaction) {
         bid = MM5GString(app, @selector(bundleIdentifier))
             ?: MM5GString(entity, @selector(bundleIdentifier));
         if (bid.length) return bid;
+    }
+    // 兜底:遍历 transaction/request 的对象 ivar,找与受保护
+    // 列表相等的 bundle id 字符串(提取路径全空时拦截失效)。
+    NSArray<NSString *> *protectedApps = MM5GAppLockProtectedApps();
+    NSMutableArray *stack = [NSMutableArray array];
+    if (transaction) [stack addObject:transaction];
+    id req2 = MM5GMsg(transaction, @selector(transitionRequest));
+    if (req2) [stack addObject:req2];
+    NSMutableSet *seen = [NSMutableSet set];
+    NSUInteger budget = 200;
+    while (stack.count && budget--) {
+        id obj = stack.lastObject; [stack removeLastObject];
+        if (!obj || [seen containsObject:obj]) continue;
+        [seen addObject:obj];
+        if ([obj isKindOfClass:[NSString class]]) {
+            if ([protectedApps containsObject:obj]) return obj;
+            continue;
+        }
+        if ([obj isKindOfClass:[NSArray class]] || [obj isKindOfClass:[NSSet class]]) {
+            [stack addObjectsFromArray:[obj allObjects] ?: @[]]; continue;
+        }
+        NSString *bid2 = MM5GString(obj, @selector(bundleIdentifier));
+        if (bid2.length && [protectedApps containsObject:bid2]) return bid2;
+        Class cls = [obj class];
+        while (cls && cls != [NSObject class]) {
+            unsigned int count = 0;
+            Ivar *ivars = class_copyIvarList(cls, &count);
+            for (unsigned int i = 0; i < count; i++) {
+                const char *type = ivar_getTypeEncoding(ivars[i]);
+                if (!type || type[0] != '@') continue;
+                @try {
+                    id val = object_getIvar(obj, ivars[i]);
+                    if (val) [stack addObject:val];
+                } @catch (__unused NSException *e) {}
+            }
+            if (ivars) free(ivars);
+            cls = class_getSuperclass(cls);
+        }
     }
     return nil;
 }
