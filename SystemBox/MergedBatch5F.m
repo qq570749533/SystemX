@@ -1647,7 +1647,8 @@ static void FInstallZone(void) {
 static IMP gKbrcOrigSetRadius = NULL;
 static IMP gKbrcOrigHostLayout = NULL;
 static NSMutableDictionary *gKbrcLayoutOrigByClass = nil;
-static BOOL gKbrcHooksInstalled = NO;
+static BOOL gKbrcRadiusDone = NO; // 已装或 ABI 不符已判定,不重复试
+static BOOL gKbrcHostDone = NO;
 static NSHashTable *gKbrcHosts = nil; // weak,关开关时逐个恢复
 static const void *kKbrcGlassKey = &kKbrcGlassKey;
 static const void *kKbrcSavedBgKey = &kKbrcSavedBgKey;
@@ -1950,37 +1951,88 @@ static void FKbrcHostLayoutSubviews(id self, SEL _cmd) {
         }
     }
 }
+// hook 晚装时已显示的键盘不会再走 layoutSubviews,主动扫窗口
+// 里的 host 补一次布局(玻璃面板立即出现,不等下次弹键盘)。
+static void FKbrcScanHosts(void) {
+    if (!FOn(kFKbrc)) return;
+    Class hostClass = objc_getClass("UIInputSetHostView");
+    if (!hostClass) return;
+    NSMutableArray<UIView *> *stack = [NSMutableArray array];
+    UIApplication *app = [UIApplication sharedApplication];
+    for (UIWindow *window in app.windows) [stack addObject:window];
+    for (UIScene *scene in app.connectedScenes)
+        if ([scene isKindOfClass:[UIWindowScene class]])
+            for (UIWindow *window in ((UIWindowScene *)scene).windows)
+                if (![stack containsObject:window])
+                    [stack addObject:window];
+    NSUInteger visited = 0;
+    while (stack.count && visited < 4096) {
+        UIView *view = stack.lastObject;
+        [stack removeLastObject];
+        visited++;
+        if ([view isKindOfClass:hostClass]) FKbrcLayoutHost(view);
+        [stack addObjectsFromArray:view.subviews];
+    }
+}
 static void FInstallKbrc(void) {
     // 关开关主动 restore 全部已改 host(不等下次 layoutSubviews;
     // hooks 未装时 hosts 为空,同样安全)。
     if (!FOn(kFKbrc))
         for (UIView *host in [gKbrcHosts allObjects])
             FKbrcRestoreHost(host);
-    if (gKbrcHooksInstalled) return;
-    Class geometryClass = objc_getClass("UIKBRenderGeometry");
-    Class hostClass = objc_getClass("UIInputSetHostView");
-    if (!geometryClass || !hostClass) return; // 键盘类晚加载,靠重复调用补装
-    BOOL ok = YES;
-    if (geometryClass) {
-        SEL sel = NSSelectorFromString(@"setRoundRectRadius:");
-        // 完整签名校验:v@:d 逐 token 对上(返回/参数个数/类型),
-        // 不只看首字符或是否含 d。
-        if (FSignatureMatches(geometryClass, sel, @[@"v", @"d"]))
-            ok &= MMSwizzle(geometryClass, sel,
-                            (IMP)FKbrcSetRoundRectRadius,
-                            &gKbrcOrigSetRadius);
-        else
-            NSLog(@"[MM5F/KBRC] radius setter ABI mismatch; skipped.");
+    // 键盘类晚加载补装:宿主 ctor 后只重试 0.5/2/5s,首次弹
+    // 键盘晚于重试期时两类尚不存在,此后无人再调 install,
+    // KBRC 整段失效。原版两 hook 各自独立装、类不存在时
+    // dispatch_async 下一轮重试;旧合并版要求两类齐才装,
+    // 任一晚到都拖死另一个。现拆独立安装 + WillShow/DidShow
+    // 补装(同 OledKeyboard 模式),DidShow 再扫已显示 host。
+    static dispatch_once_t kbrcObserverOnce;
+    dispatch_once(&kbrcObserverOnce, ^{
+        NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+        [center addObserverForName:UIKeyboardWillShowNotification
+                            object:nil
+                             queue:[NSOperationQueue mainQueue]
+                        usingBlock:^(__unused NSNotification *note) {
+                            MMGateReload();
+                            FInstallKbrc();
+                        }];
+        [center addObserverForName:UIKeyboardDidShowNotification
+                            object:nil
+                             queue:[NSOperationQueue mainQueue]
+                        usingBlock:^(__unused NSNotification *note) {
+                            MMGateReload();
+                            FInstallKbrc();
+                            FKbrcScanHosts();
+                        }];
+    });
+    if (!gKbrcRadiusDone) {
+        Class geometryClass = objc_getClass("UIKBRenderGeometry");
+        if (geometryClass) {
+            SEL sel = NSSelectorFromString(@"setRoundRectRadius:");
+            // 完整签名校验:v@:d 逐 token 对上(返回/参数个数/类型),
+            // 不只看首字符或是否含 d。ABI 不符判定后不再重试,
+            // 防每次弹键盘刷日志;swizzle 失败则留待下次补装。
+            if (FSignatureMatches(geometryClass, sel, @[@"v", @"d"]))
+                gKbrcRadiusDone = MMSwizzle(geometryClass, sel,
+                                (IMP)FKbrcSetRoundRectRadius,
+                                &gKbrcOrigSetRadius);
+            else {
+                NSLog(@"[MM5F/KBRC] radius setter ABI mismatch; skipped.");
+                gKbrcRadiusDone = YES;
+            }
+        }
     }
-    if (hostClass &&
-        [hostClass isSubclassOfClass:[UIView class]] &&
-        FSignatureMatches(hostClass, @selector(layoutSubviews),
-                          @[@"v"])) {
-        ok &= MMSwizzle(hostClass, @selector(layoutSubviews),
-                        (IMP)FKbrcHostLayoutSubviews,
-                        &gKbrcOrigHostLayout);
+    if (!gKbrcHostDone) {
+        Class hostClass = objc_getClass("UIInputSetHostView");
+        if (hostClass &&
+            [hostClass isSubclassOfClass:[UIView class]] &&
+            FSignatureMatches(hostClass, @selector(layoutSubviews),
+                              @[@"v"]))
+            gKbrcHostDone = MMSwizzle(hostClass,
+                            @selector(layoutSubviews),
+                            (IMP)FKbrcHostLayoutSubviews,
+                            &gKbrcOrigHostLayout);
     }
-    gKbrcHooksInstalled = ok;
 }
 
 #pragma mark - 入口

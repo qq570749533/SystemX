@@ -19,6 +19,9 @@
 #import <objc/message.h>
 #import <dlfcn.h>
 #import <stdlib.h>
+#import <notify.h>
+#import <mach-o/dyld.h>
+#import <mach-o/loader.h>
 #import "MergedMore.h"
 
 void MMInstallBatch5A(void);
@@ -50,6 +53,76 @@ static BOOL B5ASwizzleOnce(Class cls, SEL sel, IMP imp, IMP *origOut,
     if (!MMSwizzle(cls, sel, imp, origOut)) return NO;
     *installedFlag = YES;
     return YES;
+}
+
+// 门控直读兜底:MMOnDefaultOff 走 reload 快照+缓存,mobiletimerd
+// 等进程读不到偏好文件/域时缓存会锁死默认关(闹钟在守护进程判
+// 定,注销后 notify state 丢失、快照缺键即恒关)。快照说关时再
+// 直读单键 notify state(2=开/1=显式关)与 CFPreferences 域显式
+// 值;显式关两路都发关,不会被兜底顶回开。直读节流 2s,防
+// setFrame 等热路径反复查域。
+static BOOL B5AGateOn(NSString *key) {
+    if (MMOnDefaultOff(key)) return YES;
+    static NSMutableDictionary<NSString *, NSNumber *> *cache;
+    static NSMutableDictionary<NSString *, NSNumber *> *stamps;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [NSMutableDictionary dictionary];
+        stamps = [NSMutableDictionary dictionary];
+    });
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    @synchronized (cache) {
+        NSNumber *stamp = stamps[key];
+        if (stamp && now - stamp.doubleValue < 2.0)
+            return cache[key].boolValue;
+        stamps[key] = @(now);
+    }
+    BOOL on = NO;
+    // token 静态持有不 cancel:cancel 掉最后一个注册会销毁已发布
+    // 的 notify state(与设置页/MMComputeGate 同一约定)。
+    static NSMutableDictionary<NSString *, NSNumber *> *tokens;
+    static dispatch_once_t tokenOnce;
+    dispatch_once(&tokenOnce, ^{
+        tokens = [NSMutableDictionary dictionary];
+    });
+    int token = -1;
+    @synchronized (tokens) {
+        NSNumber *saved = tokens[key];
+        if (saved) {
+            token = saved.intValue;
+        } else {
+            NSString *name =
+                [@"com.systembox.gate." stringByAppendingString:key];
+            if (notify_register_check(name.UTF8String, &token) !=
+                NOTIFY_STATUS_OK)
+                token = -1;
+            if (token != -1) tokens[key] = @(token);
+        }
+    }
+    if (token != -1) {
+        uint64_t state = 0;
+        if (notify_get_state(token, &state) == NOTIFY_STATUS_OK &&
+            state == 2)
+            on = YES;
+    }
+    if (!on) {
+        CFPreferencesAppSynchronize(CFSTR("com.systembox"));
+        CFPropertyListRef value = CFPreferencesCopyAppValue(
+            (__bridge CFStringRef)key, CFSTR("com.systembox"));
+        if (value) {
+            if (CFGetTypeID(value) == CFBooleanGetTypeID())
+                on = CFBooleanGetValue((CFBooleanRef)value);
+            else if (CFGetTypeID(value) == CFNumberGetTypeID()) {
+                int v = 0;
+                CFNumberGetValue((CFNumberRef)value, kCFNumberIntType,
+                                 &v);
+                on = v != 0;
+            }
+            CFRelease(value);
+        }
+    }
+    @synchronized (cache) { cache[key] = @(on); }
+    return on;
 }
 
 // 安全读 id 属性:返回类型确认为 '@' 才读,标量/结构体绝不当 id。
@@ -277,59 +350,138 @@ static void B5AInstallRandomPasscode(void) {
 // 原包 filter com.apple.springboard,无偏好,2 钩子:
 // SBFUserAuthenticationController _isTemporarilyBlocked /
 // _isPermanentlyBlocked 恒 NO(不调 orig)。关时走 orig。
+// 合并版失效点:只钩基类带下划线名,若实际实例是子类
+// (SBUserAuthenticationController)且子类覆写、或 iOS16.5 判定
+// 走公开名 isTemporarilyBlocked/isPermanentlyBlocked,基类钩子
+// 根本不进。补装:两类 x 两组名,方法存在才装;orig 按
+// (类,SEL) 查表,沿继承链找最近条目,关时精确走各自 orig。
 
-static IMP b5aOrigTempBlocked, b5aOrigPermBlocked;
-static BOOL b5aInstTempBlocked, b5aInstPermBlocked;
+typedef struct {
+    Class cls;
+    SEL sel;
+    IMP orig;
+    BOOL installed;
+} B5ABlockedEntry;
+static B5ABlockedEntry b5aBlockedEntries[8];
+static NSInteger b5aBlockedEntryCount;
 
-static BOOL B5ATempBlocked(id self, SEL _cmd) {
-    if (MMOnDefaultOff(kB5ANoMoreDisabled)) return NO;
-    return b5aOrigTempBlocked
-        ? ((BOOL (*)(id, SEL))b5aOrigTempBlocked)(self, _cmd) : NO;
+static BOOL B5ABlocked(id self, SEL _cmd) {
+    if (B5AGateOn(kB5ANoMoreDisabled)) return NO;
+    for (Class cls = object_getClass(self); cls;
+         cls = class_getSuperclass(cls))
+        for (NSInteger i = 0; i < b5aBlockedEntryCount; i++)
+            if (b5aBlockedEntries[i].cls == cls &&
+                b5aBlockedEntries[i].sel == _cmd &&
+                b5aBlockedEntries[i].orig)
+                return ((BOOL (*)(id, SEL))b5aBlockedEntries[i].orig)(
+                    self, _cmd);
+    return NO;
 }
-static BOOL B5APermBlocked(id self, SEL _cmd) {
-    if (MMOnDefaultOff(kB5ANoMoreDisabled)) return NO;
-    return b5aOrigPermBlocked
-        ? ((BOOL (*)(id, SEL))b5aOrigPermBlocked)(self, _cmd) : NO;
+
+static void B5AInstallBlockedOn(Class cls, SEL sel) {
+    if (!cls) return;
+    Method method = class_getInstanceMethod(cls, sel);
+    if (!method) return;
+    // 继承到已钩的基类实现:基类钩子已覆盖,再装会把 orig 记成
+    // B5ABlocked 自身,关时自递归。跳过,查表沿继承链命中基类。
+    if (method_getImplementation(method) == (IMP)B5ABlocked) return;
+    for (NSInteger i = 0; i < b5aBlockedEntryCount; i++)
+        if (b5aBlockedEntries[i].cls == cls &&
+            b5aBlockedEntries[i].sel == sel) {
+            if (!b5aBlockedEntries[i].installed)
+                b5aBlockedEntries[i].installed = B5ASwizzleOnce(
+                    cls, sel, (IMP)B5ABlocked,
+                    &b5aBlockedEntries[i].orig,
+                    &b5aBlockedEntries[i].installed);
+            return;
+        }
+    if (b5aBlockedEntryCount >= 8) return;
+    B5ABlockedEntry *entry =
+        &b5aBlockedEntries[b5aBlockedEntryCount++];
+    entry->cls = cls;
+    entry->sel = sel;
+    entry->installed = B5ASwizzleOnce(cls, sel, (IMP)B5ABlocked,
+                                      &entry->orig, &entry->installed);
 }
 
 static void B5AInstallNoMoreDisabled(void) {
-    Class cls = objc_getClass("SBFUserAuthenticationController");
-    if (!cls) return;
-    B5ASwizzleOnce(cls, NSSelectorFromString(@"_isTemporarilyBlocked"),
-                   (IMP)B5ATempBlocked, &b5aOrigTempBlocked,
-                   &b5aInstTempBlocked);
-    B5ASwizzleOnce(cls, NSSelectorFromString(@"_isPermanentlyBlocked"),
-                   (IMP)B5APermBlocked, &b5aOrigPermBlocked,
-                   &b5aInstPermBlocked);
+    for (NSString *name in @[@"SBFUserAuthenticationController",
+                             @"SBUserAuthenticationController"]) {
+        Class cls = objc_getClass(name.UTF8String);
+        if (!cls) continue;
+        for (NSString *selName in @[@"_isTemporarilyBlocked",
+                                    @"_isPermanentlyBlocked",
+                                    @"isTemporarilyBlocked",
+                                    @"isPermanentlyBlocked"])
+            B5AInstallBlockedOn(cls, NSSelectorFromString(selName));
+    }
 }
 
 #pragma mark - 4. NotiTapDelay
 // 原包 filter com.apple.springboard,无偏好,1 钩子:
 // NCNotificationShortLookView setFrame:(CGRect) orig 后,恰走五级
 // superview,该祖先的 class 与 SBNotificationBannerWindow 精确相等
-// (非 isKindOfClass)时 setUserInteractionEnabled:NO,0.5s 后主队列
-// 无条件 YES(强捕获 view,无 generation/不保存旧值,重复 setFrame
-// 各自排定时器)。照原包还原,不做全祖先链搜索。
+// 时 setUserInteractionEnabled:NO,0.5s 后主队列无条件 YES。
+// 合并版失效点:同批通知功能(多行/分组计数/精确时间等)改动
+// 横幅层级后恰五级不再命中横幅窗;且 setFrame 可能在入窗前
+// 调用。改全祖先链找横幅窗(精确类或其子类),并补
+// didMoveToWindow 触发;generation 防旧定时器在后续 setFrame
+// 续禁期间提前恢复(0.5s 从最后一次布局起算)。
 
-static IMP b5aOrigShortLookSetFrame;
-static BOOL b5aInstShortLookSetFrame;
+static IMP b5aOrigShortLookSetFrame, b5aOrigShortLookDidMoveToWindow;
+static BOOL b5aInstShortLookSetFrame, b5aInstShortLookDidMoveToWindow;
+static char kB5ANotiTapGenerationKey;
+
+static void B5ANotiTapDisableIfBanner(UIView *view) {
+    if (!B5AGateOn(kB5ANotiTapDelay)) return;
+    Class banner = objc_getClass("SBNotificationBannerWindow");
+    if (!banner) return;
+    BOOL inBanner = NO;
+    for (UIView *ancestor = view.superview; ancestor;
+         ancestor = ancestor.superview)
+        if ([ancestor isKindOfClass:banner]) {
+            inBanner = YES;
+            break;
+        }
+    if (!inBanner && view.window &&
+        [view.window isKindOfClass:banner])
+        inBanner = YES;
+    if (!inBanner) return;
+    // 照原版只禁 0.5s 不续期:setFrame 在横幅动画中反复调用,
+    // 每次续禁会让横幅长时间不可交互、系统自动消失被拖住。
+    static char kB5ANotiTapAtKey;
+    NSNumber *lastAt = objc_getAssociatedObject(view, &kB5ANotiTapAtKey);
+    double now = [NSDate timeIntervalSinceReferenceDate];
+    if (lastAt && now - lastAt.doubleValue < 0.5) return;
+    objc_setAssociatedObject(view, &kB5ANotiTapAtKey, @(now),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    view.userInteractionEnabled = NO;
+    NSNumber *generation =
+        objc_getAssociatedObject(view, &kB5ANotiTapGenerationKey);
+    NSInteger next = generation.integerValue + 1;
+    objc_setAssociatedObject(view, &kB5ANotiTapGenerationKey, @(next),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(0.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        NSNumber *current =
+            objc_getAssociatedObject(view, &kB5ANotiTapGenerationKey);
+        if (current.integerValue == next)
+            view.userInteractionEnabled = YES;
+    });
+}
 
 static void B5AShortLookSetFrame(UIView *self, SEL _cmd, CGRect frame) {
     if (b5aOrigShortLookSetFrame)
         ((void (*)(id, SEL, CGRect))b5aOrigShortLookSetFrame)(
             self, _cmd, frame);
-    if (!MMOnDefaultOff(kB5ANotiTapDelay)) return;
-    UIView *ancestor = self.superview.superview.superview.superview
-                           .superview; // 恰五级,nil 链自动短路
-    Class banner = objc_getClass("SBNotificationBannerWindow");
-    if (!banner || [ancestor class] != banner) return;
-    self.userInteractionEnabled = NO;
-    UIView *view = self; // 原包强捕获
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                 (int64_t)(0.5 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        view.userInteractionEnabled = YES;
-    });
+    B5ANotiTapDisableIfBanner(self);
+}
+static void B5AShortLookDidMoveToWindow(UIView *self, SEL _cmd) {
+    if (b5aOrigShortLookDidMoveToWindow)
+        ((void (*)(id, SEL))b5aOrigShortLookDidMoveToWindow)(self,
+                                                             _cmd);
+    if (self.window) B5ANotiTapDisableIfBanner(self);
 }
 
 static void B5AInstallNotiTapDelay(void) {
@@ -338,6 +490,10 @@ static void B5AInstallNotiTapDelay(void) {
     B5ASwizzleOnce(cls, @selector(setFrame:),
                    (IMP)B5AShortLookSetFrame,
                    &b5aOrigShortLookSetFrame, &b5aInstShortLookSetFrame);
+    B5ASwizzleOnce(cls, @selector(didMoveToWindow),
+                   (IMP)B5AShortLookDidMoveToWindow,
+                   &b5aOrigShortLookDidMoveToWindow,
+                   &b5aInstShortLookDidMoveToWindow);
 }
 
 #pragma mark - 5. AlarmVibrate
@@ -372,7 +528,7 @@ static id B5ASanitize(id self, SEL _cmd, id identifier,
     return result;
 }
 static BOOL B5AShouldVibrateOnRing(id self, SEL _cmd) {
-    if (!MMOnDefaultOff(kB5AAlarmVibrate)) {
+    if (!B5AGateOn(kB5AAlarmVibrate)) {
         b5aAlarmType13 = NO;
     } else if (b5aAlarmType13) {
         return YES; // 不清旗
@@ -382,7 +538,7 @@ static BOOL B5AShouldVibrateOnRing(id self, SEL _cmd) {
         : NO;
 }
 static BOOL B5AShouldVibrateForSwitch(id self, SEL _cmd) {
-    BOOL forced = MMOnDefaultOff(kB5AAlarmVibrate) && b5aAlarmType13;
+    BOOL forced = B5AGateOn(kB5AAlarmVibrate) && b5aAlarmType13;
     b5aAlarmType13 = NO;
     if (forced) return YES;
     return b5aOrigShouldVibrateForSwitch
@@ -437,22 +593,54 @@ static IMP b5aOrigPrototypeModuleSize, b5aOrigSensorAttributions;
 static BOOL b5aInstModuleInstances, b5aInstEnabledModuleInstances;
 static BOOL b5aInstPrototypeModuleSize, b5aInstSensorAttributions;
 
+static BOOL B5AIsAVName(NSString *name) {
+    return [name isEqualToString:@"RPCCAudioSettingsModule"] ||
+           [name isEqualToString:@"RPCCVideoSettingsModule"] ||
+           [name isEqualToString:@"RPVideoEffectsModule"];
+}
 static BOOL B5AIsAVModuleItem(id item) {
     if (!item) return NO;
     @try {
+        // 原包唯一路径:[item module] 类名精确匹配。
         id module = B5AProp(item, @"module");
-        if (!module) return NO;
-        NSString *name = NSStringFromClass([module class]);
-        return [name isEqualToString:@"RPCCAudioSettingsModule"] ||
-               [name isEqualToString:@"RPCCVideoSettingsModule"] ||
-               [name isEqualToString:@"RPVideoEffectsModule"];
+        if (module && B5AIsAVName(NSStringFromClass([module class])))
+            return YES;
+        // 合并版兜底:prototypeModuleSize 的 self 可能是 module
+        // 本身(无 module 属性),或 iOS16.5 module 类名/实例
+        // 标识与原包预期不一致时原路径恒 NO。补自身类名与
+        // identifier/moduleIdentifier 精确/包含判定,只在开关
+        // 开时参与过滤,误伤面限于 AV 命名模块。
+        if (B5AIsAVName(NSStringFromClass([item class]))) return YES;
+        for (NSString *key in @[@"moduleIdentifier", @"identifier"]) {
+            id identifier = B5AProp(item, key);
+            if (![identifier isKindOfClass:[NSString class]]) continue;
+            if (B5AIsAVName(identifier) ||
+                [identifier containsString:@"AudioSettingsModule"] ||
+                [identifier containsString:@"VideoSettingsModule"] ||
+                [identifier containsString:@"VideoEffectsModule"])
+                return YES;
+        }
+        if (module) {
+            for (NSString *key in @[@"moduleIdentifier",
+                                    @"identifier"]) {
+                id identifier = B5AProp(module, key);
+                if ([identifier isKindOfClass:[NSString class]] &&
+                    ([identifier
+                         containsString:@"AudioSettingsModule"] ||
+                     [identifier
+                         containsString:@"VideoSettingsModule"] ||
+                     [identifier containsString:@"VideoEffectsModule"]))
+                    return YES;
+            }
+        }
+        return NO;
     } @catch (__unused NSException *e) {
         return NO;
     }
 }
 
 static id B5AFilterModuleInstances(id result) {
-    if (!MMOnDefaultOff(kB5AHideAVControls)) return result;
+    if (!B5AGateOn(kB5AHideAVControls)) return result;
     if (![result isKindOfClass:[NSArray class]]) return result;
     NSMutableArray *filtered =
         [NSMutableArray arrayWithCapacity:[result count]];
@@ -474,7 +662,7 @@ static id B5AEnabledModuleInstances(id self, SEL _cmd) {
 
 static B5AModuleSize B5APrototypeModuleSize(id self, SEL _cmd) {
     B5AModuleSize zero = {0, 0};
-    if (MMOnDefaultOff(kB5AHideAVControls) && B5AIsAVModuleItem(self))
+    if (B5AGateOn(kB5AHideAVControls) && B5AIsAVModuleItem(self))
         return zero;
     if (b5aOrigPrototypeModuleSize)
         return ((B5AModuleSize (*)(id, SEL))
@@ -483,7 +671,7 @@ static B5AModuleSize B5APrototypeModuleSize(id self, SEL _cmd) {
 }
 
 static void B5ASensorAttributionsChanged(id self, SEL _cmd, void *arg) {
-    if (MMOnDefaultOff(kB5AHideAVControls)) return; // 原包空实现
+    if (B5AGateOn(kB5AHideAVControls)) return; // 原包空实现
     if (b5aOrigSensorAttributions)
         ((void (*)(id, SEL, void *))b5aOrigSensorAttributions)(
             self, _cmd, arg);
@@ -519,9 +707,40 @@ static void B5AInstallHideAVControls(void) {
 
 #pragma mark - 入口
 
+// 四功能关键钩子是否已装齐(晚加载补装的停条件)。
+static BOOL B5AFourFeaturesInstalled(void) {
+    if (B5AIsMobileTimerd())
+        return b5aInstSanitize && b5aInstShouldVibrateOnRing &&
+               b5aInstShouldVibrateForSwitch;
+    if (!B5AIsSpringBoard()) return YES;
+    return b5aBlockedEntryCount > 0 && b5aInstShortLookSetFrame &&
+           b5aInstSanitize && b5aInstModuleInstances &&
+           b5aInstEnabledModuleInstances &&
+           b5aInstPrototypeModuleSize && b5aInstSensorAttributions;
+}
+
+// dyld 新镜像加载回调:原包靠 filter bundle
+// (ControlCenterUI/ReplayKit 等)在类所在框架加载时注入,
+// ctor 时类必在;合并宿主 plist 无这些 bundle,ctor+15s 重试
+// 窗口外首次打开控制中心/闹钟才加载框架时钩子永远缺席。
+// add-image 回调在 dyld 锁内,只投递主队列合并重装。
+static void B5ADyldAddImage(const struct mach_header *header,
+                            intptr_t slide) {
+    (void)header;
+    (void)slide;
+    if (B5AFourFeaturesInstalled()) return;
+    static volatile int32_t scheduled;
+    if (!__sync_bool_compare_and_swap(&scheduled, 0, 1)) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        scheduled = 0;
+        MMInstallBatch5A();
+    });
+}
+
 // 幂等;私有类晚加载补装:首次调用后自排重试(0.5/2/5/15s)+
-// NSBundleDidLoadNotification 触发重装,每 hook installed 旗保证
-// 不重复 swizzle、不打断 orig 链。无 ctor,不建 UIKit 对象。
+// NSBundleDidLoadNotification + dyld add-image 触发重装,每
+// hook installed 旗保证不重复 swizzle、不打断 orig 链。
+// 无 ctor,不建 UIKit 对象。
 void MMInstallBatch5A(void) {
     if (B5AIsSpringBoard()) {
         B5AInstallSwipeClear();
@@ -537,6 +756,7 @@ void MMInstallBatch5A(void) {
     }
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        _dyld_register_func_for_add_image(B5ADyldAddImage);
         [[NSNotificationCenter defaultCenter]
             addObserverForName:NSBundleDidLoadNotification object:nil
                          queue:[NSOperationQueue mainQueue]

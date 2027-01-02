@@ -17,7 +17,7 @@
 #pragma mark - 门控(文件直读为准,notify gate 兜底)
 static NSArray<NSString *> *MTKeys(void) {
     return @[@"appStoreAdEnabled", @"noCShareEnabled", @"batmanEnabled",
-             @"filesBrowsingOnlyEnabled", @"rippleEnabled", @"silkCursorEnabled",
+             @"filesBrowsingOnlyEnabled", @"silkCursorEnabled",
              @"lensLockEnabled", @"alarmSearchEnabled", @"hideUpdateEraseEnabled",
              @"recordAnywhereEnabled"];
 }

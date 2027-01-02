@@ -190,10 +190,14 @@ static UIColor *HIndDynamicColor(NSInteger type) {
 static double HIndSize(void) { return 3.0; }
 static double HIndSpacing(void) { return 9.0; }
 static double HIndOffsetX(void) {
-    return HNum(@"indicatorsOffsetX", -350.0);
+    // 原版公式 cx=-宽/2+center.x+spacing*倍数,offset 缺省 0。
+    // 旧固化 -350 把圆点移出屏外(真机无效),精确命中时按 0。
+    double v = HNum(@"indicatorsOffsetX", 0.0);
+    return v == -350.0 ? 0.0 : v;
 }
 static double HIndOffsetY(void) {
-    return HNum(@"indicatorsOffsetY", -25.0);
+    double v = HNum(@"indicatorsOffsetY", 0.0);
+    return v == -25.0 ? 0.0 : v;
 }
 // 自定义顺序:com.systembox 域 indicatorsCustomOrder 数组优先,
 // 缺键/非法用固化顺序。

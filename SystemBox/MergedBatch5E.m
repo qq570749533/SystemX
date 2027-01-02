@@ -578,17 +578,33 @@ static void MM5EInstallHideSerial(void) {
 //   AFUISiriSAEEffectsViewController _beginAnimatingEdgeLight/
 //     viewDidAppear:原生 SAE 边缘光接管,dismiss 自绘层;
 //     viewDidDisappear 清 SAE 标记。
-// 边缘层:Metal 全屏 shader(运行时编译 MSL,dlopen Metal,
-// 不硬链),弹簧系统 flame/on/volume/glow/energy/lightness +
-// 33 seeds 角向噪声 + 色相轮转,对齐 LSNewSiriView 物理字段;
-// 原 metallib/EdgeNoise.r8 资源不随 SystemX 交付,shader 为
-// 同构重写(近似项见报告)。Metal 不可用时降级为圆角描边发光。
+// 边缘层:优先原版素材 NewSiri.metallib(LSNewSiriVertex+
+// LSNewSiriCompatibleFragment)+ EdgeNoise.r8(80x80x40 R8
+// 3D 噪声纹理,原版同尺寸/格式校验),uniform 按原版
+// drawFrame 填充(geometry/edge/layout/contour,绑定序号
+// 同原版 display pass:noise=tex0,color=tex1,contour=tex2,
+// fragment buffer edge=0/layout=2/contour=3);color 纹理
+// 以 1x1 白近似原版 LSColorField 多光源 pass(近似项)。
+// 素材随包 layout/Library/Application Support/
+// SystemBox.bundle/*.b64(base64,运行时解码;亦认同目录
+// 明文与原版 LiquidSiri.bundle 路径)。素材缺失降级运行时
+// 编译同构 shader,Metal 不可用降级圆角描边发光。
+// 层级对齐原版:边缘层 frame=window.bounds 并 addSubview
+// 到 window(非 blur VC 的 view);SAE 抑制对齐原版 c5dc:
+// 仅 iOS>=18 且 _supportsSAE 且 systemLightView 在窗可见
+// alpha>0 且 SAE view 可见时才 dismiss 自绘层(iOS16.5
+// 永不抑制,原版同);orb mask 原版 flag 默认恢复原生
+// mask,仅 SAE 消失后才换空白 mask。
 // siriAI 玻璃球/LIVE_EDITOR/响应卡片未移植(单开关无 effect
 // 选择,报告列近似)。
 
 static BOOL MM5ELSOn(void) { return MMOnDefaultOff(@"liquidSiriEnabled"); }
 static float mm5eLSPower;
-static BOOL mm5eLSSAEActive;
+// 原版全局 flag(0x56388):LSNativeNewSiriAvailable 恒 YES
+// 置位,SAE 真活跃 dismiss 置位,SAE didDisappear 清零;
+// orb layout flag=YES 恢复原生 mask,=NO 才换空白 mask。
+static BOOL mm5eLSRestoreOrbMask = YES;
+static __weak UIViewController *mm5eLSSAEViewController;
 static __weak UIView *mm5eLSFlamesView;
 static NSHashTable *mm5eLSEdgeViews;
 static NSHashTable *mm5eLSOrbs;
@@ -610,6 +626,54 @@ static void MM5ESpringStep(MM5ESpring *s, float dt, float stiffness,
 - (void)dismissAnimated:(BOOL)animated;
 @end
 
+// float -> IEEE half 位模式(uniform 中 half 字段填充)
+static uint16_t MM5EHalfBits(float v) {
+    uint32_t x;
+    memcpy(&x, &v, 4);
+    uint32_t sign = (x >> 16) & 0x8000;
+    int exp = (int)((x >> 23) & 0xff) - 112;
+    uint32_t frac = x & 0x7fffff;
+    if (exp >= 31) return (uint16_t)(sign | 0x7c00);
+    if (exp <= 0) {
+        if (exp < -10) return (uint16_t)sign;
+        frac |= 0x800000;
+        uint32_t shift = (uint32_t)(14 - exp);
+        uint32_t halfFrac = frac >> shift;
+        if ((frac >> (shift - 1)) & 1) halfFrac++;
+        return (uint16_t)(sign | halfFrac);
+    }
+    if (frac & 0x1000) {
+        frac += 0x2000;
+        if (frac & 0x800000) { frac = 0; exp++; }
+    }
+    return (uint16_t)(sign | ((uint32_t)exp << 10) | (frac >> 13));
+}
+// 素材读取:SystemBox.bundle 明文/.b64 优先,原版
+// LiquidSiri.bundle 明文兜底;路径经 jbroot 候选解析。
+static NSData *MM5ELSAssetData(NSString *name) {
+    NSArray<NSString *> *dirs = @[
+        @"/Library/Application Support/SystemBox.bundle/",
+        @"/Library/Application Support/LiquidSiri.bundle/"];
+    for (NSString *dir in dirs) {
+        for (NSString *suffix in @[@"", @".b64"]) {
+            NSString *posix = [dir stringByAppendingString:
+                [name stringByAppendingString:suffix]];
+            NSString *path = MM5EExistingPath(posix);
+            if (!path) continue;
+            NSData *data = [NSData dataWithContentsOfFile:path];
+            if (!data.length) continue;
+            if (!suffix.length) return data;
+            NSString *b64 = [[NSString alloc]
+                initWithData:data encoding:NSUTF8StringEncoding];
+            NSData *decoded = [[NSData alloc]
+                initWithBase64EncodedString:b64
+                options:NSDataBase64DecodingIgnoreUnknownCharacters];
+            if (decoded.length) return decoded;
+        }
+    }
+    return nil;
+}
+
 @implementation MM5ELiquidSiriEdgeView {
     CADisplayLink *_link;
     NSTimeInterval _lastTime;
@@ -622,6 +686,9 @@ static void MM5ESpringStep(MM5ESpring *s, float dt, float stiffness,
     // Metal(全部 id 动态消息,不硬链 Metal.framework)
     id _device, _queue, _pipeline, _metalLayer;
     BOOL _metalReady;
+    // 原版素材管线(metallib+噪声纹理),就绪时优先于自绘 shader
+    id _assetPipeline, _noiseTexture, _contourTexture, _colorTexture;
+    BOOL _assetReady;
     CALayer *_fallbackLayer;
 }
 - (BOOL)animating { return _animating; }
@@ -653,6 +720,129 @@ static void MM5ESpringStep(MM5ESpring *s, float dt, float stiffness,
     _fallbackLayer.shadowOffset = CGSizeZero;
     [self.layer addSublayer:_fallbackLayer];
 }
+// 原版素材管线:metallib + EdgeNoise 3D 纹理 + contour/
+// color 1x1 纹理,任一失败返回 NO 走自绘 shader 降级。
+- (BOOL)setupAssetPipeline {
+    @try {
+        NSData *libData = MM5ELSAssetData(@"NewSiri.metallib");
+        NSData *noiseData = MM5ELSAssetData(@"EdgeNoise.r8");
+        // 原版校验:噪声长度须恰 256000(80*80*40)
+        if (!libData.length || noiseData.length != 256000)
+            return NO;
+        typedef void *(*DispatchDataCreateFn)(const void *, size_t,
+                                              void *, void *);
+        DispatchDataCreateFn dataCreate =
+            (DispatchDataCreateFn)dlsym(RTLD_DEFAULT,
+                                        "dispatch_data_create");
+        if (!dataCreate) return NO;
+        void *dispatchData = dataCreate(libData.bytes,
+                                        libData.length, NULL, NULL);
+        if (!dispatchData) return NO;
+        SEL libSel = NSSelectorFromString(@"newLibraryWithData:error:");
+        if (![_device respondsToSelector:libSel]) return NO;
+        NSError *err = nil;
+        id library = ((id (*)(id, SEL, void *, NSError **))
+            objc_msgSend)(_device, libSel, dispatchData, &err);
+        if (!library) return NO;
+        id vfn = MM5EMsgObj(library,
+            NSSelectorFromString(@"newFunctionWithName:"),
+            @"LSNewSiriVertex");
+        id ffn = MM5EMsgObj(library,
+            NSSelectorFromString(@"newFunctionWithName:"),
+            @"LSNewSiriCompatibleFragment");
+        Class descCls = objc_getClass("MTLRenderPipelineDescriptor");
+        Class texDescCls = objc_getClass("MTLTextureDescriptor");
+        if (!vfn || !ffn || !descCls || !texDescCls) return NO;
+        id desc = [[descCls alloc] init];
+        ((void (*)(id, SEL, id))objc_msgSend)(desc,
+            NSSelectorFromString(@"setVertexFunction:"), vfn);
+        ((void (*)(id, SEL, id))objc_msgSend)(desc,
+            NSSelectorFromString(@"setFragmentFunction:"), ffn);
+        id attachments = MM5EMsg(desc,
+            NSSelectorFromString(@"colorAttachments"));
+        id att0 = ((id (*)(id, SEL, NSUInteger))objc_msgSend)(
+            attachments, @selector(objectAtIndexedSubscript:), 0);
+        if (!att0) return NO;
+        // MTLPixelFormatBGRA8Unorm = 80(原版 Compatible 管线同)
+        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(att0,
+            NSSelectorFromString(@"setPixelFormat:"), 80);
+        SEL pipeSel = NSSelectorFromString(
+            @"newRenderPipelineStateWithDescriptor:error:");
+        if (![_device respondsToSelector:pipeSel]) return NO;
+        err = nil;
+        id pipeline = ((id (*)(id, SEL, id, NSError **))objc_msgSend)
+            (_device, pipeSel, desc, &err);
+        if (!pipeline) return NO;
+        // 噪声纹理:3D 80x80x40 R8Unorm(10),原版同
+        id noiseDesc = [[texDescCls alloc] init];
+        struct { const char *sel; NSUInteger value; } noiseProps[] = {
+            {"setTextureType:", 7}, {"setWidth:", 80},
+            {"setHeight:", 80}, {"setDepth:", 40},
+            {"setPixelFormat:", 10}, {"setStorageMode:", 0},
+            {"setUsage:", 1},
+        };
+        for (NSUInteger i = 0;
+             i < sizeof(noiseProps) / sizeof(noiseProps[0]); i++)
+            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(noiseDesc,
+                NSSelectorFromString(@(noiseProps[i].sel)),
+                noiseProps[i].value);
+        id noiseTex = MM5EMsgObj(_device,
+            NSSelectorFromString(@"newTextureWithDescriptor:"),
+            noiseDesc);
+        if (!noiseTex) return NO;
+        struct { NSUInteger ox, oy, oz, sx, sy, sz; } region =
+            {0, 0, 0, 80, 80, 40};
+        ((void (*)(id, SEL, typeof(region), NSUInteger, NSUInteger,
+                   const void *, NSUInteger, NSUInteger))objc_msgSend)
+            (noiseTex, NSSelectorFromString(
+                @"replaceRegion:mipmapLevel:slice:withBytes:"
+                 "bytesPerRow:bytesPerImage:"),
+             region, 0, 0, noiseData.bytes, 80, 6400);
+        // contour/color 1x1 纹理(contour=R32Float 55 值 1,
+        // 原版 fallback 同;color=RGBA16Float 115 白,近似
+        // 原版 LSColorField pass)
+        id (^makeTex)(NSUInteger, const void *, NSUInteger) =
+            ^id(NSUInteger format, const void *bytes,
+                NSUInteger bytesPerRow) {
+            SEL sel = NSSelectorFromString(
+                @"texture2DDescriptorWithPixelFormat:width:height:"
+                 "mipmapped:");
+            if (![texDescCls respondsToSelector:sel]) return nil;
+            id texDesc = ((id (*)(id, SEL, NSUInteger, NSUInteger,
+                                  NSUInteger, BOOL))objc_msgSend)
+                (texDescCls, sel, format, 1, 1, NO);
+            if (!texDesc) return nil;
+            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(texDesc,
+                NSSelectorFromString(@"setStorageMode:"), 0);
+            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(texDesc,
+                NSSelectorFromString(@"setUsage:"), 1);
+            id tex = MM5EMsgObj(_device,
+                NSSelectorFromString(@"newTextureWithDescriptor:"),
+                texDesc);
+            if (!tex) return nil;
+            struct { NSUInteger ox, oy, oz, sx, sy, sz; } r =
+                {0, 0, 0, 1, 1, 1};
+            ((void (*)(id, SEL, typeof(r), NSUInteger, const void *,
+                       NSUInteger))objc_msgSend)
+                (tex, NSSelectorFromString(
+                    @"replaceRegion:mipmapLevel:withBytes:"
+                     "bytesPerRow:"),
+                 r, 0, bytes, bytesPerRow);
+            return tex;
+        };
+        float contourValue = 1.0f;
+        id contourTex = makeTex(55, &contourValue, 4);
+        uint16_t white[4] = {0x3c00, 0x3c00, 0x3c00, 0x3c00};
+        id colorTex = makeTex(115, white, 8);
+        if (!contourTex || !colorTex) return NO;
+        _assetPipeline = pipeline;
+        _noiseTexture = noiseTex;
+        _contourTexture = contourTex;
+        _colorTexture = colorTex;
+        _assetReady = YES;
+        return YES;
+    } @catch (NSException *e) { return NO; }
+}
 - (void)setupMetal {
     @try {
         dlopen("/System/Library/Frameworks/Metal.framework/Metal",
@@ -667,6 +857,20 @@ static void MM5ESpringStep(MM5ESpring *s, float dt, float stiffness,
         _queue = MM5EMsg(_device,
             NSSelectorFromString(@"newCommandQueue"));
         if (!_queue) return;
+        if ([self setupAssetPipeline]) {
+            _metalLayer = [layerCls layer];
+            ((void (*)(id, SEL, id))objc_msgSend)(_metalLayer,
+                NSSelectorFromString(@"setDevice:"), _device);
+            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(_metalLayer,
+                NSSelectorFromString(@"setPixelFormat:"), 80);
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(_metalLayer,
+                NSSelectorFromString(@"setFramebufferOnly:"), YES);
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(_metalLayer,
+                NSSelectorFromString(@"setOpaque:"), NO);
+            [self.layer addSublayer:_metalLayer];
+            _metalReady = YES;
+            return;
+        }
         static NSString *const kShader =
             @"#include <metal_stdlib>\n"
             @"using namespace metal;\n"
@@ -881,12 +1085,147 @@ static void MM5ESpringStep(MM5ESpring *s, float dt, float stiffness,
     MM5ESpringStep(&_energy, dt, 70, 12);
     MM5ESpringStep(&_lightness, dt, 60, 12);
     _rotation += dt * (0.01f + 0.05f * _energy.value);
-    if (_metalReady) [self drawMetal];
+    if (_assetReady) [self drawAssetMetal];
+    else if (_metalReady) [self drawMetal];
     else if (_fallbackLayer) {
         float a = _on.value * (0.45f + 0.55f * _volume.value);
         _fallbackLayer.opacity = fminf(fmaxf(a, 0), 1);
         _fallbackLayer.shadowRadius = 12 + 22 * _energy.value;
     }
+}
+// 原版素材每帧绘制:uniform 布局/常量/绑定序号照原版
+// drawFrame 反汇编(geometry 0x30,edge 0x18,layout 0x20,
+// contour 4;tex noise0/color1/contour2,buffer edge0/
+// layout2/contour3),物理量以合并弹簧近似原版 physics。
+- (void)drawAssetMetal {
+    @try {
+        id drawable = MM5EMsg(_metalLayer,
+            NSSelectorFromString(@"nextDrawable"));
+        if (!drawable) return;
+        id texture = MM5EMsg(drawable,
+            NSSelectorFromString(@"texture"));
+        Class passCls = objc_getClass("MTLRenderPassDescriptor");
+        if (!texture || !passCls) return;
+        id pass = MM5EMsg(passCls,
+            NSSelectorFromString(@"renderPassDescriptor"));
+        id attachments = MM5EMsg(pass,
+            NSSelectorFromString(@"colorAttachments"));
+        id att0 = ((id (*)(id, SEL, NSUInteger))objc_msgSend)(
+            attachments, @selector(objectAtIndexedSubscript:), 0);
+        if (!att0) return;
+        ((void (*)(id, SEL, id))objc_msgSend)(att0,
+            NSSelectorFromString(@"setTexture:"), texture);
+        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(att0,
+            NSSelectorFromString(@"setLoadAction:"), 2);
+        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(att0,
+            NSSelectorFromString(@"setStoreAction:"), 1);
+        typedef struct { double r, g, b, a; } MM5EClearColor;
+        ((void (*)(id, SEL, MM5EClearColor))objc_msgSend)(att0,
+            NSSelectorFromString(@"setClearColor:"),
+            (MM5EClearColor){0, 0, 0, 0});
+        id buffer = MM5EMsg(_queue,
+            NSSelectorFromString(@"commandBuffer"));
+        id encoder = MM5EMsgObj(buffer,
+            NSSelectorFromString(@"renderCommandEncoderWithDescriptor:"),
+            pass);
+        if (!buffer || !encoder) return;
+        ((void (*)(id, SEL, id))objc_msgSend)(encoder,
+            NSSelectorFromString(@"setRenderPipelineState:"),
+            _assetPipeline);
+        CGFloat scale = self.window.screen.scale
+            ?: UIScreen.mainScreen.scale;
+        float w = (float)(self.bounds.size.width * scale);
+        float h = (float)(self.bounds.size.height * scale);
+        float maxDim = fmaxf(fmaxf(w, h), 1);
+        // LSNewSiriGeometry: scale=size/max*1.5, offset=0,
+        // noiseScale=size/max*0.5, noiseOffset 随时间轮转
+        struct {
+            float scaleX, scaleY, offsetX, offsetY;
+            float noiseScaleX, noiseScaleY, pad0, pad1;
+            float noiseOffsetX, noiseOffsetY, noiseOffsetZ, pad2;
+        } geometry;
+        memset(&geometry, 0, sizeof(geometry));
+        geometry.scaleX = w / maxDim * 1.5f;
+        geometry.scaleY = h / maxDim * 1.5f;
+        geometry.noiseScaleX = w / maxDim * 0.5f;
+        geometry.noiseScaleY = h / maxDim * 0.5f;
+        geometry.noiseOffsetX = fmodf((float)_elapsed * 0.03f, 1);
+        geometry.noiseOffsetY = fmodf((float)_elapsed * 0.021f, 1);
+        geometry.noiseOffsetZ = fmodf((float)_elapsed * 0.017f +
+                                      _rotation, 1);
+        // LSEdgeUniforms: burstCenter(0.75,-0.175) 原版常量,
+        // directionRadius=100, falloffScale=pow(energy,0.3)*0.9,
+        // time=min(elapsed,10), noiseRotation, opacity
+        struct {
+            float burstX, burstY;
+            uint16_t directionX, directionY;
+            uint16_t directionRadius, falloffScale;
+            uint16_t time, noiseRotation, opacity, pad;
+        } edge;
+        memset(&edge, 0, sizeof(edge));
+        edge.burstX = 0.75f;
+        edge.burstY = -0.175f;
+        edge.directionRadius = MM5EHalfBits(100);
+        edge.falloffScale = MM5EHalfBits(
+            powf(fmaxf(_energy.value, 0.001f), 0.3f) * 0.9f *
+            (0.35f + 0.65f * _on.value));
+        edge.time = MM5EHalfBits(fminf((float)_elapsed, 10));
+        edge.noiseRotation = MM5EHalfBits(_rotation * 6.28318f);
+        edge.opacity = MM5EHalfBits(fminf(fmaxf(
+            _on.value * _glow.value *
+            (0.45f + 0.55f * _volume.value), 0), 1));
+        // LSEdgeLayout: resolution, yxRatio, screenRadiusRatio
+        // =max(corner,5)*2/height, falloffCoefficient=1,
+        // flameScale=1, burstOpacity=1, contrast=0
+        struct {
+            float resX, resY, yxRatio, screenRadiusRatio;
+            uint16_t pad0, pad1, falloffCoefficient, flameScale;
+            uint16_t burstOpacity, contrast, pad2, pad3;
+        } layout;
+        memset(&layout, 0, sizeof(layout));
+        layout.resX = w;
+        layout.resY = h;
+        layout.yxRatio = h / fmaxf(w, 1);
+        layout.screenRadiusRatio =
+            fmaxf((float)self.layer.cornerRadius * scale, 5) * 2 /
+            fmaxf(h, 1);
+        layout.falloffCoefficient = MM5EHalfBits(1);
+        layout.flameScale = MM5EHalfBits(1);
+        layout.burstOpacity = MM5EHalfBits(1);
+        uint32_t contourEnabled = 0;
+        SEL vBytes = NSSelectorFromString(
+            @"setVertexBytes:length:atIndex:");
+        SEL fBytes = NSSelectorFromString(
+            @"setFragmentBytes:length:atIndex:");
+        SEL fTex = NSSelectorFromString(@"setFragmentTexture:atIndex:");
+        ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))
+            objc_msgSend)(encoder, vBytes, &geometry,
+                          sizeof(geometry), 0);
+        ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))
+            objc_msgSend)(encoder, fBytes, &edge, sizeof(edge), 0);
+        ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))
+            objc_msgSend)(encoder, fBytes, &layout,
+                          sizeof(layout), 2);
+        ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))
+            objc_msgSend)(encoder, fBytes, &contourEnabled, 4, 3);
+        ((void (*)(id, SEL, id, NSUInteger))objc_msgSend)(
+            encoder, fTex, _noiseTexture, 0);
+        ((void (*)(id, SEL, id, NSUInteger))objc_msgSend)(
+            encoder, fTex, _colorTexture, 1);
+        ((void (*)(id, SEL, id, NSUInteger))objc_msgSend)(
+            encoder, fTex, _contourTexture, 2);
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))
+            objc_msgSend)(encoder,
+            NSSelectorFromString(
+                @"drawPrimitives:vertexStart:vertexCount:"),
+            3, 0, 3);
+        ((void (*)(id, SEL))objc_msgSend)(encoder,
+            NSSelectorFromString(@"endEncoding"));
+        ((void (*)(id, SEL, id))objc_msgSend)(buffer,
+            NSSelectorFromString(@"presentDrawable:"), drawable);
+        ((void (*)(id, SEL))objc_msgSend)(buffer,
+            NSSelectorFromString(@"commit"));
+    } @catch (NSException *e) {}
 }
 - (void)drawMetal {
     @try {
@@ -994,12 +1333,40 @@ static void MM5ELSDismissAllEdges(void) {
     for (UIView *orb in [mm5eLSOrbs allObjects])
         MM5ELSRestoreOrbMask(orb);
 }
+// 原版 c5dc SAE 真活跃判定:iOS>=18、isViewLoaded、
+// _supportsSAE(有则须真)、systemLightView 在窗/未隐藏/
+// alpha>0、SAE view 在窗/未隐藏/alpha>0,全满足才算
+// 原生边缘光接管;iOS16.5 恒 NO(原版同)。
+static BOOL MM5ELSSAEActuallyActive(id vc) {
+    if (![vc isKindOfClass:[UIViewController class]]) return NO;
+    NSOperatingSystemVersion version =
+        [NSProcessInfo processInfo].operatingSystemVersion;
+    if (version.majorVersion < 18) return NO;
+    UIViewController *sae = vc;
+    if (!sae.isViewLoaded) return NO;
+    SEL supportsSel = NSSelectorFromString(@"_supportsSAE");
+    if ([sae respondsToSelector:supportsSel] &&
+        MM5EReturnsBool(sae, supportsSel) &&
+        !MM5EMsgBool(sae, supportsSel))
+        return NO;
+    SEL lightSel = NSSelectorFromString(@"systemLightView");
+    if (![sae respondsToSelector:lightSel]) return NO;
+    id light = MM5EMsg(sae, lightSel);
+    if (![light isKindOfClass:[UIView class]]) return NO;
+    UIView *lightView = light;
+    if (!lightView.window || lightView.hidden ||
+        lightView.alpha <= 0)
+        return NO;
+    if (!sae.view.window || sae.view.hidden || sae.view.alpha <= 0)
+        return NO;
+    return YES;
+}
 static void MM5ELSOrbLayout(id self, SEL _cmd) {
     if (mm5eOrigOrbLayout)
         ((void (*)(id, SEL))mm5eOrigOrbLayout)(self, _cmd);
     if (![self isKindOfClass:[UIView class]]) return;
     UIView *orb = self;
-    if (!MM5ELSOn() || mm5eLSSAEActive) {
+    if (!MM5ELSOn() || mm5eLSRestoreOrbMask) {
         MM5ELSRestoreOrbMask(orb);
         return;
     }
@@ -1047,7 +1414,7 @@ static void MM5ELSBlurDidAppear(id self, SEL _cmd, BOOL animated) {
     if (mm5eOrigBlurDidAppear)
         ((void (*)(id, SEL, BOOL))mm5eOrigBlurDidAppear)
             (self, _cmd, animated);
-    if (!MM5ELSOn() || mm5eLSSAEActive) return;
+    if (!MM5ELSOn()) return;
     NSString *bid = MMBundleID();
     if (![bid isEqualToString:@"com.apple.SiriViewService"] &&
         ![bid isEqualToString:@"com.apple.springboard"] &&
@@ -1056,27 +1423,42 @@ static void MM5ELSBlurDidAppear(id self, SEL _cmd, BOOL animated) {
         return;
     if (![self isKindOfClass:[UIViewController class]]) return;
     UIViewController *vc = self;
-    if (!vc.view.window) return;
-    if (vc.view.window.screen != [UIScreen mainScreen]) return;
+    UIWindow *window = vc.view.window;
+    if (!window) return;
+    if (window.screen != [UIScreen mainScreen]) return;
+    // 原版:每次 blur appear 重置 mask flag;SAE 真活跃才
+    // dismiss 自绘层,否则照常建层(iOS16.5 恒建层)。
+    mm5eLSRestoreOrbMask = YES;
+    if (MM5ELSSAEActuallyActive(mm5eLSSAEViewController)) {
+        MM5ELSDismissAllEdges();
+        return;
+    }
     @try {
+        // 原版复用 lsEdgeView、frame=window.bounds、挂 window
+        // 顶层(挂 blur VC view 会被其层级/alpha/裁剪吞掉)。
         MM5ELiquidSiriEdgeView *edge =
             objc_getAssociatedObject(vc, kMM5ELSEdgeKey);
-        if (edge && edge.superview) [edge dismissAnimated:NO];
-        edge = [[MM5ELiquidSiriEdgeView alloc]
-            initWithFrame:vc.view.bounds];
-        objc_setAssociatedObject(vc, kMM5ELSEdgeKey, edge,
-            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!edge) {
+            edge = [[MM5ELiquidSiriEdgeView alloc]
+                initWithFrame:window.bounds];
+            objc_setAssociatedObject(vc, kMM5ELSEdgeKey, edge,
+                OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         if (!mm5eLSEdgeViews)
             mm5eLSEdgeViews = [NSHashTable weakObjectsHashTable];
+        for (MM5ELiquidSiriEdgeView *other in
+             [mm5eLSEdgeViews allObjects])
+            if (other != edge) [other dismissAnimated:NO];
         [mm5eLSEdgeViews addObject:edge];
-        [vc.view addSubview:edge];
+        edge.frame = window.bounds;
+        [window addSubview:edge];
         [edge startAnimating];
     } @catch (NSException *e) {}
 }
 static void MM5ELSBlurWillDisappear(id self, SEL _cmd, BOOL animated) {
     MM5ELiquidSiriEdgeView *edge =
         objc_getAssociatedObject(self, kMM5ELSEdgeKey);
-    [edge dismissAnimated:YES];
+    [edge dismissAnimated:animated];
     if (mm5eOrigBlurWillDisappear)
         ((void (*)(id, SEL, BOOL))mm5eOrigBlurWillDisappear)
             (self, _cmd, animated);
@@ -1093,8 +1475,11 @@ static void MM5ELSBlurDidDisappear(id self, SEL _cmd, BOOL animated) {
 }
 static void MM5ELSSAEActivate(id self) {
     if (!MM5ELSOn()) return;
-    // 原生 SAE 边缘光接管:自绘层 dismiss,orb mask 恢复。
-    mm5eLSSAEActive = YES;
+    // 原版:SAE 真活跃(c5dc)才弱跟踪并 dismiss 自绘层;
+    // SAE VC 单纯出现(iOS16.5 恒)不抑制边缘发光。
+    if (!MM5ELSSAEActuallyActive(self)) return;
+    mm5eLSSAEViewController = self;
+    mm5eLSRestoreOrbMask = YES;
     MM5ELSDismissAllEdges();
 }
 static void MM5ELSSAEBegin(id self, SEL _cmd) {
@@ -1109,7 +1494,11 @@ static void MM5ELSSAEDidAppear(id self, SEL _cmd, BOOL animated) {
     MM5ELSSAEActivate(self);
 }
 static void MM5ELSSAEDidDisappear(id self, SEL _cmd, BOOL animated) {
-    mm5eLSSAEActive = NO;
+    // 原版:被跟踪 SAE 消失才清弱引用并清 mask flag。
+    if (mm5eLSSAEViewController == self) {
+        mm5eLSSAEViewController = nil;
+        mm5eLSRestoreOrbMask = NO;
+    }
     if (mm5eOrigSAEDidDisappear)
         ((void (*)(id, SEL, BOOL))mm5eOrigSAEDidDisappear)
             (self, _cmd, animated);
@@ -1282,6 +1671,7 @@ static IMP mm5eOrigReevaluatePromoted;
 static IMP mm5eOrigHostWillLayout;
 
 static void MM5EDXHide(MM5EDXModule m);
+static void MM5EDXInstallCaptureHooks(void);
 static UIView *MM5EDXBuildView(MM5EDXModule m, NSInteger kind);
 static void MM5EDXRefreshViews(MM5EDXModule m);
 
@@ -2075,20 +2465,43 @@ static void (*const kMM5EDXPreempts[])(void) = {
 static BOOL MM5EDXShow(MM5EDXModule m, NSTimeInterval duration) {
     if (!MM5EDXEnabled(m)) return NO;
     if (mm5eDXElements[m]) {
-        if (duration > 0)
-            mm5eDXExpireAt[m] =
-                [NSDate timeIntervalSinceReferenceDate] + duration;
-        MM5EDXRefreshViews(m);
-        return YES;
+        // 系统已 invalidate 的 element(storage 失效)不得
+        // 占槽假装显示:持久模块(duration=0)会永不上岛且
+        // owner/fuse 一并卡死。失效先 Hide 清槽再重注册。
+        id storage = MM5EMsg(mm5eDXElements[m],
+            @selector(clientStorage));
+        BOOL valid = storage && MM5EMsgBool(storage,
+            NSSelectorFromString(@"isValid"));
+        if (valid) {
+            if (duration > 0)
+                mm5eDXExpireAt[m] =
+                    [NSDate timeIntervalSinceReferenceDate] + duration;
+            MM5EDXRefreshViews(m);
+            return YES;
+        }
+        MM5EDXHide(m);
     }
     id controller = mm5eDXController;
-    if (!controller) return NO;
+    if (!controller) {
+        // controller 未捕获:补装捕获 hook 等下个 tick/布局,
+        // 不在本轮猜测其他对象注册。
+        MM5EDXInstallCaptureHooks();
+        return NO;
+    }
     SEL regSel = @selector(registerElement:);
     if (!MM5ESignatureMatches(object_getClass(controller),
             regSel, @[@"@", @"@"]))
         return NO;
     NSString *fuse = MM5EDXFusePath(m);
-    if (fuse && access(fuse.UTF8String, F_OK) == 0) return NO;
+    // 残留 fuse(element 槽已空:系统 dismiss/上次崩溃/
+    // 原版残留)不得永久挡上岛,清掉再走正常流程。
+    if (fuse && access(fuse.UTF8String, F_OK) == 0)
+        unlink(fuse.UTF8String);
+    // owner 残留(占用模块 element 已空)先释放防全岛卡死。
+    for (NSInteger i = 0; i < MM5EDXCount; i++)
+        if (i != m && MM5EDXOwnedBy((MM5EDXModule)i) &&
+            !mm5eDXElements[i])
+            MM5EDXRelease((MM5EDXModule)i);
     if (!MM5EDXTryAcquire(m, kMM5EDXPreempts[m])) return NO;
     @try {
         if (fuse) {
@@ -2326,24 +2739,46 @@ static void MM5EDXTickFlashlight(void) {
     Class cls = objc_getClass("SBUIFlashlightController");
     id controller = MM5EMsg(cls, @selector(sharedInstance));
     if (!controller) return;
+    // 状态源同仓 Flashlight18 已验证读法:controller
+    // level(Q,0..4)或 _flashlight ivar flashlightLevel(f);
+    // 不用 isEnabled/isOn 猜测(isEnabled 可表可用性常真,
+    // 会让手电筒模块常占岛抢占其余五模块)。
     double level = -1;
-    @try {
-        id v = [controller valueForKey:@"level"];
-        if ([v isKindOfClass:[NSNumber class]])
-            level = [v doubleValue];
-    } @catch (NSException *e) {}
-    BOOL on = level > 0 ||
-        MM5EMsgBool(controller, @selector(isFlashlightOn)) ||
-        MM5EMsgBool(controller, @selector(isOn)) ||
-        MM5EMsgBool(controller, @selector(isEnabled));
-    if (!on) {
+    SEL levelSel = NSSelectorFromString(@"level");
+    if (MM5ESignatureMatches(object_getClass(controller),
+            levelSel, @[@"Q"])) {
+        @try {
+            NSUInteger discrete = ((NSUInteger (*)(id, SEL))
+                objc_msgSend)(controller, levelSel);
+            if (discrete > 4) discrete = 4;
+            level = (double)discrete / 4.0;
+        } @catch (NSException *e) {}
+    }
+    if (level <= 0) {
+        Ivar ivar = class_getInstanceVariable(
+            object_getClass(controller), "_flashlight");
+        id native = nil;
+        if (ivar) {
+            @try {
+                native = object_getIvar(controller, ivar);
+            } @catch (NSException *e) {}
+        }
+        SEL flashSel = NSSelectorFromString(@"flashlightLevel");
+        if (native && MM5ESignatureMatches(
+                object_getClass(native), flashSel, @[@"f"])) {
+            @try {
+                level = ((float (*)(id, SEL))objc_msgSend)
+                    (native, flashSel);
+            } @catch (NSException *e) {}
+        }
+    }
+    if (level <= 0) {
         MM5EDXHide(MM5EDXFlashlight);
         return;
     }
-    mm5eDXTrailingText[MM5EDXFlashlight] = level > 0
-        ? [NSString stringWithFormat:@"%.0f%%",
-              (level <= 1 ? level * 100 : level)]
-        : @"";
+    mm5eDXTrailingText[MM5EDXFlashlight] =
+        [NSString stringWithFormat:@"%.0f%%",
+            fmin(level, 1) * 100];
     MM5EDXShow(MM5EDXFlashlight, 0);
     MM5EDXRefreshViews(MM5EDXFlashlight);
 }
@@ -2554,10 +2989,23 @@ static void MM5EDXTick(void) {
     } @catch (NSException *e) {}
     ticking = NO;
 }
+static IMP mm5eOrigApertureWillAppear, mm5eOrigApertureLoad;
 static void MM5EDXApertureAppear(id self, SEL _cmd, BOOL animated) {
     if (mm5eOrigApertureAppear)
         ((void (*)(id, SEL, BOOL))mm5eOrigApertureAppear)
             (self, _cmd, animated);
+    mm5eDXController = self;
+}
+static void MM5EDXApertureWillAppear(id self, SEL _cmd,
+                                     BOOL animated) {
+    if (mm5eOrigApertureWillAppear)
+        ((void (*)(id, SEL, BOOL))mm5eOrigApertureWillAppear)
+            (self, _cmd, animated);
+    mm5eDXController = self;
+}
+static void MM5EDXApertureLoad(id self, SEL _cmd) {
+    if (mm5eOrigApertureLoad)
+        ((void (*)(id, SEL))mm5eOrigApertureLoad)(self, _cmd);
     mm5eDXController = self;
 }
 static void MM5EDXApertureLayout(id self, SEL _cmd) {
@@ -2578,6 +3026,12 @@ static void MM5EDXHostWillLayout(id, SEL);
 static void MM5EDXInstallCaptureHooks(void) {
     Class cls = objc_getClass("SBSystemApertureViewController");
     if (!cls) return;
+    MM5EHook(cls, @selector(viewDidLoad),
+             (IMP)MM5EDXApertureLoad, &mm5eOrigApertureLoad,
+             @[@"v"]);
+    MM5EHook(cls, @selector(viewWillAppear:),
+             (IMP)MM5EDXApertureWillAppear,
+             &mm5eOrigApertureWillAppear, @[@"v", @"B"]);
     MM5EHook(cls, @selector(viewDidAppear:),
              (IMP)MM5EDXApertureAppear, &mm5eOrigApertureAppear,
              @[@"v", @"B"]);

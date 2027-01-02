@@ -829,6 +829,8 @@ static void SBXSliderLayout(id self, SEL _cmd) {
         if (!key) { @try { key = ((id (*)(id, SEL))objc_msgSend)([(PSTableCell *)cell specifier], NSSelectorFromString(@"identifier")); } @catch (NSException *e) {} }
         double step = [key isEqualToString:@"animationSpeedCoefficient"]
             ? 0.01
+            : [key isEqualToString:@"swipeClearSensitivity"]
+            ? 10.0
             : MAX(0.0001, (slider.maximumValue - slider.minimumValue) / 20.0);
         objc_setAssociatedObject(slider, kSBXSliderTickKey, @(step),
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1015,6 +1017,19 @@ static void SBXRegisterSliderCell(void) {
     if ([[self sb_specifierPlistName] isEqualToString:@"Root"]) {
         [self sbx_applyBackTitle];
     }
+}
+// 首页一键与分类卡片间距缩小:分组头尾压到最小。
+- (CGFloat)tableView:(UITableView *)tableView
+    heightForHeaderInSection:(NSInteger)section {
+    if ([[self sb_specifierPlistName] isEqualToString:@"Root"])
+        return 6.0;
+    return [super tableView:tableView heightForHeaderInSection:section];
+}
+- (CGFloat)tableView:(UITableView *)tableView
+    heightForFooterInSection:(NSInteger)section {
+    if ([[self sb_specifierPlistName] isEqualToString:@"Root"])
+        return 6.0;
+    return [super tableView:tableView heightForFooterInSection:section];
 }
 
 // 0x420c — anti-tamper / provenance check, Root page only, on every appearance.

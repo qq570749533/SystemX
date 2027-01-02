@@ -1,15 +1,30 @@
 // SystemBoxBeam:Flashlight18 光束宽度瘦 dylib(原
 // Flashlight18BeamMedia),Foundation only,Filter mediaserverd。
-// 守护风险高,守卫严:进程名必须 mediaserverd、机型白名单、
-// dladdr 自身镜像校验、通道文件 uid/类型/O_NOFOLLOW 校验、
-// 包 magic/version/op/width/sequence 全校验、ISP 符号存在
-// 才 MSHookFunction(dlsym),析构钩子同原版 D1/D2。
+// 按原版 1.3.0 协议与行为对齐:
+//  - 通道路径:jbroot 下 <jbroot>/var/tmp/f18b/c(带 jbroot
+//    前缀;裸 /var/tmp 在 RootHide 下不可写,是此前宽度不可用
+//    的根因),否则 /var/tmp/iya.banana.flashlight18/channel。
+//  - 目录 0711、文件 0600,uid/类型/O_NOFOLLOW/权限位校验。
+//  - 56 字节包:6 个 uint32 头逐字字节反转 + 32 字节 audit
+//    token;magic 'F18B'、version 1、宽度 micro(0..1000000)、
+//    op 1 查询/2 设宽度/3 恢复,回复 status 4 已确认/5 可用
+//    未确认;对端 bundle 校验 com.apple.springboard /
+//    com.apple.Preferences(csops_audittoken)。
+//  - 请求@0x40、回复@0x80,Darwin 通知 beam-wake/beam-reply。
+//  - ISP 三段 LED:SetSegmentTorchLEDLevels 的三个 uchar 为
+//    左/中/右段电平;按原版公式由宽度重映射(中心段分母 90、
+//    两侧段分母 180),并捕获最近一次分段调用参数,宽度请求
+//    到达时立即以新宽度重申(原版 wake 重申行为)。
+// 守卫:进程名 mediaserverd、机型白名单、dladdr 自身镜像校验、
+// ISP 符号存在才 MSHookFunction(dlsym),析构钩子同原版 D1/D2。
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
+#import <mach/mach.h>
 #import <notify.h>
 #import <sys/sysctl.h>
 #import <sys/stat.h>
+#import <errno.h>
 #import <fcntl.h>
 #import <unistd.h>
 #import <string.h>
@@ -17,8 +32,8 @@
 #import <math.h>
 
 typedef struct {
-    uint32_t magic, version, sequence, op, widthMilli, status;
-    uint32_t reserved[8];
+    uint32_t magic, version, sequence, op, widthMicro, status;
+    uint8_t auditToken[32];
 } SBBeamPacket;
 _Static_assert(sizeof(SBBeamPacket) == 56, "beam packet size");
 
@@ -39,28 +54,71 @@ static BOOL SBBeamSelfCheck(void) {
 }
 static NSString *SBBeamChannelPath(void) {
     Dl_info info;
-    if (dladdr((void *)SBBeamChannelPath, &info) && info.dli_fname &&
-        strstr(info.dli_fname, "/.jbroot-"))
-        return @"/var/tmp/f18b/c";
+    if (dladdr((void *)SBBeamChannelPath, &info) && info.dli_fname) {
+        NSString *image = @(info.dli_fname);
+        NSRange marker = [image rangeOfString:@"/.jbroot-"];
+        if (marker.location != NSNotFound) {
+            NSRange rest = NSMakeRange(marker.location + 1,
+                                       image.length - marker.location - 1);
+            NSRange slash = [image rangeOfString:@"/" options:0 range:rest];
+            if (slash.location != NSNotFound) {
+                NSString *jbroot =
+                    [image substringToIndex:slash.location];
+                return [jbroot
+                    stringByAppendingString:@"/var/tmp/f18b/c"];
+            }
+        }
+    }
     return @"/var/tmp/iya.banana.flashlight18/channel";
 }
 static int SBBeamOpenChannel(void) {
     NSString *path = SBBeamChannelPath();
     NSString *dir = [path stringByDeletingLastPathComponent];
-    mkdir(dir.fileSystemRepresentation, 0700);
+    if (mkdir(dir.fileSystemRepresentation, 0711) != 0 &&
+        errno != EEXIST)
+        return -1;
     struct stat st;
     if (lstat(dir.fileSystemRepresentation, &st) != 0 ||
-        !S_ISDIR(st.st_mode) || st.st_uid != geteuid())
+        !S_ISDIR(st.st_mode) || st.st_uid != geteuid() ||
+        (st.st_mode & 0022) != 0)
         return -1;
     int fd = open(path.fileSystemRepresentation,
                   O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
     if (fd < 0) return -1;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
-        st.st_uid != geteuid()) {
+        st.st_uid != geteuid() || (st.st_mode & 0077) != 0) {
         close(fd);
         return -1;
     }
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
     return fd;
+}
+static BOOL SBBeamOwnAuditToken(uint8_t token[32]) {
+    mach_msg_type_number_t count = TASK_AUDIT_TOKEN_COUNT;
+    return task_info(mach_task_self(), TASK_AUDIT_TOKEN,
+                     (task_info_t)token, &count) == KERN_SUCCESS;
+}
+static BOOL SBBeamPeerIsClient(const uint8_t token[32]) {
+    static int (*csopsAudittoken)(pid_t, unsigned int, void *, size_t,
+                                  audit_token_t *);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        csopsAudittoken = (int (*)(pid_t, unsigned int, void *, size_t,
+                                   audit_token_t *))
+            dlsym(RTLD_DEFAULT, "csops_audittoken");
+    });
+    if (!csopsAudittoken) return NO;
+    char bundle[256] = {0};
+    audit_token_t peer;
+    memcpy(&peer, token, sizeof(peer));
+    if (csopsAudittoken(0, 11, bundle, sizeof(bundle), &peer) != 0)
+        return NO;
+    return strcmp(bundle, "com.apple.springboard") == 0 ||
+           strcmp(bundle, "com.apple.Preferences") == 0;
+}
+static void SBBeamReverseHeader(SBBeamPacket *packet) {
+    uint32_t *words = (uint32_t *)packet;
+    for (int i = 0; i < 6; i++) words[i] = __builtin_bswap32(words[i]);
 }
 
 typedef int (*SBSetIndividualFn)(void *, unsigned int, unsigned int);
@@ -83,15 +141,54 @@ static volatile int sbBeamActive = 0;
 static volatile int sbBeamConfirmed = 0;
 static pthread_mutex_t sbBeamLock = PTHREAD_MUTEX_INITIALIZER;
 
-static void SBScaleSegmentLevels(unsigned short *levels, float width) {
-    if (!levels || !sbBeamActive) return;
-    float w = width < 0 ? 0 : (width > 1 ? 1 : width);
+// 最近一次分段调用捕获(原版 wake 重申用)。
+static void *sbCaptureSelf;
+static unsigned int sbCaptureA;
+static unsigned char sbCaptureLeft, sbCaptureCenter, sbCaptureRight;
+static const unsigned short *sbCaptureLevels;
+static const unsigned long long *sbCaptureExtra;
+static volatile int sbCaptureValid = 0;
+static volatile int sbReapplying = 0;
+
+// 原版三段映射:base=min(255,左+右)*0.392;宽度百分比
+// wp=width*100;中心分子 (9000-84*wp)*base、分母 90,两侧
+// 分子 wp*base、分母 180;电平=255*(分子/10000)/分母,封顶
+// 255。width=0 全中心,width=1 两侧为主、中心弱。
+static void SBMapSegmentLevels(unsigned char left, unsigned char center,
+                               unsigned char right, float width,
+                               unsigned char *outLeft,
+                               unsigned char *outCenter,
+                               unsigned char *outRight) {
+    (void)center;
+    double w = width < 0 ? 0 : (width > 1 ? 1 : width);
     if (!(w >= 0)) w = 0;
-    for (int i = 0; i < 9; i++) {
-        float distance = fabsf((float)i - 4.0f) / 4.0f;
-        float factor = 1.0f - (1.0f - w) * distance * 0.85f;
-        levels[i] = (unsigned short)lroundf(levels[i] * factor);
+    double base = MIN(255, (int)left + (int)right) * 0.392;
+    double wp = w * 100.0;
+    double centerQ = (9000.0 - 84.0 * wp) * base / 10000.0;
+    double sideQ = wp * base / 10000.0;
+    double centerLevel = 255.0 * centerQ / 90.0;
+    double sideLevel = 255.0 * sideQ / 180.0;
+    *outCenter = (unsigned char)MIN(255.0, MAX(0.0, round(centerLevel)));
+    *outLeft = *outRight =
+        (unsigned char)MIN(255.0, MAX(0.0, round(sideLevel)));
+}
+static int SBReapplySegment(void) {
+    if (!origSetSegment || !sbCaptureValid) return -1;
+    unsigned char left, center, right;
+    if (sbBeamActive) {
+        SBMapSegmentLevels(sbCaptureLeft, sbCaptureCenter, sbCaptureRight,
+                           sbBeamWidth, &left, &center, &right);
+    } else {
+        left = sbCaptureLeft;
+        center = sbCaptureCenter;
+        right = sbCaptureRight;
     }
+    sbReapplying = 1;
+    int result = origSetSegment(sbCaptureSelf, sbCaptureA, left, center,
+                                right, sbCaptureLevels, sbCaptureExtra);
+    sbReapplying = 0;
+    if (result == 0 && sbBeamActive) sbBeamConfirmed = 1;
+    return result;
 }
 static int SBHookSetIndividual(void *self, unsigned int a,
                                unsigned int b) {
@@ -102,31 +199,47 @@ static int SBHookSetSegment(void *self, unsigned int a, unsigned char b,
                             const unsigned short *levels,
                             const unsigned long long *extra) {
     if (!origSetSegment) return 0;
-    if (!sbBeamActive || !levels)
+    if (!sbReapplying) {
+        pthread_mutex_lock(&sbBeamLock);
+        sbCaptureSelf = self;
+        sbCaptureA = a;
+        sbCaptureLeft = b;
+        sbCaptureCenter = c;
+        sbCaptureRight = d;
+        sbCaptureLevels = levels;
+        sbCaptureExtra = extra;
+        sbCaptureValid = (b | c | d) != 0;
+        pthread_mutex_unlock(&sbBeamLock);
+    }
+    if (!sbBeamActive || sbReapplying)
         return origSetSegment(self, a, b, c, d, levels, extra);
-    unsigned short scaled[16] = {0};
-    memcpy(scaled, levels, 9 * sizeof(unsigned short));
-    SBScaleSegmentLevels(scaled, sbBeamWidth);
-    int result = origSetSegment(self, a, b, c, d, scaled, extra);
+    unsigned char left, center, right;
+    SBMapSegmentLevels(b, c, d, sbBeamWidth, &left, &center, &right);
+    int result = origSetSegment(self, a, left, center, right, levels,
+                                extra);
     if (result == 0) sbBeamConfirmed = 1;
     return result;
 }
 static int SBHookDisableTorch(void *self, unsigned int a) {
     sbBeamConfirmed = 0;
+    sbCaptureValid = 0;
     return origDisableTorch ? origDisableTorch(self, a) : 0;
 }
 static int SBHookISPClose(void *self) {
     sbBeamConfirmed = 0;
+    sbCaptureValid = 0;
     return origISPClose ? origISPClose(self) : 0;
 }
 static void SBHookDtorD1(void *self) {
     sbBeamConfirmed = 0;
     sbBeamActive = 0;
+    sbCaptureValid = 0;
     if (origDtorD1) origDtorD1(self);
 }
 static void SBHookDtorD2(void *self) {
     sbBeamConfirmed = 0;
     sbBeamActive = 0;
+    sbCaptureValid = 0;
     if (origDtorD2) origDtorD2(self);
 }
 
@@ -137,30 +250,37 @@ static void SBBeamHandleRequest(void) {
     memset(&packet, 0, sizeof(packet));
     if (pread(fd, &packet, sizeof(packet), 0x40) ==
             (ssize_t)sizeof(packet) &&
-        packet.magic == 0x42383146 && packet.version == 1 &&
-        packet.sequence != 0 && packet.op >= 1 && packet.op <= 3 &&
-        packet.widthMilli <= 1000) {
-        pthread_mutex_lock(&sbBeamLock);
-        switch (packet.op) {
-            case 2:
-                sbBeamWidth = packet.widthMilli / 1000.0f;
-                sbBeamActive = 1;
-                break;
-            case 3:
-                sbBeamActive = 0;
-                sbBeamWidth = 0.5f;
-                sbBeamConfirmed = 0;
-                break;
-            default:
-                break;
+        SBBeamPeerIsClient(packet.auditToken)) {
+        SBBeamReverseHeader(&packet);
+        if (packet.magic == 0x46313842 && packet.version == 1 &&
+            packet.sequence != 0 && packet.op >= 1 && packet.op <= 3 &&
+            packet.widthMicro <= 1000000) {
+            pthread_mutex_lock(&sbBeamLock);
+            switch (packet.op) {
+                case 2:
+                    sbBeamWidth = packet.widthMicro / 1000000.0f;
+                    sbBeamActive = 1;
+                    SBReapplySegment();
+                    break;
+                case 3:
+                    sbBeamActive = 0;
+                    sbBeamWidth = 0.5f;
+                    sbBeamConfirmed = 0;
+                    SBReapplySegment();
+                    break;
+                default:
+                    break;
+            }
+            packet.widthMicro =
+                (uint32_t)lroundf(sbBeamWidth * 1000000.0f);
+            packet.status = sbBeamConfirmed ? 4 : 5;
+            pthread_mutex_unlock(&sbBeamLock);
+            SBBeamOwnAuditToken(packet.auditToken);
+            SBBeamReverseHeader(&packet);
+            if (pwrite(fd, &packet, sizeof(packet), 0x80) ==
+                (ssize_t)sizeof(packet))
+                notify_post("iya.banana.flashlight18/beam-reply");
         }
-        packet.widthMilli =
-            (uint32_t)lroundf(sbBeamWidth * 1000.0f);
-        packet.status = sbBeamConfirmed ? 2 : 1;
-        pthread_mutex_unlock(&sbBeamLock);
-        if (pwrite(fd, &packet, sizeof(packet), 0x80) ==
-            (ssize_t)sizeof(packet))
-            notify_post("iya.banana.flashlight18/beam-reply");
     }
     close(fd);
 }
@@ -173,7 +293,8 @@ static void SBBeamInstall(void) {
     char build[64] = {0};
     size_t buildSize = sizeof(build);
     sysctlbyname("kern.osversion", build, &buildSize, NULL, 0);
-    NSLog(@"[Flashlight18Beam] build=%s; awaiting active beam client",
+    NSLog(@"[Flashlight18Beam] candidate=1 build=%s; awaiting active "
+          @"beam client",
           build[0] ? build : "unknown");
     if (!notifyRegistered) {
         notifyRegistered = YES;

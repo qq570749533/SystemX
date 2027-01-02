@@ -6,11 +6,14 @@
 // 硬链(LocalAuthentication/SpringBoardServices 用 dlopen)。
 // 签名按真实类型声明(标量禁止写 id)。关时一律走原 IMP / 移除手势。
 //
-// 开关全部默认关(MMOnDefaultOff,缺键=关):
+// 开关:主开关默认关(MMOnDefaultOff,缺键=关):
 //   boardSwipeEnabled
-//     子项(同默认关,设置页开启主开关时应种子写 true,同原版
-//     缺键 boolValue=NO 的行为):boardSwipeHapticEnabled /
-//     boardSwipeKeyboardSwitchEnabled / boardSwipePredictionBarEnabled
+//     子项照原版缺键默认(逆向实锤:enabled/hapticEnabled/
+//     keyboardSwitchEnabled 缺键=开,predictionBarEnabled 缺键=关;
+//     设置页并不种子写子项,旧版子项全默认关致只开主开关时
+//     震动/上滑切换恒失效):boardSwipeHapticEnabled /
+//     boardSwipeKeyboardSwitchEnabled 缺键=开(MMOn,显式关仍关),
+//     boardSwipePredictionBarEnabled 缺键=关。
 //   passByCCSEnabled
 //   appLockEnabled(受保护列表键 appLockProtectedApps,字符串数组,
 //     存 com.systembox 域;长按图标快捷项增删)
@@ -22,7 +25,8 @@
 //  2. SystemBox.plist Filter 需含 com.zhiliaoapp.musically,
 //     否则 TikTok 段不加载(其余三段进程已在 Filter 内:
 //     UIKit/Safari、SpringBoard)。
-//  3. 设置页需提供上述开关;BoardSwipe 子项默认种子 true。
+//  3. 设置页需提供上述开关;震动/上滑子项 plist default 应为
+//     true 与缺键=开一致(本文件已按缺键=开读,plist 未改)。
 //
 // 逆向结论摘要(只读,产物 /tmp/rev4):
 //  - BoardSwipe 1.0.0(com.boardswipe,Filter UIKit+Safari):键盘
@@ -193,7 +197,7 @@ static NSArray<NSString *> *MM5GAppLockProtectedApps(void) {
 static Class mm5gBoardHandlerClass;
 static id mm5gBoardHandler;
 static void MM5GBoardHaptic(UIImpactFeedbackStyle style) {
-    if (!MMOnDefaultOff(kBoardHaptic)) return;
+    if (!MMOn(kBoardHaptic)) return; // 原版缺键=开,显式关才关
     UIImpactFeedbackGenerator *gen =
         [[UIImpactFeedbackGenerator alloc] initWithStyle:style];
     [gen prepare];
@@ -249,7 +253,7 @@ static void MM5GBoardSwipeDown(id self, SEL _cmd, UISwipeGestureRecognizer *gest
         [window endEditing:YES];
 }
 static void MM5GBoardSwipeUp(id self, SEL _cmd, UISwipeGestureRecognizer *gesture) {
-    if (!MMOnDefaultOff(kBoardSwipe) || !MMOnDefaultOff(kBoardSwitch)) return;
+    if (!MMOnDefaultOff(kBoardSwipe) || !MMOn(kBoardSwitch)) return; // 子项原版缺键=开
     if (gesture.state != UIGestureRecognizerStateRecognized) return;
     MM5GBoardHaptic(UIImpactFeedbackStyleLight); // 上滑 Light
     // 原版优先扩展内 inputVC 的 advanceToNextInputMode;
@@ -546,6 +550,24 @@ static void MM5GSwizzleChecked(Class cls, SEL sel, IMP imp, IMP *orig,
     MMSwizzle(cls, sel, imp, orig);
 }
 static void MM5GInstallBoardSwipe(void) {
+    // 键盘类晚加载补装:宿主 ctor 后只重试 0.5/2/5s,进程启动
+    // 数分钟后才首次弹键盘时 UIKeyboardImpl/UIPredictionView-
+    // Controller/UIRemoteKeyboardWindow 等类在重试期尚不存在,
+    // 此后无人再调 install,手势/预测栏整段失效(同 OledKeyboard
+    // 的 WillShow/DidShow 补装模式)。WillShow 时类已加载齐,
+    // DidShow 再补一次并扫已显示键盘挂手势(setHidden 已过)。
+    static dispatch_once_t boardObserverOnce;
+    dispatch_once(&boardObserverOnce, ^{
+        NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+        for (NSString *name in @[UIKeyboardWillShowNotification,
+                                 UIKeyboardDidShowNotification])
+            [center addObserverForName:name object:nil
+                                 queue:[NSOperationQueue mainQueue]
+                            usingBlock:^(__unused NSNotification *note) {
+                                MMGateReload();
+                                MM5GInstallBoardSwipe();
+                            }];
+    });
     // SpringBoard/Preferences 等无键盘输入的进程装了也无害,但
     // UIInputViewController 只在键盘进程/应用内出现;类不存在跳过。
     Class inputVC = objc_getClass("UIInputViewController");

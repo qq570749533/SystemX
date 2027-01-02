@@ -72,6 +72,7 @@ static BOOL RRDeviceLocked(id self, SEL _cmd) {
     return rrOrigDeviceLocked ? ((BOOL (*)(id, SEL))rrOrigDeviceLocked)(self, _cmd) : NO;
 }
 __attribute__((constructor)) static void RRInit(void) {
+    if (![[NSProcessInfo processInfo].processName isEqualToString:@"replayd"]) return;
     @autoreleasepool {
         CFNotificationCenterAddObserver(
             CFNotificationCenterGetDarwinNotifyCenter(), NULL,

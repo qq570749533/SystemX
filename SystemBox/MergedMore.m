@@ -204,15 +204,24 @@ double MMNumber(NSString *key) {
 static void MMCallOptionalInstalls(void) {
     // 微信保打开:只装微信静音(More2 分流)+WXNoInterrupt(5D 内分流),
     // 其余批次全跳过(全量 hook 致微信打开卡死,用户实证)。
+    // 逐批次异常隔离:一处抛异常不拖死后续全部批次。
+    void (^safe)(void (^)(void)) = ^(void (^block)(void)) {
+        @try { block(); } @catch (__unused NSException *e) {}
+    };
     if ([MMBundleID() isEqualToString:@"com.tencent.xin"]) {
-        if (MMInstallMore2) MMInstallMore2();
-        MMInstallBatch5D();
+        if (MMInstallMore2) safe(^{ MMInstallMore2(); });
+        safe(^{ MMInstallBatch5D(); });
         return;
     }
-    if (MMInstallMore2) MMInstallMore2();
-    if (MMInstallMore3) MMInstallMore3();
-    MMInstallBatch1(); MMInstallBatch2(); MMInstallBatch3(); MMInstallBatch4();
-    MMInstallBatch5A(); MMInstallBatch5B(); MMInstallBatch5C(); MMInstallBatch5D(); MMInstallBatch5E(); MMInstallBatch5F(); MMInstallBatch5G(); MMInstallBatch5H(); MMInstallBatch5I();
+    if (MMInstallMore2) safe(^{ MMInstallMore2(); });
+    if (MMInstallMore3) safe(^{ MMInstallMore3(); });
+    safe(^{ MMInstallBatch1(); }); safe(^{ MMInstallBatch2(); });
+    safe(^{ MMInstallBatch3(); }); safe(^{ MMInstallBatch4(); });
+    safe(^{ MMInstallBatch5A(); }); safe(^{ MMInstallBatch5B(); });
+    safe(^{ MMInstallBatch5C(); }); safe(^{ MMInstallBatch5D(); });
+    safe(^{ MMInstallBatch5E(); }); safe(^{ MMInstallBatch5F(); });
+    safe(^{ MMInstallBatch5G(); }); safe(^{ MMInstallBatch5H(); });
+    safe(^{ MMInstallBatch5I(); });
 }
 static void MMPrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n,
                            const void *obj, CFDictionaryRef u) {
@@ -223,7 +232,7 @@ static void MMPrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n,
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
                        MMReloadGates();
-                       MMInstallAll();
+                       @try { MMInstallAll(); } @catch (__unused NSException *e) {}
                        MMCallOptionalInstalls();
                    });
 }
@@ -237,7 +246,7 @@ void MMGateInit(void) {
         // 首次初始化后异步补装一次(不在 ctor 里同步碰 UIKit 场景);
         // 本文件 ctor 另有同步 install,各 install 幂等不怕重复。
         dispatch_async(dispatch_get_main_queue(), ^{
-            MMInstallAll();
+            @try { MMInstallAll(); } @catch (__unused NSException *e) {}
             MMCallOptionalInstalls();
         });
     });
