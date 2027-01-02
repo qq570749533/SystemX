@@ -799,7 +799,7 @@ static const void *kSBXSliderLastKey = &kSBXSliderLastKey;
     });
     if (playSound) playSound(1157);
     static UISelectionFeedbackGenerator *feedback;
-    if (!feedback) feedback = [UISelectionFeedbackGenerator new];
+    if (!feedback) { feedback = [UISelectionFeedbackGenerator new]; [feedback prepare]; }
     [feedback selectionChanged];
     [feedback prepare];
 }
@@ -827,21 +827,26 @@ static void SBXSliderLayout(id self, SEL _cmd) {
     // 去滑杆两端图标(与轨道重叠),数值区加宽+右边距加大防被卡片切
     slider.minimumValueImage = nil;
     slider.maximumValueImage = nil;
-    if (!objc_getAssociatedObject(slider, kSBXSliderTickKey)) {
+    {
         NSString *key = nil;
         @try { key = [[(PSTableCell *)cell specifier] propertyForKey:@"key"]; }
         @catch (NSException *e) {}
+        if (!key) { @try { key = [[(PSTableCell *)cell specifier] identifier]; } @catch (NSException *e) {} }
         double step = [key isEqualToString:@"animationSpeedCoefficient"]
             ? 0.01
             : MAX(0.0001, (slider.maximumValue - slider.minimumValue) / 20.0);
         objc_setAssociatedObject(slider, kSBXSliderTickKey, @(step),
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        slider.continuous = YES;
+        [slider removeTarget:[SBXSliderTickTarget shared]
+                      action:@selector(sliderChanged:)
+            forControlEvents:UIControlEventValueChanged];
         [slider addTarget:[SBXSliderTickTarget shared]
                    action:@selector(sliderChanged:)
          forControlEvents:UIControlEventValueChanged];
     }
     CGRect bounds = cell.contentView.bounds;
-    CGFloat valueWidth = 56.0, rightMargin = 24.0, leftMargin = 16.0;
+    CGFloat valueWidth = 72.0, rightMargin = 44.0, leftMargin = 16.0;
     CGRect f = slider.frame;
     f.origin.x = leftMargin;
     f.size.width = MAX(50.0, bounds.size.width - leftMargin -
