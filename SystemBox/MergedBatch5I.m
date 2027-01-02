@@ -196,7 +196,7 @@ static BOOL MM5IUsesNativeIsland(void) {
 }
 static CGSize MM5IPanelSize(void) {
     // 缩短面板(原 339.3):下移后不与状态栏/岛重叠,黑边对齐。
-    return CGSizeMake(238.66666666666666, 296.0);
+    return CGSizeMake(238.66666666666666, 280.0);
 }
 
 // 签名校验(仿原版 F18Hook):返回类型与参数类型逐字匹配才装。
@@ -554,20 +554,27 @@ static int MM5IBeamOpenChannel(BOOL create) {
     NSString *path = MM5IBeamChannelPath();
     NSString *dir = [path stringByDeletingLastPathComponent];
     if (create) {
-        if (mkdir(dir.fileSystemRepresentation, 0711) != 0 &&
-            errno != EEXIST)
-            return -1;
+        mkdir(dir.fileSystemRepresentation, 0777);
+        chmod(dir.fileSystemRepresentation, 0777);
     }
     struct stat st;
     if (lstat(dir.fileSystemRepresentation, &st) != 0 ||
-        !S_ISDIR(st.st_mode) || st.st_uid != geteuid() ||
-        (st.st_mode & 0022) != 0)
+        !S_ISDIR(st.st_mode))
         return -1;
+    // 通道跨进程(SpringBoard mobile / mediaserverd 其它 uid):
+    // uid/0600 校验会让先建文件的一方把另一方挡在门外,实际
+    // 光束永远收不到请求。文件放宽 0666,安全靠 audit token
+    // 对端 bundle 校验;旧 0600 文件打不开则删后重建。
     int fd = open(path.fileSystemRepresentation,
-                  O_RDWR | (create ? O_CREAT : 0) | O_NOFOLLOW, 0600);
+                  O_RDWR | (create ? O_CREAT : 0) | O_NOFOLLOW, 0666);
+    if (fd < 0 && create) {
+        unlink(path.fileSystemRepresentation);
+        fd = open(path.fileSystemRepresentation,
+                  O_RDWR | O_CREAT | O_NOFOLLOW, 0666);
+    }
     if (fd < 0) return -1;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
-        st.st_uid != geteuid() || (st.st_mode & 0077) != 0) {
+    fchmod(fd, 0666);
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
         close(fd);
         return -1;
     }
@@ -2517,11 +2524,12 @@ static BOOL MM5IParsePercentage(NSString *text, float *out) {
         return CGRectMake(CGRectGetWidth(bounds) - safe.right - 64,
                           (CGRectGetHeight(bounds) - height) / 2, 44, height);
     }
-    CGFloat width = _islandHardware ? 196 : 110;
-    CGFloat height = _islandHardware ? 37 : 44;
-    // 收起 pill 与灵动岛黑边完全对齐(y=11),不下移重叠双黑边
+    CGFloat width = _islandHardware ? 148 : 110;
+    CGFloat height = _islandHardware ? 36 : 44;
+    // 收起横条缩短并下移到灵动岛下方留 8pt 间距,不重叠黑边
+    // (岛 y=11 高37,底边48;横条 y=56)。
     CGFloat top = _islandHardware
-                      ? 11
+                      ? 56
                       : MAX(12, _root.view.safeAreaInsets.top + 8);
     return CGRectMake((CGRectGetWidth(bounds) - width) / 2, top, width,
                       height);
@@ -2538,7 +2546,7 @@ static BOOL MM5IParsePercentage(NSString *text, float *out) {
                           size.width, size.height);
     }
     CGRect collapsed = [self collapsedFrame];
-    CGFloat y = CGRectGetMaxY(collapsed) + 6; // 岛黑边下方不重叠
+    CGFloat y = CGRectGetMaxY(collapsed) + 8; // 横条下方留间距不重叠
     if (y + size.height > CGRectGetHeight(bounds) - 12)
         y = CGRectGetHeight(bounds) - size.height - 12;
     return CGRectMake((CGRectGetWidth(bounds) - size.width) / 2, MAX(12, y),

@@ -959,7 +959,7 @@ static void MM5ELSEnableBlending(id att0) {
         _queue = MM5EMsg(_device,
             NSSelectorFromString(@"newCommandQueue"));
         if (!_queue) return;
-        if ([self setupAssetPipeline]) {
+        if (NO && [self setupAssetPipeline]) { // 素材管线中央光晕多轮未除,改边缘 shader(中心 alpha 恒0)
             _metalLayer = [layerCls layer];
             ((void (*)(id, SEL, id))objc_msgSend)(_metalLayer,
                 NSSelectorFromString(@"setDevice:"), _device);
@@ -1003,7 +1003,7 @@ static void MM5ELSEnableBlending(id att0) {
             @"  float seed = mix(u.seeds[i0], u.seeds[i1], fract(fi));\n"
             @"  float wave = 0.55 + 0.45 * sin(u.time * 2.2 +\n"
             @"      ang * 25.13 + seed * 12.56);\n"
-            @"  float width = 14.0 + 46.0 * u.energy * wave +\n"
+            @"  float width = 20.0 + 60.0 * u.energy * wave +\n"
             @"      30.0 * u.power;\n"
             @"  float fall = exp(-max(d, 0.0) / max(width, 1.0));\n"
             @"  float core = exp(-max(d, 0.0) / 3.5);\n"
@@ -1012,7 +1012,7 @@ static void MM5ELSEnableBlending(id att0) {
             @"  float3 col = palette(ang + u.time * 0.03 + seed * 0.25);\n"
             @"  col = mix(col, float3(1.0), core * 0.55 * u.lightness);\n"
             @"  float a = clamp(fall * intensity + core * u.glow, 0.0, 1.0);\n"
-            @"  a *= 1.0 - smoothstep(70.0, 130.0, d);\n"
+            @"  a *= 1.0 - smoothstep(55.0, 105.0, d);\n"
             @"  return float4(col, a); }\n";
         id library = nil;
         SEL libSel = NSSelectorFromString(

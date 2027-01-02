@@ -349,23 +349,18 @@ static UIBezierPath *FPopPath(CGRect frame, BOOL backwards,
     CGFloat third = h / 3;
     CGFloat sixth = h / 6;
     UIBezierPath *path = [UIBezierPath bezierPath];
+    // 圆弧肩:控制点贴 inner/outer 两边,凸起上下端成圆弧
+    // 过渡(旧控制点 x 全 0,肩部折角不圆润)。
+    CGFloat trans = MIN(MAX(curvedness * 2.0, 22.0), third);
+    CGFloat outX = showing ? outer : 0;
     [path moveToPoint:CGPointMake(inner, -20)];
-    if (showing) {
-        [path addCurveToPoint:CGPointMake(outer, third)
-                controlPoint1:CGPointMake(0, sixth + curvedness)
-                controlPoint2:CGPointMake(0, sixth - curvedness)];
-        [path addLineToPoint:CGPointMake(outer, h - third)];
-        [path addCurveToPoint:CGPointMake(inner, h + 20)
-                controlPoint1:CGPointMake(outer, h - sixth + curvedness)
-                controlPoint2:CGPointMake(0, h - sixth - curvedness)];
-    } else {
-        [path addCurveToPoint:CGPointMake(0, third)
-                controlPoint1:CGPointZero controlPoint2:CGPointZero];
-        [path addLineToPoint:CGPointMake(0, h - third)];
-        [path addCurveToPoint:CGPointMake(inner, h + 20)
-                controlPoint1:CGPointMake(0, h - sixth + curvedness)
-                controlPoint2:CGPointMake(0, h - sixth - curvedness)];
-    }
+    [path addCurveToPoint:CGPointMake(outX, third)
+            controlPoint1:CGPointMake(inner, third - trans)
+            controlPoint2:CGPointMake(outX, third - trans)];
+    [path addLineToPoint:CGPointMake(outX, h - third)];
+    [path addCurveToPoint:CGPointMake(inner, h + 20)
+            controlPoint1:CGPointMake(outX, h - third + trans)
+            controlPoint2:CGPointMake(inner, h - third + trans)];
     [path closePath];
     return path;
 }

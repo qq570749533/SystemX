@@ -74,19 +74,24 @@ static NSString *SBBeamChannelPath(void) {
 static int SBBeamOpenChannel(void) {
     NSString *path = SBBeamChannelPath();
     NSString *dir = [path stringByDeletingLastPathComponent];
-    if (mkdir(dir.fileSystemRepresentation, 0711) != 0 &&
-        errno != EEXIST)
-        return -1;
+    mkdir(dir.fileSystemRepresentation, 0777);
+    chmod(dir.fileSystemRepresentation, 0777);
     struct stat st;
     if (lstat(dir.fileSystemRepresentation, &st) != 0 ||
-        !S_ISDIR(st.st_mode) || st.st_uid != geteuid() ||
-        (st.st_mode & 0022) != 0)
+        !S_ISDIR(st.st_mode))
         return -1;
+    // 跨 uid 通道:同客户端,0666 + audit token 校验,
+    // 旧 0600 文件打不开删后重建。
     int fd = open(path.fileSystemRepresentation,
-                  O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+                  O_RDWR | O_CREAT | O_NOFOLLOW, 0666);
+    if (fd < 0) {
+        unlink(path.fileSystemRepresentation);
+        fd = open(path.fileSystemRepresentation,
+                  O_RDWR | O_CREAT | O_NOFOLLOW, 0666);
+    }
     if (fd < 0) return -1;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
-        st.st_uid != geteuid() || (st.st_mode & 0077) != 0) {
+    fchmod(fd, 0666);
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
         close(fd);
         return -1;
     }
@@ -306,10 +311,11 @@ static void SBBeamInstall(void) {
                                  &token, queue,
                                  ^(int t) { SBBeamHandleRequest(); });
     }
-    void (*hookFunction)(void *, void *, void **) =
-        (void (*)(void *, void *, void **))dlsym(RTLD_DEFAULT,
-                                                 "MSHookFunction");
-    if (!hookFunction) return;
+    // 直接调用链接的 libsubstrate MSHookFunction:dlsym
+    // RTLD_DEFAULT 在 mediaserverd 里找不到依赖库符号时
+    // 钩子永不安装,实际光束不变(动画却能变)。
+    extern void MSHookFunction(void *, void *, void **);
+    void (*hookFunction)(void *, void *, void **) = MSHookFunction;
     const char *paths[] = {"/System/Library/MediaCapture/"
                            "H13ISP.mediacapture",
                            "/System/Library/MediaCapture/"
