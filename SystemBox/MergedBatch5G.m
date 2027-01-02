@@ -96,9 +96,26 @@ static void MM5GSetStringArrayPref(NSString *key, NSArray<NSString *> *value) {
     CFPreferencesSetAppValue((__bridge CFStringRef)key,
         (__bridge CFArrayRef)value, CFSTR("com.systembox"));
     CFPreferencesAppSynchronize(CFSTR("com.systembox"));
-    // 文件双写:域被设置页 prune 时列表不丢
-    for (NSString *path in @[@"/var/jb/var/mobile/Library/Preferences/com.systembox.plist",
-                             @"/var/mobile/Library/Preferences/com.systembox.plist"]) {
+    // 文件双写:域被设置页 prune 时列表不丢。RootHide 随机
+    // jbroot 路径优先(只写 /var/jb 在 RootHide 可能落空)。
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    Dl_info info;
+    if (dladdr((void *)MMInstallBatch5G, &info) && info.dli_fname) {
+        NSString *image = @(info.dli_fname);
+        NSRange m = [image rangeOfString:@"/.jbroot-"];
+        if (m.location != NSNotFound) {
+            NSRange rest = NSMakeRange(m.location + 1,
+                image.length - m.location - 1);
+            NSRange slash = [image rangeOfString:@"/" options:0 range:rest];
+            if (slash.location != NSNotFound)
+                [paths addObject:[[image substringToIndex:slash.location]
+                    stringByAppendingString:
+                        @"/var/mobile/Library/Preferences/com.systembox.plist"]];
+        }
+    }
+    [paths addObject:@"/var/jb/var/mobile/Library/Preferences/com.systembox.plist"];
+    [paths addObject:@"/var/mobile/Library/Preferences/com.systembox.plist"];
+    for (NSString *path in paths) {
         NSMutableDictionary *d = [[NSDictionary dictionaryWithContentsOfFile:path] mutableCopy]
             ?: [NSMutableDictionary dictionary];
         d[key] = value;
@@ -720,16 +737,33 @@ static void MM5GAppLockSuspendFrontmost(void) {
 }
 
 // 长按图标快捷项:追加 启用/禁用面容ID(同原版文案/图标/type)。
-static IMP mm5gOrigShortcutItems;
-static NSArray *MM5GShortcutItems(id self, SEL _cmd) {
-    NSArray *items = mm5gOrigShortcutItems
-        ? ((NSArray *(*)(id, SEL))mm5gOrigShortcutItems)(self, _cmd) : nil;
+static NSString *MM5GAppLockBundleIDForIconView(id iconView) {
+    // 原版双取:applicationBundleIdentifier /
+    // applicationBundleIdentifierForShortcuts;再兜底 icon 本体
+    // (文件夹内/部分图标前两者为空,长按选项曾因此不出现)。
+    NSString *bundleID =
+        MM5GString(iconView, @selector(applicationBundleIdentifier))
+        ?: MM5GString(iconView,
+                       @selector(applicationBundleIdentifierForShortcuts));
+    if (bundleID.length) return bundleID;
+    id icon = MM5GMsg(iconView, @selector(icon));
+    return MM5GString(icon, @selector(applicationBundleID))
+        ?: MM5GString(icon, @selector(bundleIdentifier))
+        ?: MM5GString(MM5GMsg(icon, @selector(application)),
+                       @selector(bundleIdentifier));
+}
+static NSArray *MM5GAppLockAppendItem(NSArray *items, NSString *bundleID) {
     if (!MMOnDefaultOff(kAppLock)) return items;
-    // 原版查找序:applicationBundleIdentifier 优先,
-    // applicationBundleIdentifierForShortcuts 兜底。
-    NSString *bundleID = MM5GString(self, @selector(applicationBundleIdentifier))
-        ?: MM5GString(self, @selector(applicationBundleIdentifierForShortcuts));
     if (MM5GAppLockExempt(bundleID)) return items;
+    // 去重:三条菜单路径(getter/controller/setter)可能串联,
+    // 先摘旧的应用锁项再追加,防重复出现两条。
+    NSMutableArray *deduped = [NSMutableArray array];
+    for (id existing in items ?: @[]) {
+        NSString *t = MM5GString(existing, @selector(type));
+        if (![t isEqualToString:@"com.p2kdev.applock.toggleProtection"])
+            [deduped addObject:existing];
+    }
+    items = deduped;
     Class itemCls = objc_getClass("SBSApplicationShortcutItem");
     if (!itemCls) return items;
     BOOL protectedApp = MM5GAppLockIsProtected(bundleID);
@@ -765,6 +799,82 @@ static NSArray *MM5GShortcutItems(id self, SEL _cmd) {
     }
     return items.count ? [items arrayByAddingObject:item] : @[item];
 }
+// iOS16 长按菜单三条路径都接:SBIconView getter(原版)、
+// SBIconController iconManager:applicationShortcutItemsForIconView:
+// (菜单实际构建处)、SBIconView setApplicationShortcutItems:
+// (赋值处)。只钩 getter 时菜单不走它,选项不出现(真机无效)。
+static IMP mm5gOrigShortcutItems;
+static NSArray *MM5GShortcutItems(id self, SEL _cmd) {
+    NSArray *items = mm5gOrigShortcutItems
+        ? ((NSArray *(*)(id, SEL))mm5gOrigShortcutItems)(self, _cmd) : nil;
+    return MM5GAppLockAppendItem(items,
+                                 MM5GAppLockBundleIDForIconView(self));
+}
+static IMP mm5gOrigControllerShortcutItems;
+static NSArray *MM5GControllerShortcutItems(id self, SEL _cmd, id manager,
+                                           id iconView) {
+    NSArray *items = mm5gOrigControllerShortcutItems
+        ? ((NSArray *(*)(id, SEL, id, id))mm5gOrigControllerShortcutItems)(
+              self, _cmd, manager, iconView)
+        : nil;
+    return MM5GAppLockAppendItem(items,
+                                 MM5GAppLockBundleIDForIconView(iconView));
+}
+static IMP mm5gOrigSetShortcutItems;
+static void MM5GSetShortcutItems(id self, SEL _cmd, NSArray *items) {
+    items = MM5GAppLockAppendItem(items,
+                                  MM5GAppLockBundleIDForIconView(self));
+    if (mm5gOrigSetShortcutItems)
+        ((void (*)(id, SEL, id))mm5gOrigSetShortcutItems)(self, _cmd, items);
+}
+static void MM5GAppLockToggle(NSString *bundleID);
+static BOOL MM5GAppLockHandleItem(id item, id iconView) {
+    if (!MMOnDefaultOff(kAppLock)) return NO;
+    NSString *type = MM5GString(item, @selector(type));
+    if (![type isEqualToString:@"com.p2kdev.applock.toggleProtection"])
+        return NO;
+    NSString *bundleID = MM5GAppLockBundleIDForIconView(iconView);
+    if (MM5GAppLockExempt(bundleID)) return YES;
+    MM5GAppLockToggle(bundleID);
+    return YES;
+}
+static IMP mm5gOrigShouldActivate;
+static BOOL MM5GShouldActivate(id self, SEL _cmd, id item, NSInteger index) {
+    if (MM5GAppLockHandleItem(item, self)) return NO;
+    return mm5gOrigShouldActivate
+        ? ((BOOL (*)(id, SEL, id, NSInteger))mm5gOrigShouldActivate)(
+              self, _cmd, item, index)
+        : YES;
+}
+static IMP mm5gOrigControllerShouldActivate;
+static BOOL MM5GControllerShouldActivate(id self, SEL _cmd, id manager,
+                                        id item, NSInteger index,
+                                        id iconView) {
+    if (MM5GAppLockHandleItem(item, iconView)) return NO;
+    return mm5gOrigControllerShouldActivate
+        ? ((BOOL (*)(id, SEL, id, id, NSInteger, id))
+               mm5gOrigControllerShouldActivate)(self, _cmd, manager, item,
+                                                 index, iconView)
+        : YES;
+}
+static void MM5GAppLockToggle(NSString *bundleID) {
+    BOOL protectedApp = MM5GAppLockIsProtected(bundleID);
+    void (^toggle)(void) = ^{
+        NSMutableArray<NSString *> *apps =
+            [MM5GAppLockProtectedApps() mutableCopy];
+        if (protectedApp) [apps removeObject:bundleID];
+        else if (![apps containsObject:bundleID]) [apps addObject:bundleID];
+        MM5GSetStringArrayPref(kAppLockApps, apps);
+        if (!protectedApp) [MM5GAppLockUnlocked() removeObject:bundleID];
+    };
+    if (protectedApp) // 取消保护需认证(同原版)
+        MM5GAppLockAuthenticate(@"取消保护需要面容ID",
+                                ^(BOOL success) {
+                                    if (success) toggle();
+                                });
+    else
+        toggle();
+}
 static IMP mm5gOrigActivateShortcut;
 static BOOL MM5GActivateShortcut(id self, SEL _cmd, id shortcut,
                                 NSString *bundleID, id iconView) {
@@ -772,24 +882,7 @@ static BOOL MM5GActivateShortcut(id self, SEL _cmd, id shortcut,
     if (MMOnDefaultOff(kAppLock) &&
         [type isEqualToString:@"com.p2kdev.applock.toggleProtection"] &&
         !MM5GAppLockExempt(bundleID)) {
-        BOOL protectedApp = MM5GAppLockIsProtected(bundleID);
-        void (^toggle)(void) = ^{
-            // 以回退合并后的列表为基线写回,原版已保护的不丢。
-            NSMutableArray<NSString *> *apps =
-                [MM5GAppLockProtectedApps() mutableCopy];
-            if (protectedApp) [apps removeObject:bundleID];
-            else if (![apps containsObject:bundleID]) [apps addObject:bundleID];
-            MM5GSetStringArrayPref(kAppLockApps, apps);
-            if (!protectedApp) [MM5GAppLockUnlocked() removeObject:bundleID];
-        };
-        if (protectedApp) // 取消保护需认证(同原版),失败放行见上
-            MM5GAppLockAuthenticate(
-                @"取消保护需要面容ID",
-                ^(BOOL success) {
-                if (success) toggle();
-            });
-        else
-            toggle();
+        MM5GAppLockToggle(bundleID);
         return YES;
     }
     return mm5gOrigActivateShortcut
@@ -899,6 +992,22 @@ static void MM5GInstallAppLock(void) {
         MMSwizzle(object_getClass(iconView),
                   @selector(activateShortcut:withBundleIdentifier:forIconView:),
                   (IMP)MM5GActivateShortcut, &mm5gOrigActivateShortcut);
+        MMSwizzle(iconView, @selector(setApplicationShortcutItems:),
+                  (IMP)MM5GSetShortcutItems, &mm5gOrigSetShortcutItems);
+        MMSwizzle(iconView,
+                  @selector(shouldActivateApplicationShortcutItem:atIndex:),
+                  (IMP)MM5GShouldActivate, &mm5gOrigShouldActivate);
+    }
+    Class iconController = objc_getClass("SBIconController");
+    if (iconController) {
+        MMSwizzle(iconController,
+                  @selector(iconManager:applicationShortcutItemsForIconView:),
+                  (IMP)MM5GControllerShortcutItems,
+                  &mm5gOrigControllerShortcutItems);
+        MMSwizzle(iconController,
+                  @selector(iconManager:shouldActivateApplicationShortcutItem:atIndex:forIconView:),
+                  (IMP)MM5GControllerShouldActivate,
+                  &mm5gOrigControllerShouldActivate);
     }
     Class workspace = objc_getClass("SBMainWorkspace");
     if (workspace)

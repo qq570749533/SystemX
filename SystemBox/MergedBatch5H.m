@@ -703,6 +703,20 @@ static void HCalculateInitial(id self, SEL _cmd) {
         HIndTeardown();
     }
 }
+static IMP hOrigViewDidLoad;
+static void HViewDidLoad(id self, SEL _cmd) {
+    if (hOrigViewDidLoad)
+        ((void (*)(id, SEL))hOrigViewDidLoad)(self, _cmd);
+    hIndVC = self;
+    if (HIndicatorsOn()) { hIndWasOn = YES; HIndEnsureDots(); }
+}
+static IMP hOrigViewWillAppear;
+static void HViewWillAppear(id self, SEL _cmd, BOOL animated) {
+    if (hOrigViewWillAppear)
+        ((void (*)(id, SEL, BOOL))hOrigViewWillAppear)(self, _cmd, animated);
+    hIndVC = self;
+    if (HIndicatorsOn()) { hIndWasOn = YES; HIndEnsureDots(); }
+}
 static IMP hOrigViewDidAppear;
 static void HViewDidAppear(id self, SEL _cmd, BOOL animated) {
     if (hOrigViewDidAppear)
@@ -805,6 +819,12 @@ static void HInstallIndicators(void) {
                   (IMP)HCalculateInitial, &hOrigCalculateInitial);
         MMSwizzle(vcCls, @selector(viewDidAppear:),
                   (IMP)HViewDidAppear, &hOrigViewDidAppear);
+        // VC 可能在 hook 前已创建、calculateInitial 已跑过:
+        // viewDidLoad/viewWillAppear 多点捕获,防 hIndVC 恒 nil。
+        MMSwizzle(vcCls, @selector(viewDidLoad),
+                  (IMP)HViewDidLoad, &hOrigViewDidLoad);
+        MMSwizzle(vcCls, @selector(viewWillAppear:),
+                  (IMP)HViewWillAppear, &hOrigViewWillAppear);
     } else missing = YES;
     Class ringerCls = objc_getClass("SBRingerControl");
     if (ringerCls) {
@@ -845,7 +865,7 @@ static void HInstallIndicators(void) {
                   (IMP)HAppDidFinishLaunching,
                   &hOrigAppDidFinishLaunching);
     else missing = YES;
-    if (missing && hIndRetries < 10) {
+    if ((missing || (HIndicatorsOn() && !hIndVC)) && hIndRetries < 60) {
         hIndRetries++;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                      2 * NSEC_PER_SEC),

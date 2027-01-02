@@ -1889,6 +1889,9 @@ static void MM5BInstallChoicyPatch(void) {
 // 通知(Choicy/KeyBar/LeftPan 私有类),每 hook installed 旗防重复
 // swizzle。无 ctor,不建 UIKit 对象(观察者/定时器除外)。
 void MMInstallBatch5B(void) {
+    // 微信保打开:LeftPan/KeyBar/ChoicyPatch 整批不进微信
+    // (此前靠分流不调用,此处明示防其它入口误装)。
+    if ([MMBundleID() isEqualToString:@"com.tencent.xin"]) return;
     MMGateInit();
     MM5BInstallKeyBar();
     MM5BInstallLeftPan();

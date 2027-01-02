@@ -544,7 +544,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>给应用加锁，打开需验证。默认关，失败放行。</string>
+			<string>长按应用启用/禁用面容ID，打开受保护应用需验证。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

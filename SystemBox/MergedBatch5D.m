@@ -2005,7 +2005,17 @@ static BOOL B5DWXExternalActive(void) {
     return NO;
 }
 static BOOL B5DWXBlocked(void) {
-    return B5DWXOn() && B5DWXExternalActive();
+    if (!B5DWXOn()) return NO;
+    // 音频钩高频调用:externalActive 要查 calls 集合+锁,
+    // 0.5s 缓存防拖微信主线程;通话状态变化最迟 0.5s 生效。
+    static volatile double cachedAt;
+    static volatile int cached;
+    double now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - cachedAt < 0.5) return cached != 0;
+    BOOL blocked = B5DWXExternalActive();
+    cached = blocked ? 1 : 0;
+    cachedAt = now;
+    return blocked;
 }
 static void B5DWXRegisterOwnUUID(id uuid) {
     if (!uuid) return;
