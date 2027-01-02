@@ -284,9 +284,6 @@ static IMP mm5eOrigSWTitle;
 static IMP mm5eOrigSWSummary;
 
 static BOOL MM5EHSOn(void) { return MMOnDefaultOff(@"hideSerialEnabled"); }
-static BOOL MM5EHSActivation(void) {
-    return MMOnDefaultOff(@"hideSerialActivation");
-}
 static BOOL MM5EHSHideAll(void) {
     return MMOnDefaultOff(@"hideSerialHideAll");
 }
@@ -325,13 +322,11 @@ static NSString *MM5EHSAboutKey(NSString *identifier) {
             @"Carrier Lock": @"hsCarrierLock",
         };
     });
-    if (kCFCoreFoundationVersionNumber >= 1932.101) {
-        if ([identifier isEqualToString:@"ProductVersion"])
-            return @"hsSoftware";
-    } else {
-        if ([identifier isEqualToString:@"SW_VERSION_SPECIFIER"])
-            return @"hsSoftware";
-    }
+    // iOS 16.5 的 CF 版本已高于 1932.101,但 About 仍用
+    // SW_VERSION_SPECIFIER;两标识都认,不按 CF 二选一。
+    if ([identifier isEqualToString:@"ProductVersion"] ||
+        [identifier isEqualToString:@"SW_VERSION_SPECIFIER"])
+        return @"hsSoftware";
     return table[identifier];
 }
 static NSString *MM5ECellIdentifier(id cell) {
@@ -442,31 +437,13 @@ static void MM5EHSRebootUserSpace(void) {
                     (char *const *)argv, NULL) == 0 && pid > 0)
         waitpid(pid, NULL, 4);
 }
-static void MM5EHSEnterActivation(void) {
-    BOOL ok = [[NSFileManager defaultManager]
-        removeItemAtPath:
-            @"/var/mobile/Library/Preferences/com.apple.purplebuddy.plist"
-                   error:nil];
-    if (ok) MM5EHSRebootUserSpace();
-}
 static void MM5EHSShowAlert(id presenter) {
     if (![presenter isKindOfClass:[UIViewController class]]) return;
     UIViewController *vc = presenter;
-    BOOL activation = MM5EHSActivation();
     UIAlertController *alert = [UIAlertController
         alertControllerWithTitle:@"隐藏序列号"
-                         message:activation
-        ? @"The “Enter Activation Mode” performs the re-setup "
-          @"without deleting the device data." : nil
+                         message:@"用户空间重启不会删除设备数据。"
                   preferredStyle:UIAlertControllerStyleActionSheet];
-    if (activation) {
-        [alert addAction:[UIAlertAction
-            actionWithTitle:@"进入激活模式"
-                      style:UIAlertActionStyleDestructive
-                    handler:^(UIAlertAction *a) {
-                        MM5EHSEnterActivation();
-                    }]];
-    }
     [alert addAction:[UIAlertAction
         actionWithTitle:@"用户空间重启"
                   style:UIAlertActionStyleDefault
