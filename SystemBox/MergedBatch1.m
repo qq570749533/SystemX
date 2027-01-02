@@ -1208,17 +1208,3 @@ void MMInstallBatch1(void) {
     B1InstallNGC();
 #endif
 }
-void MMInstallBatch1Ctor(void) {
-    if (SBXIsGuardedFamily()) return;
-    MMGateInit();
-    // ctor 内不碰 UIKit/渲染(触摸轨迹 scale=0 渲染曾卡注销):
-    // 安装移主队列异步,延迟重试兜底晚加载类。
-    dispatch_async(dispatch_get_main_queue(), ^{ MMInstallBatch1(); });
-    // 私有类可能晚加载:同宿主节奏延迟重试,安装本身幂等
-    for (NSNumber *delay in @[@0.5, @2.0, @5.0]) {
-        dispatch_after(
-            dispatch_time(DISPATCH_TIME_NOW,
-                          (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
-            dispatch_get_main_queue(), ^{ MMInstallBatch1(); });
-    }
-}

@@ -1370,7 +1370,6 @@ static IMP gZoneOrigIconGlyph = NULL;
 static IMP gZoneOrigSelectedIconGlyph = NULL;
 static BOOL gZoneHooksInstalled = NO;
 static BOOL gZoneModuleHooksInstalled = NO;
-static NSInteger gZoneRetryCount = 0;
 static const void *kFZoneTouchBeganKey = &kFZoneTouchBeganKey;
 static BOOL gZoneHandling = NO;
 static CFAbsoluteTime gZoneTouchBeganAt = 0; // 原版全局按下时刻
@@ -1677,7 +1676,6 @@ static void FInstallZone(void) {
                             (IMP)FZoneSelectedIconGlyph,
                             &gZoneOrigSelectedIconGlyph);
             gZoneModuleHooksInstalled = ok;
-            gZoneRetryCount = 0;
         } else if (!gZoneRetryScheduled) {
             // 原版 ctor 多档延迟重试:0.6/1.6/3/6/12s。
             gZoneRetryScheduled = YES;

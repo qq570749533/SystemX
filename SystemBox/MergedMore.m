@@ -1149,7 +1149,6 @@ static void MMKillCfprefsd(void) {
 }
 static void MMSyncCCMute(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        static BOOL forcedRefreshDone;
         NSString *path = @"/var/Managed Preferences/mobile/"
                          @"com.apple.control-center.MuteModule.plist";
         NSFileManager *fm = [NSFileManager defaultManager];
@@ -1214,7 +1213,6 @@ static void MMSyncCCMute(void) {
                 }
             }
         }
-        forcedRefreshDone = YES;
         if (changed) MMKillCfprefsd(); // 无变化不杀 cfprefsd
     });
 }

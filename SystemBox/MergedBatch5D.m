@@ -665,7 +665,6 @@ static BOOL b5dSPEnabledOrig = YES;
 static NSString *b5dSPConfigSource;
 static NSString *b5dSPProcessLabel;
 static unsigned long long b5dSPCalls;
-static unsigned long long b5dSPHiddenTotal;
 static BOOL b5dSPStatusDirty;
 static double b5dSPLastStatusWrite;
 static double b5dSPLastConfigCheck;
@@ -673,7 +672,6 @@ static long b5dSPConfigMtimeSec;
 static long b5dSPConfigMtimeNsec;
 static BOOL b5dSPNotifyRegistered;
 static BOOL b5dSPStatusClearedOld;
-static BOOL b5dSPInitialized;
 
 static NSString *B5DSPConfigPath(void) {
     return B5DJBRootPath(
@@ -793,7 +791,6 @@ static void B5DSPCountCall(NSString *label, NSUInteger delta) {
     @synchronized (b5dSPLock) {
         b5dSPCounters[label] =
             @(b5dSPCounters[label].unsignedLongLongValue + delta);
-        b5dSPHiddenTotal += delta;
         b5dSPStatusDirty = YES;
     }
     B5DSPWriteStatus(NO);
@@ -1159,7 +1156,6 @@ static void B5DInstallStayPutCore(void) {
     B5DSPLoadConfig(); // 无条件 loadConfig:关时也须读配置供热开
     if (B5DStayPutOn()) {
         B5DSPWriteStatus(YES);
-        b5dSPInitialized = YES;
     }
 }
 

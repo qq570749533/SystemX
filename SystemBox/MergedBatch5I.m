@@ -121,7 +121,6 @@
 #import <mach/mach.h>
 #import <errno.h>
 #import "MergedMore.h"
-#include <pthread.h>
 void MMInstallBatch5I(void);
 void MM5IRequestNativeExpansion(void);
 

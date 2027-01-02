@@ -953,7 +953,9 @@ __attribute__((constructor)) static void MTInit(void) {
             NULL, MTPrefsChanged, CFSTR("com.systembox.prefschanged"), NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
         MTInstallAll();
+#if defined(SBX_ROLE_APPS)
         _dyld_register_func_for_add_image(MTImageAdded);
+#endif
         // 私有类晚加载补装(分享菜单/设置页类)
         for (NSNumber *delay in @[@0.5, @2.0]) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,

@@ -1248,13 +1248,3 @@ void MMInstallBatch3(void) {
     B3InstallSwipeAway();
 #endif
 }
-
-void MMInstallBatch3Ctor(void) {
-    if (SBXIsGuardedFamily()) return;
-    MMGateInit();
-    MMInstallBatch3();
-    // 私有类可能晚加载(MediaRemoteUI/通知类),有限重试补装。
-    for (NSNumber *delay in @[@0.5, @1.5, @3.0]) {
-        B3After(delay.doubleValue, ^{ MMInstallBatch3(); });
-    }
-}

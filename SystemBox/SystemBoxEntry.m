@@ -30,9 +30,6 @@ static void SBXInstallRole(void) {
 }
 #elif defined(SBX_ROLE_APPS)
 static void SBXInstallRole(void) {
-    if (SBXIsGuardedFamily()) return; // 微信/QQ/抖音族整批不装
-    if ([[NSProcessInfo processInfo].processName
-            isEqualToString:@"replayd"]) return;
     SBXSafe(MMInstallMergedMore);
     SBXSafe(MMInstallMore3);
     SBXSafe(MMInstallBatch1);
@@ -53,7 +50,6 @@ static void SBXInstallRole(void) {
 // 只注入 Preferences:内部存储/存储页、隐藏序列号、设置电源菜单、
 // Choicy 置顶、隐藏电池维修提示设置侧、铃声试听渐强、PassBy 设置侧。
 static void SBXInstallRole(void) {
-    if (SBXIsGuardedFamily()) return;
     SBXSafe(MMInstallMergedMore);
     SBXSafe(MMInstallBatch4);
     SBXSafe(MMInstallBatch5B);
@@ -64,7 +60,6 @@ static void SBXInstallRole(void) {
 // 只注入 AppStore+扩展/appstored:去广告(Ten ctor)、应用标识、StayPut。
 // Swift 只在此 dylib。
 static void SBXInstallRole(void) {
-    if (SBXIsGuardedFamily()) return;
     SBXSafe(MMInstallBatch5D);
     SBXSafe(MMInstallBatch5F);
 }
@@ -73,7 +68,6 @@ static void SBXInstallRole(void) {
 // ExactTime/强制震动(mobiletimerd)、备忘录只读、Sileo 头像、
 // MediaRemoteUI 滑动关闭、Documents 仅浏览、电话/短信(保留过滤)。
 static void SBXInstallRole(void) {
-    if (SBXIsGuardedFamily()) return;
     SBXSafe(MMInstallMore3);
     SBXSafe(MMInstallBatch3);
     SBXSafe(MMInstallBatch4);
@@ -84,7 +78,6 @@ static void SBXInstallRole(void) {
 #elif defined(SBX_ROLE_SERVICES)
 // 只注入 chronod/WidgetRenderer/Siri 服务:透明小组件渲染侧、Siri 边缘发光。
 static void SBXInstallRole(void) {
-    if (SBXIsGuardedFamily()) return;
     SBXSafe(MMInstallMore3);
     SBXSafe(MMInstallBatch5E);
 }
@@ -95,12 +88,10 @@ static void SBXInstallRole(void) {
 // 静音五 C 函数 + WXNoInterrupt;开关热切换靠轻回调重读两单键 gate。
 static BOOL sbxWeChatLaunched;
 static void SBXInstallWeChatNow(void) {
-    if (![MMBundleID() isEqualToString:@"com.tencent.xin"]) return;
     SBXSafe(MMInstallMore2);
     SBXSafe(MMInstallBatch5D);
 }
 static void SBXInstallWeChat(void) {
-    if (![MMBundleID() isEqualToString:@"com.tencent.xin"]) return;
     if (sbxWeChatLaunched) {
         dispatch_async(dispatch_get_main_queue(), ^{
             SBXInstallWeChatNow();
@@ -149,7 +140,6 @@ __attribute__((constructor)) static void SBXEntryInit(void) {
 __attribute__((constructor)) static void SBXEntryInit(void) {
 #if defined(SBX_ROLE_APPS) || defined(SBX_ROLE_PREFS) || defined(SBX_ROLE_STORE) || defined(SBX_ROLE_SYSAPPS) || defined(SBX_ROLE_SERVICES)
     if (SBXIsGuardedFamily()) return;
-    if ([[NSProcessInfo processInfo].processName
             isEqualToString:@"replayd"]) return;
 #endif
     @autoreleasepool {

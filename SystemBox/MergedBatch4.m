@@ -865,23 +865,3 @@ void MMInstallBatch4(void) {
         MM4InstallExplosiveIcons();
     }
 }
-
-// ctor:gate 初始化 + 安装 + 延迟补装(私有类可能晚于 ctor 加载,
-// 仿 MergedMore2/3 模式)。若宿主已有统一 ctor 调
-// MMInstallBatch4,可去掉 constructor 属性只保留函数体调用。
-__attribute__((constructor)) void MMInstallBatch4Ctor(void) {
-    @autoreleasepool {
-        NSString *bundleID = MMBundleID();
-        if (![bundleID isEqualToString:@"com.apple.Preferences"] &&
-            ![bundleID isEqualToString:@"org.coolstar.SileoStore"] &&
-            ![bundleID isEqualToString:@"com.apple.springboard"])
-            return;
-        MMGateInit();
-        MMInstallBatch4();
-        for (NSNumber *delay in @[@0.5, @2.0, @5.0]) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
-                dispatch_get_main_queue(), ^{ MMInstallBatch4(); });
-        }
-    }
-}

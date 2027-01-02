@@ -613,9 +613,6 @@ static void SBRefreshPhotosPrefsIfStale(void) {
 // 置信度标注：精确=反汇编控制流/常量/selector 唯一确定；近似=主干确证、个别
 // selector/常量/字符串按报告§6.2 概要与调用点推定；近似(低)=仅结构级重构。
 // 原型见文件头（172 条，含 14 组同地址重复声明，本节以转发包装展开）。
-#import <objc/message.h>
-#import <dlfcn.h>
-
 // 本节内部工具（非原二进制 helper，不计入 helper 总数）
 static id SBXMsg(id obj, SEL sel) {
     return (obj && sel && [obj respondsToSelector:sel])

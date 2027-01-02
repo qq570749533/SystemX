@@ -112,7 +112,6 @@ static BOOL INSHookClassMethod(Class cls, SEL selector, IMP replacement, IMP *or
 // 只改变 UI 呈现，不写电池数据、不改硬件保护。
 
 static BOOL ins_batteryWarningSuppress = NO;
-static int ins_batteryToken = -1;
 static char kInsBatteryCellKey;
 static char kInsBatterySectionKey;
 static NSInteger ins_batteryUnknownPartSection = NSNotFound;
