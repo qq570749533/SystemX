@@ -48,6 +48,8 @@
 #import <math.h>
 #import <string.h>
 #import <sys/utsname.h>
+#include <unistd.h>
+#include <stdlib.h>
 #import "MergedMore.h"
 
 void MMInstallBatch5F(void);
@@ -1228,7 +1230,7 @@ static void FStoreLayoutCell(UIView *cell) {
                             @"accessibilityTitleLabel"]) {
         id label = FMsg(cell, NSSelectorFromString(key));
         if ([label isKindOfClass:[UIView class]] &&
-            ![(UIView *)label hidden]) {
+            ![(UIView *)label isHidden]) {
             CGRect r = [(UIView *)label
                 convertRect:[(UIView *)label bounds] toView:content];
             if (CGRectGetMaxY(r) > 0)
@@ -1775,6 +1777,96 @@ static CALayer *FKbrcNamedLayer(CALayer *parent, NSString *name,
     [parent addSublayer:layer];
     return layer;
 }
+// 液态玻璃视图:照用户 QPBatteryGlass QPGlassView 源码配方——
+// CABackdropLayer + gaussianBlur(半径5,normalizeEdges) +
+// 对角高光渐变(0.22)+ overlay 高光增强(0.40),高光以
+// 0.75 宽描边 mask 裁出边缘亮线;白 tint 0.12 在容器层叠加。
+@interface SBXKBGlassView : UIView {
+    CAGradientLayer *_specular;
+    CALayer *_specularMask;
+    CAGradientLayer *_specularBoost;
+    CALayer *_boostMask;
+}
+@property (nonatomic, assign) CGFloat sbxCornerRadius;
+@end
+@implementation SBXKBGlassView
++ (Class)layerClass {
+    return NSClassFromString(@"CABackdropLayer") ?: [CALayer class];
+}
+- (CAGradientLayer *)sbx_specularWithAlpha:(CGFloat)alpha
+                                   overlay:(BOOL)overlay {
+    CAGradientLayer *g = [CAGradientLayer layer];
+    g.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:alpha].CGColor,
+                 (id)[UIColor clearColor].CGColor,
+                 (id)[UIColor colorWithWhite:1.0 alpha:alpha].CGColor];
+    g.locations = @[@0.0, @0.5, @1.0];
+    g.startPoint = CGPointMake(0.8535, 0.1465);
+    g.endPoint = CGPointMake(0.1465, 0.8535);
+    if (overlay) g.compositingFilter = @"overlayBlendMode";
+    return g;
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    @try {
+        self.userInteractionEnabled = NO;
+        self.backgroundColor = [UIColor clearColor];
+        self.opaque = NO;
+        CALayer *layer = self.layer;
+        [layer setValue:@NO forKey:@"layerUsesCoreImageFilters"];
+        [layer setValue:@YES forKey:@"windowServerAware"];
+        [layer setValue:[NSString stringWithFormat:
+            @"dylv.kbglass.p%d.g%u", (int)getpid(),
+            (unsigned)arc4random()] forKey:@"groupName"];
+        [layer setValue:@"dylv.liqlite.kbglass"
+                 forKey:@"groupNamespace"];
+        [layer setValue:@YES forKey:@"ignoresScreenClip"];
+        [layer setValue:@1.0 forKey:@"scale"];
+        Class filterCls = NSClassFromString(@"CAFilter");
+        id blur = nil;
+        if ([filterCls respondsToSelector:@selector(filterWithType:)])
+            blur = [filterCls performSelector:@selector(filterWithType:)
+                                   withObject:@"gaussianBlur"];
+        if (!blur &&
+            [filterCls respondsToSelector:@selector(filterWithName:)])
+            blur = [filterCls performSelector:@selector(filterWithName:)
+                                   withObject:@"gaussianBlur"];
+        if (blur) {
+            [blur setValue:@5.0 forKey:@"inputRadius"];
+            [blur setValue:@YES forKey:@"inputNormalizeEdges"];
+            layer.filters = @[blur];
+        }
+        _specular = [self sbx_specularWithAlpha:0.22 overlay:NO];
+        _specularMask = [CALayer layer];
+        _specularMask.backgroundColor = [UIColor clearColor].CGColor;
+        _specularMask.borderColor = [UIColor blackColor].CGColor;
+        _specular.mask = _specularMask;
+        [layer addSublayer:_specular];
+        _specularBoost = [self sbx_specularWithAlpha:0.40 overlay:YES];
+        _boostMask = [CALayer layer];
+        _boostMask.backgroundColor = [UIColor clearColor].CGColor;
+        _boostMask.borderColor = [UIColor blackColor].CGColor;
+        _specularBoost.mask = _boostMask;
+        [layer addSublayer:_specularBoost];
+    } @catch (__unused NSException *e) {}
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    @try {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        for (CAGradientLayer *g in @[_specular, _specularBoost])
+            g.frame = self.bounds;
+        for (CALayer *m in @[_specularMask, _boostMask]) {
+            m.frame = self.bounds;
+            m.cornerRadius = self.sbxCornerRadius;
+            m.borderWidth = 0.75;
+        }
+        [CATransaction commit];
+    } @catch (__unused id e) {}
+}
+@end
 static void FKbrcLayoutHost(UIView *host) {
     if (!gKbrcHosts)
         gKbrcHosts = [NSHashTable weakObjectsHashTable];
@@ -1839,26 +1931,19 @@ static void FKbrcLayoutHost(UIView *host) {
         glass = [[UIView alloc] initWithFrame:CGRectZero];
         glass.userInteractionEnabled = NO;
         glass.backgroundColor = [UIColor clearColor];
-        NSInteger styleValue = (NSInteger)MMNumber(@"kbrcBlurStyle");
-        UIBlurEffectStyle style = styleValue == 0
-            ? UIBlurEffectStyleSystemThinMaterial
-            : (UIBlurEffectStyle)styleValue;
-        UIVisualEffectView *blur = [[UIVisualEffectView alloc]
-            initWithEffect:[UIBlurEffect effectWithStyle:style]];
-        blur.userInteractionEnabled = NO;
-        blur.autoresizingMask =
+        // 液态玻璃(QPBatteryGlass 配方):backdrop 高斯磨砂 +
+        // 白 tint 0.12 + 对角高光描边,替代原系统材质 blur。
+        SBXKBGlassView *liquid = [[SBXKBGlassView alloc]
+            initWithFrame:CGRectZero];
+        liquid.tag = 90211;
+        liquid.autoresizingMask =
             UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [glass addSubview:blur];
+        [glass addSubview:liquid];
         UIView *tint = [[UIView alloc] initWithFrame:CGRectZero];
         tint.userInteractionEnabled = NO;
         tint.autoresizingMask =
             UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        tint.backgroundColor = [UIColor colorWithDynamicProvider:
-            ^UIColor *(UITraitCollection *traits) {
-            return traits.userInterfaceStyle == UIUserInterfaceStyleDark
-                ? [UIColor colorWithWhite:1 alpha:0.08]
-                : [UIColor colorWithWhite:1 alpha:0.35];
-        }];
+        tint.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
         [glass addSubview:tint];
         objc_setAssociatedObject(host, kKbrcGlassKey, glass,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1871,6 +1956,12 @@ static void FKbrcLayoutHost(UIView *host) {
     glass.hidden = NO;
     for (UIView *sub in glass.subviews) sub.frame = glass.bounds;
     CGFloat radius = (CGFloat)FNum(@"kbrcPanelRadius", 26);
+    SBXKBGlassView *liquidView =
+        (SBXKBGlassView *)[glass viewWithTag:90211];
+    if ([liquidView isKindOfClass:[SBXKBGlassView class]]) {
+        liquidView.sbxCornerRadius = radius;
+        [liquidView setNeedsLayout];
+    }
     CGRect glassBounds = glass.bounds;
     // even-odd 遮罩:大矩形挖掉顶部圆角面板外区域(原版做法)。
     CAShapeLayer *mask = objc_getAssociatedObject(host, kKbrcMaskKey);
