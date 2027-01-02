@@ -97,7 +97,38 @@ static NSString *const kHCowbell = @"cowbellXEnabled";
 static BOOL HIsSpringBoard(void) {
     return [MMBundleID() isEqualToString:@"com.apple.springboard"];
 }
-static BOOL HIndicatorsOn(void) { return MMOnDefaultOff(kHIndicators); }
+static BOOL HIndicatorsOn(void) {
+    if (MMOnDefaultOff(kHIndicators)) return YES;
+    // 门控快照恒关兜底:直读偏好文件/域显式值(开关后开时
+    // prefschanged 未刷新到本批次,圆点永不建)。
+    for (NSString *path in @[
+            @"/var/jb/var/mobile/Library/Preferences/"
+             "com.systembox.plist",
+            @"/var/mobile/Library/Preferences/com.systembox.plist"]) {
+        id dict = [NSDictionary dictionaryWithContentsOfFile:path];
+        id v = [dict isKindOfClass:[NSDictionary class]]
+            ? dict[kHIndicators] : nil;
+        if ([v isKindOfClass:[NSNumber class]] ||
+            [v isKindOfClass:[NSString class]])
+            return [v boolValue];
+    }
+    CFPreferencesAppSynchronize(CFSTR("com.systembox"));
+    CFPropertyListRef v = CFPreferencesCopyAppValue(
+        (__bridge CFStringRef)kHIndicators, CFSTR("com.systembox"));
+    if (v) {
+        BOOL on = NO;
+        if (CFGetTypeID(v) == CFBooleanGetTypeID())
+            on = CFBooleanGetValue((CFBooleanRef)v);
+        else if (CFGetTypeID(v) == CFNumberGetTypeID()) {
+            int n = 0;
+            CFNumberGetValue((CFNumberRef)v, kCFNumberIntType, &n);
+            on = n != 0;
+        }
+        CFRelease(v);
+        return on;
+    }
+    return NO;
+}
 static BOOL HCowbellOn(void) { return MMOnDefaultOff(kHCowbell); }
 // 数值子项:MMNumber 缺键与显式 0 不可区分,0 时用固化值。
 static double HNum(NSString *key, double solidified) {
@@ -666,6 +697,32 @@ static void HIndRefresh(void) {
     }
     BOOL turnedOn = !hIndWasOn;
     hIndWasOn = YES;
+    if (!hIndVC) {
+        // VC 在 hook 安装前已创建、calculateInitial 已跑过时,
+        // 遍历窗口 VC 树捕获现有实例,不等下次出现。
+        Class vcCls = objc_getClass(
+            "SBRecordingIndicatorViewController");
+        if (vcCls) {
+            NSMutableArray *stack = [NSMutableArray array];
+            for (UIScene *scene in [UIApplication
+                    sharedApplication].connectedScenes) {
+                if (![scene isKindOfClass:[UIWindowScene class]])
+                    continue;
+                for (UIWindow *win in
+                        ((UIWindowScene *)scene).windows)
+                    if (win.rootViewController)
+                        [stack addObject:win.rootViewController];
+            }
+            while (stack.count && !hIndVC) {
+                UIViewController *vc = stack.lastObject;
+                [stack removeLastObject];
+                if ([vc isKindOfClass:vcCls]) { hIndVC = vc; break; }
+                [stack addObjectsFromArray:vc.childViewControllers];
+                if (vc.presentedViewController)
+                    [stack addObject:vc.presentedViewController];
+            }
+        }
+    }
     if (!hIndVC) return; // VC 未出现,等 calculateInitial/viewDidAppear
     BOOL created = HIndEnsureDots();
     for (NSInteger i = 0; i < HIndCount; i++) {
