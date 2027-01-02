@@ -425,7 +425,9 @@ __attribute__((constructor)) static void OKEntry(void) {
     if ([[NSProcessInfo processInfo].processName isEqualToString:@"replayd"]) return;
     // 微信保打开优先:OLED 键盘扫描/涂黑在微信内停装。
     if ([[NSBundle mainBundle].bundleIdentifier
-            isEqualToString:@"com.tencent.xin"]) return;
+            isEqualToString:@"com.tencent.xin"] ||
+        [[NSBundle mainBundle].bundleIdentifier
+            isEqualToString:@"com.tencent.mqq"]) return;
     // 已并入主 dylib(注入含 UIKit,同原版范围),其余进程不做门控
     SBXFeatureWatch();
     // 键盘类晚加载:每次键盘将出现时补装(幂等,已装跳过)
