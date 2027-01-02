@@ -1350,7 +1350,7 @@ static id MM5EDXElemIvarGet(id self, SEL _cmd) {
                             &ivar, &slot))
         return nil;
     if (MM5EDXElemIsWeakIvar(name))
-        return objc_loadWeak((id __weak *)slot);
+        return ((id (*)(void *))objc_loadWeak)(slot);
     __unsafe_unretained id value = *(__unsafe_unretained id *)slot;
     if (!MM5EPlausibleObjectPtr((__bridge const void *)value))
         return nil;
@@ -1374,7 +1374,7 @@ static void MM5EDXElemIvarSet(id self, SEL _cmd, id value) {
             (__bridge const void *)value))
         return;
     if (MM5EDXElemIsWeakIvar(name))
-        objc_storeWeak((id __weak *)slot, value);
+        ((id (*)(void *, id))objc_storeWeak)(slot, value);
     else
         object_setIvarWithStrongDefault(self, ivar, value);
 }
@@ -1464,7 +1464,7 @@ static void MM5EDXElemDealloc(__unsafe_unretained id self,
         void *slot = NULL;
         if (MM5EDXElemIvarSlot(self, name.UTF8String, '@',
                                NULL, &slot))
-            objc_storeWeak((id __weak *)slot, nil);
+            ((id (*)(void *, id))objc_storeWeak)(slot, nil);
     }
     struct objc_super sup = { self, [NSObject class] };
     ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)
