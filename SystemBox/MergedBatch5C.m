@@ -1779,7 +1779,7 @@ static NSString *B5CCCLocalize(NSString *key) {
 typedef unsigned int B5CIOConnect;
 typedef B5CIOConnect (*B5CIORegisterFn)(void *, void *, void *,
                                         B5CIOConnect *);
-static int b5cReverieState; // 0 idle 1 waking 2 guided 3 sleeping 4 manual
+static int b5cReverieState = 1; // 1 waking(初始,亮屏不抑制) 2 guided 3 sleeping 4 manual;0 仅休眠流程内
 static int b5cReverieVolumeCount;
 static BOOL b5cReverieSavedAirplane, b5cReverieSavedLowPower;
 static BOOL b5cReverieSavedPlaying;
@@ -2021,6 +2021,7 @@ static void B5CInstallReverie(void) {
                 @"volumeIncreasePress:"),
                 (IMP)B5CVolumeIncrease, &b5cOrigVolumeIncrease);
         b5cReverieActive = YES;
+        if (b5cReverieState == 0) b5cReverieState = 1; // 重开不抑制亮屏
         // ctor 阶段同步开电池监控会同步发通知,他人观察者在 UIKit
         // 未就绪时调 UIScreen 断言崩(CI #204 卡注销实锤)。延迟到
         // SB 启动后主队列再开+注册观察者。
