@@ -1785,6 +1785,8 @@ static BOOL b5cReverieSavedAirplane, b5cReverieSavedLowPower;
 static BOOL b5cReverieSavedPlaying;
 static B5CIOConnect b5cReverieRootPort;
 static void *b5cReverieNotifyPort;
+static B5CIOConnect b5cReverieNotifier;
+static BOOL b5cReverieExternalRegistered;
 static id b5cReverieBatteryObserver;
 static BOOL b5cReverieActive;
 static IMP b5cOrigBacklightTurnOn;
@@ -1837,10 +1839,12 @@ static void B5CReveriePowerCallback(void *refcon, B5CIOConnect service,
         typedef int (*Fn)(B5CIOConnect, long);
         Fn allow = (Fn)B5CIOKitFn("IOAllowPowerChange");
         if (allow) allow(b5cReverieRootPort, 0x280);
-    } else if (messageType == 0x320) { // kIOMessageSystemWillSleep
-        typedef int (*Fn)(B5CIOConnect, long);
-        Fn cancel = (Fn)B5CIOKitFn("IOCancelPowerChange");
-        if (cancel) cancel(b5cReverieRootPort, 0x320);
+    } else {
+        if (messageType == 0x320) { // kIOMessageSystemWillSleep
+            typedef int (*Fn)(B5CIOConnect, long);
+            Fn cancel = (Fn)B5CIOKitFn("IOCancelPowerChange");
+            if (cancel) cancel(b5cReverieRootPort, 0x320);
+        }
         typedef int (*SleepFn)(B5CIOConnect);
         SleepFn sleepFn = (SleepFn)B5CIOKitFn("IOPMSleepSystem");
         if (sleepFn) sleepFn(b5cReverieRootPort);
@@ -1852,7 +1856,7 @@ static void B5CReverieEnterSleep(void) {
     id backlight = B5CSharedInstance(@"SBBacklightController");
     id lock = B5CSharedInstance(@"SBLockScreenManager");
     id media = B5CSharedInstance(@"SBMediaController");
-    if (!airplane || !backlight || !lock || !media) return;
+    if (airplane && backlight && lock && media) {
     b5cReverieSavedAirplane = B5CMsgBool(airplane,
         NSSelectorFromString(@"isInAirplaneMode"));
     b5cReverieSavedLowPower = [[NSProcessInfo processInfo]
@@ -1890,14 +1894,21 @@ static void B5CReverieEnterSleep(void) {
     if ([backlight respondsToSelector:fadeSel])
         ((void (*)(id, SEL, NSInteger))objc_msgSend)(
             backlight, fadeSel, 0);
-    B5CGuidedAccess(YES, ^{ b5cReverieState = 2; });
+    }
+    // 原版 completion 为空:状态保持 userSlept/autoSlept。旧合并版
+    // 在回调里改 state=2,亮屏抑制与音量唤醒判定(3/0)随即失效,
+    // 休眠看起来无效。
+    B5CGuidedAccess(YES, nil);
     [[UIDevice currentDevice] setProximityMonitoringEnabled:NO];
     B5CIORegisterFn reg = (B5CIORegisterFn)
         B5CIOKitFn("IORegisterForSystemPower");
     if (reg) {
+        // 第 4 参是 notifier 对象指针,与返回值 connect 是两个
+        // 变量(原版 &object)。旧版传 &rootPort 把 notifier 写进
+        // connect 变量又被返回值覆盖,注销时传的还是 notifyPort。
         b5cReverieRootPort = reg(NULL, &b5cReverieNotifyPort,
                                  (void *)B5CReveriePowerCallback,
-                                 &b5cReverieRootPort);
+                                 &b5cReverieNotifier);
         if (b5cReverieRootPort) {
             typedef int (*SleepFn)(B5CIOConnect);
             SleepFn sleepFn = (SleepFn)B5CIOKitFn("IOPMSleepSystem");
@@ -1939,9 +1950,10 @@ static void B5CReverieWake(void) {
                 lock, unlockSel, 2, nil);
     }
     B5CGuidedAccess(NO, nil);
-    typedef int (*DeregFn)(void **);
+    typedef int (*DeregFn)(B5CIOConnect *);
     DeregFn dereg = (DeregFn)B5CIOKitFn("IODeregisterForSystemPower");
-    if (dereg && b5cReverieNotifyPort) dereg(&b5cReverieNotifyPort);
+    if (dereg && b5cReverieNotifier) dereg(&b5cReverieNotifier);
+    b5cReverieNotifier = 0;
     b5cReverieNotifyPort = NULL;
     typedef int (*CloseFn)(B5CIOConnect);
     CloseFn closeFn = (CloseFn)B5CIOKitFn("IOServiceClose");
@@ -1950,7 +1962,7 @@ static void B5CReverieWake(void) {
     if (b5cReverieState >= 4) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
             (int64_t)(600 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                b5cReverieState = 2;
+                b5cReverieState = 1; // userWoken -> dreamless(原版)
             });
     }
 }
@@ -2005,9 +2017,12 @@ static void B5CVolumeIncrease(id self, SEL _cmd, id arg) {
         ((void (*)(id, SEL, id))b5cOrigVolumeIncrease)(self, _cmd, arg);
 }
 static void B5CInstallReverie(void) {
-    BOOL want = MMOnDefaultOff(kB5CMenuSleep) &&
-                [B5CReveriePrefs()[@"isEnabled"] boolValue];
-    if (want == b5cReverieActive && (want || !b5cReverieBatteryObserver))
+    // 门控只认系统增强休眠开关。旧版还要求外部 lilliana.reverie
+    // 偏好 isEnabled,残留 plist 写了 NO 时休眠整体装不上。
+    BOOL want = MMOnDefaultOff(kB5CMenuSleep);
+    if (want == b5cReverieActive &&
+        (!want ? !b5cReverieBatteryObserver
+               : b5cReverieExternalRegistered))
         return;
     if (want) {
         Class backlight = objc_getClass("SBBacklightController");
@@ -2038,31 +2053,43 @@ static void B5CInstallReverie(void) {
                         B5CReverieBatteryChanged();
                     }];
         });
-        // 原版 ctor 后 1.5s 注册 external;合并版开时同延迟注册。
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-            (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (!b5cReverieActive) return;
+        // 立即注册且只注册一次:旧版每次开都延迟 1.5s 重复加
+        // 观察者,窗口内点休眠的通知直接丢失。
+        if (!b5cReverieExternalRegistered) {
+            b5cReverieExternalRegistered = YES;
             CFNotificationCenterAddObserver(
                 CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                 B5CReverieExternal, CFSTR("lilliana.reverie.external"),
                 NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
-        });
+        }
     } else {
-        BOOL wasSleeping = b5cReverieState == 2 ||
+        BOOL wasSleeping = b5cReverieState == 0 ||
                            b5cReverieState == 3;
         b5cReverieActive = NO;
         CFNotificationCenterRemoveObserver(
             CFNotificationCenterGetDarwinNotifyCenter(), NULL,
             CFSTR("lilliana.reverie.external"), NULL);
+        b5cReverieExternalRegistered = NO;
         if (b5cReverieBatteryObserver) {
             [[NSNotificationCenter defaultCenter]
                 removeObserver:b5cReverieBatteryObserver];
             b5cReverieBatteryObserver = nil;
         }
         if (wasSleeping) B5CReverieWake(); // 关恢复:还原状态
-        b5cReverieState = 0;
+        b5cReverieState = 1;
         b5cReverieVolumeCount = 0;
     }
+}
+
+static void B5CReverieTriggerUserSleep(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!MMOnDefaultOff(kB5CMenuSleep) ||
+            !MMOnDefaultOff(kB5CCCRespring)) return;
+        B5CInstallReverie();
+        if (!b5cReverieActive) return;
+        b5cReverieState = 3; // userSlept
+        B5CReverieEnterSleep();
+    });
 }
 
 // ---- CC 电源动作 ----
@@ -2392,11 +2419,7 @@ static void B5CCCPopulateActions(id self, SEL _cmd) {
             __weak id weakSelf = self;
             B5CCCAddAction(self, @"休眠", @"moon.zzz.fill", ^{
                 (void)weakSelf;
-                if (MMOnDefaultOff(kB5CMenuSleep))
-                    CFNotificationCenterPostNotification(
-                        CFNotificationCenterGetDarwinNotifyCenter(),
-                        CFSTR("lilliana.reverie.external"), NULL, NULL,
-                        YES);
+                B5CReverieTriggerUserSleep();
             });
         }
         [UIView performWithoutAnimation:^{ B5CMenuFixup(self); }];
@@ -2406,10 +2429,7 @@ static void B5CCCPopulateActions(id self, SEL _cmd) {
     if (MMOnDefaultOff(kB5CMenuSleep))
         B5CCCAddAction(self, @"休眠", @"moon.zzz.fill", ^{
             (void)weakSelf;
-            if (MMOnDefaultOff(kB5CMenuSleep))
-                CFNotificationCenterPostNotification(
-                    CFNotificationCenterGetDarwinNotifyCenter(),
-                    CFSTR("lilliana.reverie.external"), NULL, NULL, YES);
+            B5CReverieTriggerUserSleep();
         });
     B5CCCAddAction(self, B5CCCLocalize(@"RESPRING"),
         @"arrow.clockwise.circle", ^{
