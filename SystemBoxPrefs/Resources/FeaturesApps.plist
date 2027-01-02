@@ -260,7 +260,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>显示 App Store 账号地区等标识。</string>
+			<string>App Store 产品页面显示并可复制应用标识（捆绑包 ID）。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -272,7 +272,7 @@
 			<key>key</key>
 			<string>storeIDEnabled</string>
 			<key>label</key>
-			<string>App Store 地区标识</string>
+			<string>应用标识</string>
 			<key>systemImage</key>
 			<string>globe</string>
 		</dict>
