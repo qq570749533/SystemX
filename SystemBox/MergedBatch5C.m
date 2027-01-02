@@ -1971,7 +1971,7 @@ static void B5CVolumeIncrease(id self, SEL _cmd, id arg) {
 static void B5CInstallReverie(void) {
     // 门控只认系统增强休眠开关。旧版还要求外部 lilliana.reverie
     // 偏好 isEnabled,残留 plist 写了 NO 时休眠整体装不上。
-    BOOL want = MMOnDefaultOff(kB5CMenuSleep);
+    BOOL want = YES /*休眠直接加入电源菜单,无开关*/;
     if (want == b5cReverieActive &&
         (!want ? !b5cReverieBatteryObserver
                : b5cReverieExternalRegistered))
@@ -2035,7 +2035,7 @@ static void B5CInstallReverie(void) {
 
 static void B5CReverieTriggerUserSleep(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!MMOnDefaultOff(kB5CMenuSleep) ||
+        if (!YES /*休眠直接加入电源菜单,无开关*/ ||
             !MMOnDefaultOff(kB5CCCRespring)) return;
         B5CInstallReverie();
         if (!b5cReverieActive) return;
@@ -2196,7 +2196,7 @@ static void B5CMenuFixup(id vc) {
     NSMutableArray *menuItems = B5CIvarObject(vc, "_menuItems");
     UIStackView *container = B5CIvarObject(vc, "_menuItemsContainer");
     if (![menuItems isKindOfClass:[NSMutableArray class]]) return;
-    BOOL wantSleep = MMOnDefaultOff(kB5CMenuSleep) &&
+    BOOL wantSleep = YES /*休眠直接加入电源菜单,无开关*/ &&
                      MMOnDefaultOff(kB5CCCRespring);
     // 移顶/摘除休眠项(menuItems 与 arrangedSubviews 同步)
     for (NSInteger i = (NSInteger)menuItems.count - 1; i >= 0; i--) {
@@ -2366,7 +2366,7 @@ static void B5CCCPopulateActions(id self, SEL _cmd) {
         // 已填充:只确保休眠项位置/高度,防重复(MenuSleep 语义)
         BOOL hasSleep = NO;
         for (id item in menuItems) hasSleep |= B5CIsSleepItem(item);
-        if (MMOnDefaultOff(kB5CMenuSleep) && !hasSleep) {
+        if (YES /*休眠直接加入电源菜单,无开关*/ && !hasSleep) {
             // 菜单已建后才开休眠:追加后由 fixup 移顶
             __weak id weakSelf = self;
             B5CCCAddAction(self, @"休眠", @"moon.zzz.fill", ^{
@@ -2378,7 +2378,7 @@ static void B5CCCPopulateActions(id self, SEL _cmd) {
         return;
     }
     __weak id weakSelf = self;
-    if (MMOnDefaultOff(kB5CMenuSleep))
+    if (YES /*休眠直接加入电源菜单,无开关*/)
         B5CCCAddAction(self, @"休眠", @"moon.zzz.fill", ^{
             (void)weakSelf;
             B5CReverieTriggerUserSleep();

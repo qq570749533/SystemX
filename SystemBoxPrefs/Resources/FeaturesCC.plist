@@ -224,26 +224,6 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>在控制中心电源菜单置顶加入休眠项。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.systembox</string>
-			<key>key</key>
-			<string>menuSleepEnabled</string>
-			<key>label</key>
-			<string>电源菜单休眠项</string>
-			<key>systemImage</key>
-			<string>moon.zzz.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
 			<string>Reverie 休眠:快速充电、休眠/唤醒电量(照原版默认 7%/20%)。</string>
 		</dict>
 		<dict>
