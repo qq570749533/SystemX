@@ -286,7 +286,7 @@
 			<key>label</key>
 			<string>锁屏底部圆角</string>
 			<key>systemImage</key>
-			<string>rectangle.bottomhalf.filled</string>
+			<string>rectangle.split.1x2.fill</string>
 		</dict>
 		<dict>
 			<key>cell</key>

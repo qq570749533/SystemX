@@ -952,6 +952,7 @@ static void MTImageAdded(const struct mach_header *header, intptr_t slide) {
     });
 }
 __attribute__((constructor)) static void MTInit(void) {
+    if ([[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.tencent.xin"]) return; // 微信保打开
     // 合并后主 dylib 也注入 replayd:本模块在守护进程不装,只跑 RecordReplay
     if ([[NSProcessInfo processInfo].processName isEqualToString:@"replayd"]) return;
     @autoreleasepool {

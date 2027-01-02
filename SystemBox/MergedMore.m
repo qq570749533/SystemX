@@ -202,6 +202,13 @@ double MMNumber(NSString *key) {
 }
 
 static void MMCallOptionalInstalls(void) {
+    // 微信保打开:只装微信静音(More2 分流)+WXNoInterrupt(5D 内分流),
+    // 其余批次全跳过(全量 hook 致微信打开卡死,用户实证)。
+    if ([MMBundleID() isEqualToString:@"com.tencent.xin"]) {
+        if (MMInstallMore2) MMInstallMore2();
+        MMInstallBatch5D();
+        return;
+    }
     if (MMInstallMore2) MMInstallMore2();
     if (MMInstallMore3) MMInstallMore3();
     MMInstallBatch1(); MMInstallBatch2(); MMInstallBatch3(); MMInstallBatch4();
@@ -1777,6 +1784,7 @@ static void MMInstallQuickApps(void) {
 
 static void MMInstallAll(void) {
     NSString *bundleID = MMBundleID();
+    if ([bundleID isEqualToString:@"com.tencent.xin"]) return;
     if (MMIsSpringBoard()) {
         MMInstallAutoScroll(); // 原版 UIKit filter 含桌面
         MMInstallMoreLines();

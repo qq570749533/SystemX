@@ -258,7 +258,7 @@
 			<key>label</key>
 			<string>灵动岛方向锁</string>
 			<key>systemImage</key>
-			<string>iphone.gen3</string>
+			<string>iphone</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -344,7 +344,7 @@
 			<key>label</key>
 			<string>灵动岛温度</string>
 			<key>systemImage</key>
-			<string>thermometer.high</string>
+			<string>thermometer</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -530,7 +530,7 @@
 			<key>label</key>
 			<string>显示蓝牙</string>
 			<key>systemImage</key>
-			<string>bluetooth</string>
+			<string>antenna.radiowaves.left.and.right</string>
 		</dict>
 		<dict>
 			<key>cell</key>

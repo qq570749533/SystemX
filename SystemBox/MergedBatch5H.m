@@ -427,6 +427,8 @@ static void HIndQueryOrientationLock(void) {
                   HMsgBool(mgr, @selector(isUserLocked)));
 }
 static void HIndQueryBluetooth(void) {
+    dlopen("/System/Library/PrivateFrameworks/"
+           "BluetoothManager.framework/BluetoothManager", RTLD_LAZY);
     Class cls = objc_getClass("BluetoothManager");
     id mgr = HMsg(cls, @selector(sharedInstance));
     NSInteger state = 0;
