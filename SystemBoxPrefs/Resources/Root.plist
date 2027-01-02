@@ -64,7 +64,7 @@
 			<key>label</key>
 			<string>锁屏与通知</string>
 			<key>subtitle</key>
-			<string>22 个开关</string>
+			<string>23 个开关</string>
 			<key>systemImage</key>
 			<string>lock.fill</string>
 		</dict>
@@ -154,7 +154,7 @@
 			<key>label</key>
 			<string>设置与系统</string>
 			<key>subtitle</key>
-			<string>14 个开关</string>
+			<string>15 个开关</string>
 			<key>systemImage</key>
 			<string>gearshape.fill</string>
 		</dict>

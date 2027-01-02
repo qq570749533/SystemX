@@ -32,7 +32,7 @@ test -s build/gen/StoreAdamID.o
 # SpringBoard/Preferences/UIKit 等进程,必须能在沙盒 App/Preferences 里
 # dlopen:私有类一律 objc_getClass/NSClassFromString 动态查找(无私有类
 # 直接引用,下方 CI 断言),非 UIKit 框架全弱链。
-build_tweak SystemBox SystemBox/Tweak.x build/gen/fishhook.o build/gen/StoreAdamID.o -L"$SWIFT_SDK/usr/lib/swift" -lswiftCore -x objective-c++ SystemBox/RingVolume.m SystemBox/RingVolumeRingerSliderView.m SystemBox/SafariDownloadClear.m SystemBox/AutoLockSchedule.m -x objective-c SystemBox/KBDefault.m SystemBox/OledKeyboard.m SystemBox/InternalStorageSettings_CN.m SystemBox/MergedTen.m SystemBox/MergedTen2.m SystemBox/MergedMore.m SystemBox/MergedMore2.m SystemBox/MergedMore3.m SystemBox/MergedBatch1.m SystemBox/MergedBatch2.m SystemBox/MergedBatch3.m SystemBox/MergedBatch4.m SystemBox/MergedBatch5A.m SystemBox/MergedBatch5B.m SystemBox/MergedBatch5C.m SystemBox/MergedBatch5D.m SystemBox/MergedBatch5E.m SystemBox/MergedBatch5F.m SystemBox/MergedBatch5G.m SystemBox/MergedBatch5H.m SystemBox/MergedBatch5I.m SystemBox/RecordReplay.m \
+build_tweak SystemBox SystemBox/Tweak.x build/gen/fishhook.o build/gen/StoreAdamID.o -L"$SWIFT_SDK/usr/lib/swift" -lswiftCore -x objective-c++ SystemBox/RingVolume.m SystemBox/RingVolumeRingerSliderView.m SystemBox/SafariDownloadClear.m SystemBox/AutoLockSchedule.m -x objective-c SystemBox/KBDefault.m SystemBox/OledKeyboard.m SystemBox/InternalStorageSettings_CN.m SystemBox/MergedTen.m SystemBox/MergedTen2.m SystemBox/MergedMore.m SystemBox/MergedMore2.m SystemBox/MergedMore3.m SystemBox/MergedBatch1.m SystemBox/MergedBatch2.m SystemBox/MergedBatch3.m SystemBox/MergedBatch4.m SystemBox/MergedBatch5A.m SystemBox/MergedBatch5B.m SystemBox/MergedBatch5C.m SystemBox/MergedBatch5D.m SystemBox/MergedBatch5E.m SystemBox/MergedBatch5F.m SystemBox/MergedBatch5G.m SystemBox/MergedBatch5H.m SystemBox/MergedBatch5I.m SystemBox/RecordReplay.m SystemBox/MergedBatteryFaceDown.m \
   -framework UIKit -framework Foundation \
   -weak_framework QuartzCore -weak_framework CoreGraphics \
   -weak_framework CoreImage -weak_framework CoreMotion -weak_framework Photos \
@@ -95,6 +95,13 @@ codesign -f -s - build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bu
 cp build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/Icon@2x.png build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/ 2>/dev/null || true
 cp build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/Icon@3x.png build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/ 2>/dev/null || true
 test -s build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/Info.plist || { echo "missing CCRespring Info.plist"; exit 1; }
+# 两个 CC bundle 不带 _CodeSignature(codesign 生成的 CodeResources,用户要求去除;
+# 二进制自身嵌入签名保留,CCSupport 加载不受影响)
+rm -rf build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/_CodeSignature \
+       build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/_CodeSignature
+if find build/root -name '_CodeSignature' | grep -q .; then
+  echo "_CodeSignature found in package root"; exit 1
+fi
 for f in Root Info FeaturesCC FeaturesLock FeaturesDesktop FeaturesCamera FeaturesKeyboard FeaturesApps FeaturesSystem FeaturesRecord HideSerial; do
   test -s "build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/$f.plist" || { echo "missing $f.plist"; exit 1; }
 done

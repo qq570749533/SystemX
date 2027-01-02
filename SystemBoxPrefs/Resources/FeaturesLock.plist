@@ -132,6 +132,26 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
+			<string>屏幕亮着、手机屏幕朝下静置约3秒后自动锁屏；拿起手机不会误触。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>faceDownLockEnabled</string>
+			<key>label</key>
+			<string>设备朝下自动锁屏</string>
+			<key>systemImage</key>
+			<string>lock.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
 			<string>锁屏与通知中心通知最多显示80行。</string>
 		</dict>
 		<dict>

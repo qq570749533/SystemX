@@ -80,6 +80,26 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
+			<string>只隐藏「电池需要维修 / 未知部件」类提示，电量与充电显示不受影响；开关后重进设置生效。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.systembox</string>
+			<key>key</key>
+			<string>hideBatteryWarningEnabled</string>
+			<key>label</key>
+			<string>隐藏电池维修提示</string>
+			<key>systemImage</key>
+			<string>eye.slash.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
 			<string>设置存储页右上角显示已安装应用数量。</string>
 		</dict>
 		<dict>
