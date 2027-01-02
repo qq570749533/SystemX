@@ -791,7 +791,7 @@ static void HIndUpdateCenterConstants(void) {
     // 整行左右移,单个圆点位置随其它开关漂移。槽位只由类型
     // 决定,offset 为整行常量,不随 active 数变化。
     const CGFloat fixedCenterMult = (HIndCount + 1) / 2.0; // 4.5
-    const CGFloat rowOffsetX = 7.0; // 整行右移 7pt
+    const CGFloat rowOffsetX = 5.0; // 整行右移 5pt(用户:再往左一点点)
     static CGFloat lastLoggedBoundary;
     static NSInteger lastLoggedActive = -1;
     if (fabs(boundaryX - lastLoggedBoundary) > 0.5 ||
@@ -800,7 +800,7 @@ static void HIndUpdateCenterConstants(void) {
         lastLoggedActive = activeCount;
         SBXProbeLog(@"indicators", [NSString stringWithFormat:
             @"boundary=%.1f offset=%.1f center=%.1f active=%ld "
-             "y=4.8 fixedSlots=1",
+             "y=3.8 fixedSlots=1",
             boundaryX, rowOffsetX, boundaryX + rowOffsetX,
             (long)activeCount]);
     }
@@ -830,7 +830,7 @@ static void HIndUpdateCenterConstants(void) {
             boundaryX + rowOffsetX +
                 HIndSpacing() *
                     (HIndSpacingMultiplier(i) - fixedCenterMult),
-            4.8);
+            3.8); // 用户:再往上一点点(4.8->3.8)
         CGPoint inWindow = [view.window convertPoint:target
                                             fromView:nil];
         CGPoint inView = [view convertPoint:inWindow

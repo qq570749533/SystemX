@@ -1735,6 +1735,58 @@ static const void *kKbrcMaskKey = &kKbrcMaskKey;
 static const void *kKbrcSavedEffectKey = &kKbrcSavedEffectKey;
 static const void *kKbrcSavedBgEffectsKey = &kKbrcSavedBgEffectsKey;
 
+static const void *kKbrcSampledBgKey = &kKbrcSampledBgKey;
+// 第三方键盘(搜狗等)内容是远程视图,backgroundColor 取不到,
+// 采样其顶部一条的平均色作统一底色,使插件栏与键盘内容同底
+// (照原生键盘图二:候选/工具栏与按键区同一背景、顶部圆角)。
+// 按内容尺寸缓存,布局热路径不反复渲染;采样失败返回 nil。
+static UIColor *FKbrcSampleTopColor(UIView *content) {
+    CGSize size = content.bounds.size;
+    if (size.width < 50 || size.height < 50) return nil;
+    NSString *sig = [NSString stringWithFormat:@"%.0fx%.0f",
+                     size.width, size.height];
+    NSDictionary *cached =
+        objc_getAssociatedObject(content, kKbrcSampledBgKey);
+    if ([cached[@"sig"] isEqualToString:sig])
+        return [cached[@"color"] isKindOfClass:[UIColor class]]
+            ? cached[@"color"] : nil;
+    UIColor *result = nil;
+    @try {
+        const int W = 32, H = 8;
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        uint8_t *buf = calloc(W * H * 4, 1);
+        CGContextRef ctx = CGBitmapContextCreate(
+            buf, W, H, 8, W * 4, cs,
+            kCGImageAlphaPremultipliedLast);
+        if (ctx) {
+            // 只画内容顶部 12pt 一条,横向全宽平均。
+            CGContextScaleCTM(ctx, W / size.width, H / 12.0);
+            CGContextTranslateCTM(ctx, -content.bounds.origin.x,
+                                  -content.bounds.origin.y);
+            [content.layer renderInContext:ctx];
+            double r = 0, g = 0, b = 0, a = 0;
+            for (int i = 0; i < W * H; i++) {
+                double alpha = buf[i * 4 + 3] / 255.0;
+                if (alpha < 0.5) continue;
+                r += buf[i * 4] / 255.0 / alpha;
+                g += buf[i * 4 + 1] / 255.0 / alpha;
+                b += buf[i * 4 + 2] / 255.0 / alpha;
+                a += 1;
+            }
+            if (a > W * H * 0.5)
+                result = [UIColor colorWithRed:r / a green:g / a
+                                          blue:b / a alpha:1.0];
+            CGContextRelease(ctx);
+        }
+        free(buf);
+        CGColorSpaceRelease(cs);
+    } @catch (__unused NSException *e) { result = nil; }
+    objc_setAssociatedObject(content, kKbrcSampledBgKey,
+        @{@"sig": sig, @"color": result ?: [NSNull null]},
+        OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return result;
+}
+
 static void FKbrcSetRoundRectRadius(id self, SEL _cmd, double radius) {
     double effective = FOn(kFKbrc)
         ? FNum(@"kbrcKeyRadius", 10) : radius;
@@ -1935,6 +1987,41 @@ static void FKbrcLayoutHost(UIView *host) {
                              CGRectGetMinY(backdropRect) - 120);
         panel.size.height = panelBottom - panel.origin.y;
     }
+    // 第三方键盘(搜狗):无 UIKBInputBackdropView,面板只剩插件
+    // 工具栏一条深色带,搜狗内容白色直角紧贴其下(图一)。
+    // 识别整幅内容视图(远程视图),面板并入内容区并向上延伸
+    // 14pt 给工具栏留呼吸空间,底色采搜狗自身顶部色统一,
+    // 顶部圆角一层——照原生键盘图二。原生键盘有 backdrop,
+    // 不走此路,行为不变。
+    UIView *thirdPartyContent = nil;
+    CGRect contentRect = CGRectNull;
+    if (CGRectIsNull(backdropRect)) {
+        CGFloat bestArea = 0;
+        for (UIView *sub in host.subviews) {
+            if ([candidates containsObject:sub] || sub.hidden ||
+                sub.alpha < 0.01) continue;
+            if (sub == objc_getAssociatedObject(host, kKbrcGlassKey))
+                continue;
+            CGRect r = sub.frame;
+            if (r.size.width < host.bounds.size.width * 0.8 ||
+                r.size.height <= 150) continue;
+            CGFloat area = r.size.width * r.size.height;
+            if (area > bestArea) {
+                bestArea = area;
+                thirdPartyContent = sub;
+                contentRect = r;
+            }
+        }
+        if (thirdPartyContent) {
+            CGFloat panelBottom = MAX(CGRectGetMaxY(panel),
+                                      CGRectGetMaxY(contentRect));
+            panel = CGRectUnion(panel, contentRect);
+            panel.origin.x = 0;
+            panel.size.width = host.bounds.size.width;
+            panel.origin.y -= 14; // 背景上延,不盖插件栏内容本身
+            panel.size.height = panelBottom - panel.origin.y;
+        }
+    }
     BOOL dark = host.traitCollection.userInterfaceStyle ==
         UIUserInterfaceStyleDark;
     // 统一背景色:优先取 backdrop 原本不透明底色(如 OLED 纯黑,
@@ -1964,6 +2051,19 @@ static void FKbrcLayoutHost(UIView *host) {
         unified = dark ? [UIColor blackColor]
             : [UIColor colorWithRed:0.827 green:0.835 blue:0.863
                               alpha:1.0];
+    if (thirdPartyContent) {
+        // 搜狗底色优先:内容视图不透明底色 -> 顶部采样平均色
+        // -> 浅灰兜底(搜狗默认浅色主题;深色主题靠采样命中)。
+        UIColor *own = thirdPartyContent.backgroundColor;
+        CGFloat ownAlpha = 0;
+        if (!own || ![own getRed:NULL green:NULL blue:NULL
+                           alpha:&ownAlpha] || ownAlpha < 0.99)
+            own = FKbrcSampleTopColor(thirdPartyContent);
+        unified = own ?: [UIColor colorWithWhite:0.96 alpha:1.0];
+        CGFloat lum = 0;
+        [unified getWhite:&lum alpha:NULL];
+        dark = lum < 0.5; // 柔光深浅跟搜狗底色,不跟宿主 trait
+    }
     // 清候选/backdrop/材质层各自背景:统一背景在最底层透出,
     // 候选+按键同一底。只清背景类视图(候选/辅助/backdrop/
     // 模糊材质/dock/预测栏/分隔线/键盘底),按键与按钮子视图
@@ -2069,7 +2169,7 @@ static void FKbrcLayoutHost(UIView *host) {
         [host insertSubview:glass atIndex:0];
     else
         [host sendSubviewToBack:glass];
-    SBXProbeLog(@"keyboard", [NSString stringWithFormat:@"host=%@ panel=%@ glassIdx=%lu subviews=%lu dark=%d", NSStringFromClass([host class]), NSStringFromCGRect(panel), (unsigned long)[host.subviews indexOfObject:glass], (unsigned long)host.subviews.count, dark]);
+    SBXProbeLog(@"keyboard", [NSString stringWithFormat:@"host=%@ panel=%@ glassIdx=%lu subviews=%lu dark=%d thirdParty=%@ content=%@", NSStringFromClass([host class]), NSStringFromCGRect(panel), (unsigned long)[host.subviews indexOfObject:glass], (unsigned long)host.subviews.count, dark, thirdPartyContent ? NSStringFromClass([thirdPartyContent class]) : @"-", NSStringFromCGRect(contentRect)]);
     glass.frame = panel;
     glass.hidden = NO;
     glass.opaque = YES;
