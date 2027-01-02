@@ -45,9 +45,17 @@ mkdir -p build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle
 clang $CFLAGS -bundle SystemBoxPassByCC/PassByCC.m $LDFLAGS \
   -framework UIKit -framework Foundation \
   -F"$SDK/System/Library/PrivateFrameworks" -framework ControlCenterUIKit \
-  -o build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/SystemBoxPassByCC
-codesign -f -s - build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/SystemBoxPassByCC
+  -o build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/SystemBoxPassByCC \
+  build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/SystemBoxCCRespring
+codesign -f -s - build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/SystemBoxPassByCC \
+  build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/SystemBoxCCRespring
 test -s build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/Info.plist || { echo "missing PassByCC Info.plist"; exit 1; }
+mkdir -p build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle
+clang $CFLAGS -bundle SystemBoxCCRespring/CCRespring.m $LDFLAGS -framework UIKit -framework Foundation -F"$SDK/System/Library/PrivateFrameworks" -framework ControlCenterUIKit -o build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/SystemBoxCCRespring
+codesign -f -s - build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/SystemBoxCCRespring
+cp build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/Icon@2x.png build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/ 2>/dev/null || true
+cp build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/Icon@3x.png build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/ 2>/dev/null || true
+test -s build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/Info.plist || { echo "missing CCRespring Info.plist"; exit 1; }
 for f in Root Info FeaturesCC FeaturesLock FeaturesDesktop FeaturesCamera FeaturesKeyboard FeaturesApps FeaturesSystem FeaturesRecord HideSerial; do
   test -s "build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/$f.plist" || { echo "missing $f.plist"; exit 1; }
 done
@@ -65,7 +73,8 @@ find build/root -type d -exec chmod 755 {} +
 find build/root -type f -exec chmod 644 {} +
 chmod 755 build/root/Library/MobileSubstrate/DynamicLibraries/*.dylib \
   build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/SystemBoxPrefs \
-  build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/SystemBoxPassByCC
+  build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/SystemBoxPassByCC \
+  build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/SystemBoxCCRespring
 
 # control 断言:无空行、四字段与版本确切
 if grep -q '^$' control; then echo "control has blank line"; exit 1; fi
