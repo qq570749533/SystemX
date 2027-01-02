@@ -1762,6 +1762,8 @@ static void FKbrcRestoreHost(UIView *host) {
             objc_setAssociatedObject(sub, kKbrcSavedBgKey, nil,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        sub.layer.cornerRadius = 0;
+        sub.layer.masksToBounds = NO;
         id savedHidden = objc_getAssociatedObject(sub, kKbrcSavedHiddenKey);
         if (savedHidden) {
             sub.hidden = [savedHidden boolValue];
@@ -1968,8 +1970,17 @@ static void FKbrcLayoutHost(UIView *host) {
     }
     glass.frame = panel;
     glass.hidden = NO;
+    glass.layer.shadowOpacity = 0;
+    // 键盘面板本身裁顶部圆角(只裁玻璃时 backdrop 方角仍露),
+    // 无阴影。半径在下方 radius 计算后统一应用到候选 backdrop。
+    for (UIView *cand in candidates) {
+        cand.layer.shadowOpacity = 0;
+        cand.layer.cornerRadius = 32;
+        cand.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+        cand.layer.masksToBounds = YES;
+    }
     for (UIView *sub in glass.subviews) sub.frame = glass.bounds;
-    CGFloat radius = (CGFloat)FNum(@"kbrcPanelRadius", 26);
+    CGFloat radius = 32; // 键盘圆角固定32
     SBXKBGlassView *liquidView =
         (SBXKBGlassView *)[glass viewWithTag:90211];
     if ([liquidView isKindOfClass:[SBXKBGlassView class]]) {
@@ -1999,15 +2010,9 @@ static void FKbrcLayoutHost(UIView *host) {
     // 描边层(glow 渐变 / highlight / hairline,参数近似原版)。
     BOOL dark = host.traitCollection.userInterfaceStyle ==
         UIUserInterfaceStyleDark;
-    CAGradientLayer *glow = (CAGradientLayer *)FKbrcNamedLayer(
-        glass.layer, @"kbrc.glow", [CAGradientLayer class]);
-    glow.frame = CGRectMake(0, 0, glassBounds.size.width, 30);
-    glow.colors = @[
-        (__bridge id)[UIColor colorWithWhite:dark ? 1 : 0
-                                       alpha:dark ? 0.12 : 0.06].CGColor,
-        (__bridge id)[UIColor colorWithWhite:dark ? 1 : 0 alpha:0].CGColor,
-    ];
-    glow.locations = @[@0, @1];
+    // 键盘圆角不要阴影:不建 glow 层
+    [[glass.layer sublayers] enumerateObjectsUsingBlock:^(CALayer *l, NSUInteger idx, BOOL *stop){ if ([l.name isEqualToString:@"kbrc.glow"]) [l removeFromSuperlayer]; }];
+    glass.layer.shadowOpacity = 0;
     CAShapeLayer *highlight = (CAShapeLayer *)FKbrcNamedLayer(
         glass.layer, @"kbrc.highlight", [CAShapeLayer class]);
     highlight.frame = glassBounds;

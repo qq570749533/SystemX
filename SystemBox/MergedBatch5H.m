@@ -610,14 +610,18 @@ static void HIndUpdateCenterConstants(void) {
         CGFloat fy = HIndOffsetY() -
             (bounds.size.height / 2.0 - center.y);
         // 固化偏移算出屏外时回退时间上方,不让圆点消失
-        if ((center.x == 0 && center.y == 0) ||
-            fx < -bounds.size.width / 2.0 + 8 ||
-            fx > bounds.size.width / 2.0 - 8 ||
-            fy < -bounds.size.height / 2.0 + 6 ||
-            fy > bounds.size.height / 2.0 - 6) {
-            cx.constant = (CGFloat)(-bounds.size.width / 2.0 + 52 +
-                HIndSpacing() * (HIndSpacingMultiplier(i) - 1));
-            cy.constant = (CGFloat)(-bounds.size.height / 2.0 + 14);
+        if (YES) {
+            // 位置按窗口坐标定:时间上方一排圆点(起始 x=54,
+            // 间距9,y=9),不依赖 VC view 尺寸/_center/固化偏移
+            // (旧回退按 view bounds 算,view 非全屏时位置全错)。
+            CGPoint viewCenterInWindow = [view convertPoint:
+                CGPointMake(bounds.size.width / 2.0,
+                            bounds.size.height / 2.0)
+                toView:nil];
+            CGFloat targetX = 54 +
+                HIndSpacing() * (HIndSpacingMultiplier(i) - 1);
+            cx.constant = targetX - viewCenterInWindow.x;
+            cy.constant = 9 - viewCenterInWindow.y;
         } else {
             cx.constant = fx;
             cy.constant = fy;

@@ -659,7 +659,7 @@ static void B1BatteryApplyLabel(UIView *view) {
     BOOL show = B1BatteryDesired(view, &known);
     if (!known) return; // 未知系统百分比状态:不碰原生
     // 只在系统百分比关时套 iOS27 样式;开时完全原生
-    BOOL forced = B1StatusOn() && !show;
+    BOOL forced = NO; // 关系统百分比:内侧数字也不显示,只留原生电池
     BOOL wasForced = [objc_getAssociatedObject(view, kB1ForcedPctKey) boolValue];
     if (forced != wasForced) {
         objc_setAssociatedObject(view, kB1ForcedPctKey, @(forced),
@@ -744,10 +744,10 @@ static void B1BatterySetShows(id self, SEL _cmd, BOOL shows) {
         B1BatteryApplyLabel(self);
         return;
     }
-    // 系统百分比关:orig 传 YES 让电池内显示 iOS27 数字
-    objc_setAssociatedObject(self, kB1ForcedPctKey, @YES,
+    // 系统百分比关:orig 传 NO,内侧 90 数字不残留
+    objc_setAssociatedObject(self, kB1ForcedPctKey, @NO,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, YES);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, NO);
     SEL s1 = NSSelectorFromString(@"_updateBolt");
     SEL s2 = NSSelectorFromString(
         @"_updateLightningBoltAndPercentagePosition");
