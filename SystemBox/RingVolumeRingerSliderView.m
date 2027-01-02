@@ -179,8 +179,6 @@ static UIView *RVMakeBackdropFromRecipe(NSString *recipe) {
 @property (nonatomic, assign) CGPoint touchStart;
 @property (nonatomic, assign) NSTimeInterval touchStartTime;
 @property (nonatomic, assign) BOOL touchMoved;
-@property (nonatomic, strong) UISelectionFeedbackGenerator *feedback;
-@property (nonatomic, assign) NSInteger lastStep;
 @property (nonatomic, assign) NSInteger lastLabelPercent;   // -1 表示尚未渲染
 @property (nonatomic, assign) NSInteger lastWrittenPercent; // 上次已写系统的量化百分比，-1 表示未写
 @property (nonatomic, assign) NSTimeInterval lastVolumeWriteTime;
@@ -307,7 +305,6 @@ static UIView *RVMakeBackdropFromRecipe(NSString *recipe) {
     [self refreshFill];
     [self updateLabel];
     [self refreshGlyph];
-    [self fireHaptic];
     [self scheduleVolumeWrite:v];
 }
 
@@ -346,19 +343,6 @@ static UIView *RVMakeBackdropFromRecipe(NSString *recipe) {
     self.lastWrittenPercent = (NSInteger)roundf(v * 100.0f);
     self.lastVolumeWriteTime = CACurrentMediaTime();
     if (self.onVolumeChange) self.onVolumeChange(v);
-}
-
-// 按 5% 档位变化触发选择触感，避免每帧重发震动。
-- (void)fireHaptic {
-    @try {
-        NSInteger step = (NSInteger)roundf(self.ringerValue * 20.0);
-        if (step == self.lastStep) return;
-        self.lastStep = step;
-        if (!self.feedback) self.feedback = [[UISelectionFeedbackGenerator alloc] init];
-        [self.feedback selectionChanged];
-        [self.feedback prepare];
-    } @catch (...) {
-    }
 }
 
 #pragma mark - 与左侧系统滑条统一外观
@@ -441,14 +425,8 @@ static UIView *RVMakeBackdropFromRecipe(NSString *recipe) {
     self.touchStart = [t locationInView:self];
     self.touchStartTime = t.timestamp;
     self.touchMoved = NO;
-    self.lastStep = -1;
     self.lastWrittenPercent = -1;
     self.lastVolumeWriteTime = 0;
-    @try {
-        if (!self.feedback) self.feedback = [[UISelectionFeedbackGenerator alloc] init];
-        [self.feedback prepare];
-    } @catch (...) {
-    }
     // 按下先不跳音量：短按是切静音，若按下就 applyValue 跳到手指位置，
     // 松手再切静音，一次短按同时改音量+切静音互相打架。拖动超过阈值
     // 或长按松手才落音量（见 touchesMoved/touchesEnded）。

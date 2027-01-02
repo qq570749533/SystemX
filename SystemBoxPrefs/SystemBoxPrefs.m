@@ -763,81 +763,6 @@ static const NSInteger kSBXLoopRepeat = 8;
 // 动态子类化 PSSliderCell 改 layout:去图标,滑杆左 16 右让出
 // 数值区 64(数值宽 48+右边距 16),数值右对齐完整显示。
 static IMP sbxSliderOrigLayout = NULL;
-// 滑条刻度:值跨过一格(动画系数 0.01,其余全程 20 格)播原生
-// 滚轮 tick 声 1157 + selection 触感,同闹钟滚轮。
-static const void *kSBXSliderTickKey = &kSBXSliderTickKey;
-static const void *kSBXSliderLastKey = &kSBXSliderLastKey;
-static const void *kSBXSliderPanKey = &kSBXSliderPanKey;
-@interface SBXSliderTickTarget : NSObject <UIGestureRecognizerDelegate>
-@property (nonatomic, strong) UISelectionFeedbackGenerator *feedback;
-@property (nonatomic, strong) UIImpactFeedbackGenerator *impact;
-+ (instancetype)shared;
-- (void)sliderChanged:(UISlider *)slider;
-- (void)sliderChanged:(UISlider *)slider src:(NSString *)src;
-- (void)sliderPanned:(UIPanGestureRecognizer *)gesture;
-@end
-@implementation SBXSliderTickTarget
-+ (instancetype)shared {
-    static SBXSliderTickTarget *inst;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        inst = [SBXSliderTickTarget new];
-        inst.feedback = [[UISelectionFeedbackGenerator alloc] init];
-        [inst.feedback prepare];
-        inst.impact = [[UIImpactFeedbackGenerator alloc]
-            initWithStyle:UIImpactFeedbackStyleLight];
-        [inst.impact prepare];
-    });
-    return inst;
-}
-- (void)sliderChanged:(UISlider *)slider {
-    [self sliderChanged:slider src:@"target"];
-}
-- (void)sliderChanged:(UISlider *)slider src:(NSString *)src {
-    (void)src;
-    double step = [objc_getAssociatedObject(slider, kSBXSliderTickKey) doubleValue];
-    if (step > 0 && (!slider.isTracking || !slider.window)) {
-        // 程序化刷新不误响;静默记位防下次拖动首格误播
-        objc_setAssociatedObject(slider, kSBXSliderLastKey,
-            @((NSInteger)llround(slider.value / step)),
-            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
-    NSInteger tick = step > 0
-        ? (NSInteger)llround(slider.value / step) : 0;
-    NSNumber *last = objc_getAssociatedObject(slider, kSBXSliderLastKey);
-    if (step <= 0) {
-        return;
-    }
-    if (last && last.integerValue == tick) {
-        return;
-    }
-    objc_setAssociatedObject(slider, kSBXSliderLastKey, @(tick),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (!last) { // 首次只记位不发声(layout 已种子,正常不走)
-        return;
-    }
-    // 照 AutoLockSchedule 滚轮逐行:硬链 AudioToolbox 直接播
-    // 1157 + 预创建 prepare 的 selection generator。
-    AudioServicesPlaySystemSound(1157);
-    [self.feedback selectionChanged];
-    [self.feedback prepare];
-    [self.impact impactOccurred];
-    [self.impact prepare];
-}
-// PSSliderCell 可能在 refresh 时清掉 slider 的 target,
-// ValueChanged 不派发到我们。pan 手势并行观察拖动,
-// 值跨格同样 tick,不拦截 slider 本身触摸。
-- (void)sliderPanned:(UIPanGestureRecognizer *)gesture {
-    if ([gesture.view isKindOfClass:[UISlider class]])
-        [self sliderChanged:(UISlider *)gesture.view src:@"pan"];
-}
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
-    shouldRecognizeSimultaneouslyWithGestureRecognizer:
-        (UIGestureRecognizer *)other {
-    return YES;
-}
-@end
 static void SBXSliderCollect(UIView *view, NSMutableArray *sliders,
                              NSMutableArray *labels) {
     for (UIView *sub in view.subviews) {
@@ -861,48 +786,7 @@ static void SBXSliderLayout(id self, SEL _cmd) {
     // 去滑杆两端图标(与轨道重叠),数值区加宽+右边距加大防被卡片切
     slider.minimumValueImage = nil;
     slider.maximumValueImage = nil;
-    {
-        NSString *key = nil;
-        @try { key = [[(PSTableCell *)cell specifier] propertyForKey:@"key"]; }
-        @catch (NSException *e) {}
-        if (!key) { @try { key = ((id (*)(id, SEL))objc_msgSend)([(PSTableCell *)cell specifier], NSSelectorFromString(@"identifier")); } @catch (NSException *e) {} }
-        double step = [key isEqualToString:@"animationSpeedCoefficient"]
-            ? 0.01
-            : [key isEqualToString:@"swipeClearSensitivity"]
-            ? 10.0
-            : MAX(0.0001, (slider.maximumValue - slider.minimumValue) / 20.0);
-        objc_setAssociatedObject(slider, kSBXSliderTickKey, @(step),
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (!objc_getAssociatedObject(slider, kSBXSliderLastKey))
-            objc_setAssociatedObject(slider, kSBXSliderLastKey,
-                @((NSInteger)llround(slider.value / step)),
-                OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        slider.continuous = YES;
-        // target 可重挂:PSSliderCell refresh 可能清掉 slider 的
-        // target,旧 attach-once 标记会永久阻断重挂。allTargets
-        // 不含 shared 才 addTarget(layout 反复跑不重复挂、不
-        // remove,不打断本次触摸派发);pan 用 associated 指针
-        // 防重复挂。
-        SBXSliderTickTarget *shared = [SBXSliderTickTarget shared];
-        if (![slider.allTargets containsObject:shared]) {
-            [slider addTarget:shared
-                       action:@selector(sliderChanged:)
-             forControlEvents:UIControlEventValueChanged |
-                              UIControlEventTouchDragInside];
-        }
-        if (!objc_getAssociatedObject(slider, kSBXSliderPanKey)) {
-            UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc]
-                initWithTarget:shared
-                        action:@selector(sliderPanned:)];
-            pan.delegate = shared;
-            pan.cancelsTouchesInView = NO;
-            pan.delaysTouchesBegan = NO;
-            pan.delaysTouchesEnded = NO;
-            [slider addGestureRecognizer:pan];
-            objc_setAssociatedObject(slider, kSBXSliderPanKey, pan,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-    }
+    slider.continuous = YES;
     CGRect bounds = cell.contentView.bounds;
     CGFloat valueWidth = 64.0, rightMargin = 64.0, leftMargin = 16.0;
     CGRect f = slider.frame;
@@ -931,56 +815,9 @@ static void SBXSliderLayout(id self, SEL _cmd) {
 }
 // 触发链验证:+load 时 PSSliderCell 可能尚未注册,旧版直接
 // return 且永不重试,SBXSliderCell 不存在 -> 设置回退原生
-// PSSliderCell,layout/tick 挂载永不发生(无声无触感+数值切)。
+// PSSliderCell,layout 挂载永不发生(数值被切)。
 // 改为可重入注册,控制器建 specifiers 前再补一次。
-static IMP sbxSliderOrigSendActions = NULL;
-// 设置页全滑条 sendActionsForControlEvents 版:拖动写 _value 发
-// ValueChanged 不走 setValue。ValueChanged+isTracking+window 才
-// tick;SBXSliderCell 内滑条已有 target/pan tick,跳过防双播。
-static void SBXSliderSendActionsTick(id self) {
-    if (![self isKindOfClass:[UISlider class]]) return;
-    UISlider *slider = (UISlider *)self;
-    if (!slider.isTracking || !slider.window) return;
-    for (UIView *v = slider.superview; v; v = v.superview)
-        if ([NSStringFromClass([v class])
-                isEqualToString:@"SBXSliderCell"]) return;
-    if (!objc_getAssociatedObject(slider, kSBXSliderTickKey)) {
-        double step = slider.maximumValue <= 1.0 ? 0.01
-            : slider.maximumValue >= 100 ? 10.0
-            : MAX(0.0001, (slider.maximumValue -
-                           slider.minimumValue) / 20.0);
-        objc_setAssociatedObject(slider, kSBXSliderTickKey, @(step),
-            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(slider, kSBXSliderLastKey,
-            @((NSInteger)llround(slider.value / step)),
-            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    [[SBXSliderTickTarget shared] sliderChanged:slider
-                                            src:@"sendActions"];
-}
-static void SBXSliderSendActions(id self, SEL _cmd,
-                                 UIControlEvents events) {
-    if (sbxSliderOrigSendActions)
-        ((void (*)(id, SEL, UIControlEvents))
-            sbxSliderOrigSendActions)(self, _cmd, events);
-    if (events & UIControlEventValueChanged)
-        SBXSliderSendActionsTick(self);
-}
 static void SBXRegisterSliderCell(void) {
-    if (!sbxSliderOrigSendActions) {
-        // 只覆盖 UISlider(继承时 class_addMethod,不碰 UIControl)
-        Method am = class_getInstanceMethod([UISlider class],
-            @selector(sendActionsForControlEvents:));
-        if (am) {
-            sbxSliderOrigSendActions = method_getImplementation(am);
-            if (!class_addMethod([UISlider class],
-                    @selector(sendActionsForControlEvents:),
-                    (IMP)SBXSliderSendActions,
-                    method_getTypeEncoding(am)))
-                method_setImplementation(am,
-                    (IMP)SBXSliderSendActions);
-        }
-    }
     if (!objc_getClass("SBXSliderCell")) {
         Class superCls = objc_getClass("PSSliderCell");
         Class cls = superCls
