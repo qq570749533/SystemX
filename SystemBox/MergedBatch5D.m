@@ -2029,7 +2029,10 @@ static BOOL B5DWXBlocked(void) {
     return b5dWXOnCached && b5dWXExternalActiveCached;
 }
 static void B5DWXRefreshExternalActive(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{
+    // CXCallObserver.calls 是 CallKit 同步 XPC 查询,不能放主队列
+    // (微信主线程会被拖住);后台队列查完只更新 volatile 缓存。
+    dispatch_async(dispatch_get_global_queue(
+                       QOS_CLASS_USER_INITIATED, 0), ^{
         b5dWXExternalActiveCached = B5DWXExternalActive() ? 1 : 0;
     });
 }
@@ -2606,15 +2609,15 @@ static void B5DInstallWXWeChat(void) {
     if (!b5dWXInstalled) {
         // 原版 dylib 直接链接这些框架;宿主弱链,dlopen 后取类。
         dlopen("/System/Library/Frameworks/AVFoundation.framework/"
-               "AVFoundation", RTLD_NOW);
+               "AVFoundation", RTLD_LAZY);
         dlopen("/System/Library/Frameworks/CallKit.framework/CallKit",
-               RTLD_NOW);
+               RTLD_LAZY);
         dlopen("/System/Library/Frameworks/CoreTelephony.framework/"
-               "CoreTelephony", RTLD_NOW);
+               "CoreTelephony", RTLD_LAZY);
         dlopen("/System/Library/Frameworks/AudioToolbox.framework/"
-               "AudioToolbox", RTLD_NOW);
+               "AudioToolbox", RTLD_LAZY);
         dlopen("/System/Library/Frameworks/AVFAudio.framework/"
-               "AVFAudio", RTLD_NOW); // 原版硬链接
+               "AVFAudio", RTLD_LAZY); // 原版硬链接
         struct { NSString *cls, *sel; IMP imp; const char *args;
                  char ret; } table[] = {
             { @"AVAudioPlayer", @"play", (IMP)B5DWXAudioPlayerPlay,

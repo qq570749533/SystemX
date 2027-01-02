@@ -2214,16 +2214,29 @@ static void SBXRefreshPhotosUI(void) {
                     NSString *previous = previousMode;
                     BOOL restorePrevious = previous.length &&
                         ![previous isEqualToString:kSBDNDDefaultMode];
-                    // 恢复顺序:先切回录前模式再撤自己断言,中间不出现
-                    // 无专注空窗;切回失败时撤断言后再重试一次
-                    BOOL restored = !restorePrevious || SBDNDActivateMode(previous);
+                    // 恢复顺序必须与 DNDMyRecording 原版一致:先撤自己
+                    // 取的默认勿扰断言,再切回录前专注模式。切回走 CC
+                    // client,若先切回再撤 CC client 的断言,
+                    // invalidateAll 会把刚切回的模式一并撤掉(真机
+                    // 表现为结束录屏仍停在勿扰、不切回原专注)。
                     BOOL invalidated = YES;
                     if (tookAssertion) {
                         invalidated = SBDNDInvalidateAssertions();
                         if (invalidated) tookAssertion = NO;
                     }
-                    if (!restored && restorePrevious)
+                    BOOL restored = !restorePrevious;
+                    if (invalidated && restorePrevious) {
                         restored = SBDNDActivateMode(previous);
+                        // activate 返回无 error 不等于已生效:回查当前
+                        // 模式,没切回再重试一次并以回查为准。
+                        NSString *now = SBActiveDNDModeIdentifier();
+                        if (![now isEqualToString:previous]) {
+                            restored = SBDNDActivateMode(previous);
+                            now = SBActiveDNDModeIdentifier();
+                            restored = restored &&
+                                [now isEqualToString:previous];
+                        }
+                    }
                     if (invalidated && restored) previousMode = nil;
                     // 撤断言/恢复失败保留状态,下轮录屏开始前先清理,
                     // 不把残留误判为用户手动勿扰

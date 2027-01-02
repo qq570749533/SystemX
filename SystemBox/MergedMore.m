@@ -203,11 +203,39 @@ double MMNumber(NSString *key) {
 
 // 微信主进程只装两项:静音五 C 函数(开才装)+WXNoInterrupt
 // (开才装),各入口内读单键 gate。appex 不装任何一项。
-static void MMInstallWeChatOnly(void) {
+static BOOL mmWeChatLaunched;
+static void MMInstallWeChatOnlyNow(void) {
     if (![MMBundleID() isEqualToString:@"com.tencent.xin"]) return;
     @try { if (MMInstallMore2) MMInstallMore2(); }
     @catch (__unused NSException *e) {}
     @try { MMInstallBatch5D(); } @catch (__unused NSException *e) {}
+}
+static void MMInstallWeChatOnly(void) {
+    if (![MMBundleID() isEqualToString:@"com.tencent.xin"]) return;
+    // 微信卡住不动:ctor 阶段同步装两项会 dlopen 五个框架、
+    // swizzle 27 个 ObjC 方法、MSHookFunction 五 C 函数并建
+    // CXCallObserver 查 calls,全压在微信启动期主线程。ctor
+    // 只登记 DidFinishLaunching,启动完成后再主队列异步装;
+    // 开关热切换(prefschanged)时已 launched,直接异步补装。
+    if (mmWeChatLaunched) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MMInstallWeChatOnlyNow();
+        });
+        return;
+    }
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [[NSNotificationCenter defaultCenter]
+            addObserverForName:UIApplicationDidFinishLaunchingNotification
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(__unused NSNotification *note) {
+                        mmWeChatLaunched = YES;
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            MMInstallWeChatOnlyNow();
+                        });
+                    }];
+    });
 }
 static void MMWeChatPrefsChanged(CFNotificationCenterRef c, void *o,
                                  CFStringRef n, const void *obj,
