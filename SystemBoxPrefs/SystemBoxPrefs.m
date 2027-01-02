@@ -223,7 +223,7 @@ static BOOL SBWritePrefsAndNotify(NSDictionary *prefs) {
             kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
         if (domainKeys) {
             for (NSString *key in (__bridge NSArray *)domainKeys)
-             if (!prefs[key] && ![@[@"autoLockPrevMaxInactivity",@"stayPutBlockedApps",@"appLockProtectedApps",@"indicatorsCustomOrder", @"animationSpeedWroteCoefficient", @"passByCCActive"] containsObject:key] // passByCCActive 模块写域,prune 删掉点亮失效) [keysToRemove addObject:key]; // autoLockPrev 只存域,prune 删掉关自动锁定不恢复原值
+             if (!prefs[key] && ![@[@"autoLockPrevMaxInactivity",@"stayPutBlockedApps",@"appLockProtectedApps",@"indicatorsCustomOrder", @"animationSpeedWroteCoefficient", @"passByCCActive"] containsObject:key]) [keysToRemove addObject:key]; // autoLockPrev 只存域,prune 删掉关自动锁定不恢复原值
             CFRelease(domainKeys);
         }
         CFPreferencesSetMultiple((__bridge CFDictionaryRef)prefs,
@@ -1255,7 +1255,7 @@ static void SBXSliderLayout(id self, SEL _cmd) {
         NSArray<NSString *> *pageNames = @[
             @"FeaturesCC", @"FeaturesLock", @"FeaturesDesktop",
             @"FeaturesCamera", @"FeaturesKeyboard", @"FeaturesApps",
-            @"FeaturesSystem", @"FeaturesRecord"];
+            @"FeaturesSystem", @"FeaturesRecord", @"HideSerial"];
         NSMutableArray *lists = [NSMutableArray array];
         for (NSString *name in pageNames) {
             NSArray *list = [self loadSpecifiersFromPlistName:name
@@ -1317,6 +1317,26 @@ static void SBXSliderLayout(id self, SEL _cmd) {
 }
 - (void)sbx_disableAllSwitches:(PSSpecifier *)specifier {
     [self sbx_setAllSwitches:NO specifier:specifier];
+}
+- (void)sbx_openGeneral:(PSSpecifier *)specifier {
+    // 打开通用:跳设置「通用」页
+    NSURL *url = [NSURL URLWithString:@"App-prefs:General"];
+    if ([[UIApplication sharedApplication] canOpenURL:url])
+        [[UIApplication sharedApplication] openURL:url options:@{}
+                                 completionHandler:nil];
+}
+- (void)sbx_resetHideSerial:(PSSpecifier *)specifier {
+    // 一键重置:清空隐藏序列号全部自定义文本恢复默认空
+    NSMutableDictionary *prefs = SBLoadMutablePrefs();
+    for (NSString *key in @[@"hsDeviceName", @"hsSoftware", @"hsModelName",
+            @"hsModelNum", @"hsSerialNum", @"hsWarrantyTxt",
+            @"hsWarrantyDate", @"hsNetwork", @"hsSongs", @"hsVideos",
+            @"hsPhotos", @"hsApps", @"hsCapacity", @"hsAvailable",
+            @"hsCarrier", @"hsWifi", @"hsBluetooth", @"hsIMEI",
+            @"hsICCID", @"hsMEID", @"hsModem", @"hsEID",
+            @"hsCarrierLock", @"hsVersion", @"hsSummary", @"hsBattery"])
+        [prefs removeObjectForKey:key];
+    if (SBWritePrefsAndNotify(prefs)) [self reloadSpecifiers];
 }
 
 // 0x8d08 — confirm alert; 确定 (destructive) runs sbreload, falling back to killall -9 SpringBoard
@@ -1542,5 +1562,6 @@ SBX_FEATURE_PAGE(FeaturesKeyboard, @"FeaturesKeyboard", @"键盘与输入")
 SBX_FEATURE_PAGE(FeaturesApps, @"FeaturesApps", @"应用增强")
 SBX_FEATURE_PAGE(FeaturesSystem, @"FeaturesSystem", @"设置与系统")
 SBX_FEATURE_PAGE(FeaturesRecord, @"FeaturesRecord", @"录屏与画中画")
+SBX_FEATURE_PAGE(HideSerial, @"HideSerial", @"隐藏序列号")
 #undef SBX_FEATURE_PAGE
 

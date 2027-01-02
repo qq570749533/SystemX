@@ -48,7 +48,7 @@ clang $CFLAGS -bundle SystemBoxPassByCC/PassByCC.m $LDFLAGS \
   -o build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/SystemBoxPassByCC
 codesign -f -s - build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/SystemBoxPassByCC
 test -s build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/Info.plist || { echo "missing PassByCC Info.plist"; exit 1; }
-for f in Root Info FeaturesCC FeaturesLock FeaturesDesktop FeaturesCamera FeaturesKeyboard FeaturesApps FeaturesSystem FeaturesRecord; do
+for f in Root Info FeaturesCC FeaturesLock FeaturesDesktop FeaturesCamera FeaturesKeyboard FeaturesApps FeaturesSystem FeaturesRecord HideSerial; do
   test -s "build/root/Library/PreferenceBundles/SystemBoxPrefs.bundle/$f.plist" || { echo "missing $f.plist"; exit 1; }
 done
 test -s build/root/Library/PreferenceLoader/Preferences/SystemBoxPrefs.plist
@@ -161,7 +161,7 @@ for required in ('./Library/MobileSubstrate/DynamicLibraries/SystemBox.dylib',
     assert required in names, f'missing {required} in deb'
 for page in ('FeaturesCC', 'FeaturesLock', 'FeaturesDesktop',
              'FeaturesCamera', 'FeaturesKeyboard', 'FeaturesApps',
-             'FeaturesSystem', 'FeaturesRecord'):
+             'FeaturesSystem', 'FeaturesRecord', 'HideSerial'):
     required = f'./Library/PreferenceBundles/SystemBoxPrefs.bundle/{page}.plist'
     assert required in names, f'missing {required} in deb'
 for banned in ('KBDefault', 'OledKeyboard', 'InternalStorageSettings_CN', 'SystemBoxRecord'):
