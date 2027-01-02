@@ -697,6 +697,26 @@ static void MM5GInstallPassBy(void) {
 
 #pragma mark - 3. AppLock(SpringBoard,默认关)
 
+static BOOL MM5GAppLockOn(void) {
+    if (MMOnDefaultOff(kAppLock)) return YES;
+    // 门控快照在 SpringBoard 可能恒关:直读偏好域/文件兜底
+    CFPreferencesAppSynchronize(CFSTR("com.systembox"));
+    id v = CFBridgingRelease(CFPreferencesCopyAppValue(
+        (__bridge CFStringRef)kAppLock, CFSTR("com.systembox")));
+    if ([v isKindOfClass:[NSNumber class]] ||
+        [v isKindOfClass:[NSString class]])
+        return [v boolValue];
+    for (NSString *path in @[
+            @"/var/jb/var/mobile/Library/Preferences/com.systembox.plist",
+            @"/var/mobile/Library/Preferences/com.systembox.plist"]) {
+        id d = [NSDictionary dictionaryWithContentsOfFile:path];
+        id val = [d isKindOfClass:[NSDictionary class]] ? d[kAppLock] : nil;
+        if ([val isKindOfClass:[NSNumber class]] ||
+            [val isKindOfClass:[NSString class]])
+            return [val boolValue];
+    }
+    return NO;
+}
 static NSMutableSet<NSString *> *mm5gAppLockUnlocked;
 static NSString *mm5gAppLockPending; // 正在认证的 bundle id
 static NSMutableSet<NSString *> *MM5GAppLockUnlocked(void) {
@@ -823,7 +843,7 @@ static NSString *MM5GAppLockBundleIDForIconView(id iconView) {
                        @selector(bundleIdentifier));
 }
 static NSArray *MM5GAppLockAppendItem(NSArray *items, NSString *bundleID) {
-    if (!MMOnDefaultOff(kAppLock)) return items;
+    if (!MM5GAppLockOn()) return items;
     if (MM5GAppLockExempt(bundleID)) return items;
     // 去重:三条菜单路径(getter/controller/setter)可能串联,
     // 先摘旧的应用锁项再追加,防重复出现两条。
@@ -899,7 +919,7 @@ static void MM5GSetShortcutItems(id self, SEL _cmd, NSArray *items) {
 }
 static void MM5GAppLockToggle(NSString *bundleID);
 static BOOL MM5GAppLockHandleItem(id item, id iconView) {
-    if (!MMOnDefaultOff(kAppLock)) return NO;
+    if (!MM5GAppLockOn()) return NO;
     NSString *type = MM5GString(item, @selector(type));
     if (![type isEqualToString:@"com.p2kdev.applock.toggleProtection"])
         return NO;
@@ -949,7 +969,7 @@ static IMP mm5gOrigActivateShortcut;
 static BOOL MM5GActivateShortcut(id self, SEL _cmd, id shortcut,
                                 NSString *bundleID, id iconView) {
     NSString *type = MM5GString(shortcut, @selector(type));
-    if (MMOnDefaultOff(kAppLock) &&
+    if (MM5GAppLockOn() &&
         [type isEqualToString:@"com.p2kdev.applock.toggleProtection"] &&
         !MM5GAppLockExempt(bundleID)) {
         MM5GAppLockToggle(bundleID);
@@ -989,7 +1009,7 @@ static NSString *MM5GAppLockBundleIDFromTransaction(id transaction) {
 }
 static IMP mm5gOrigSetCurrentTransaction;
 static void MM5GSetCurrentTransaction(id self, SEL _cmd, id transaction) {
-    NSString *bundleID = MMOnDefaultOff(kAppLock)
+    NSString *bundleID = MM5GAppLockOn()
         ? MM5GAppLockBundleIDFromTransaction(transaction) : nil;
     if (!bundleID || !MM5GAppLockIsProtected(bundleID) ||
         [MM5GAppLockUnlocked() containsObject:bundleID] ||
@@ -1037,7 +1057,7 @@ static void MM5GUnlockUI(id self, SEL _cmd, NSInteger source, NSDictionary *opti
             self, _cmd, source, options);
     // 原版:解锁后若前台正是受保护 App,挂起它(防绕过启动
     // 拦截直接回到已打开的受保护 App)。
-    if (!MMOnDefaultOff(kAppLock)) return;
+    if (!MM5GAppLockOn()) return;
     id app = MM5GMsg(objc_getClass("SpringBoard"),
                      @selector(sharedApplication));
     id front = MM5GMsg(app, NSSelectorFromString(@"_accessibilityFrontMostApplication"));
@@ -1094,7 +1114,7 @@ static void MM5GInstallAppLock(void) {
     if (sbApp)
         MMSwizzle(sbApp, @selector(_didExitWithContext:),
                   (IMP)MM5GAppDidExit, &mm5gOrigAppDidExit);
-    if (!MMOnDefaultOff(kAppLock)) { // 关时清状态,恢复原样
+    if (!MM5GAppLockOn()) { // 关时清状态,恢复原样
         [MM5GAppLockUnlocked() removeAllObjects];
         mm5gAppLockPending = nil;
     }
