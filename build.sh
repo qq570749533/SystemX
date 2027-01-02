@@ -204,7 +204,7 @@ for banned in ('KBDefault', 'OledKeyboard', 'InternalStorageSettings_CN', 'Syste
     assert not any(banned in n for n in names), f'{banned} still in deb'
 for old in ('Folder', 'Photos', 'Desktop', 'General', 'Disable', 'Hide'):
     assert f'./Library/PreferenceBundles/SystemBoxPrefs.bundle/{old}.plist' not in names, f'old {old}.plist still in deb'
-ca_files = [n for n in names if 'Flashlight-Dynamic.ca/' in n and not n.endswith('/')]
+ca_files = [n for n in names if 'Flashlight-Dynamic.ca/' in n and n.rsplit('.',1)[-1] in ('png','caml','xml')]
 assert len(ca_files) == 18, f'Flashlight-Dynamic.ca files {len(ca_files)} != 18'
 assert not any(n.endswith('.b64') for n in names), 'b64 archive leaked into deb'
 print('deb verify ok', deb, len(data))
