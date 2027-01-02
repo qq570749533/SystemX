@@ -1817,6 +1817,7 @@ static void MMInstallAll(void) {
 }
 __attribute__((constructor)) static void MMInit(void) {
     // 合并后主 dylib 也注入 replayd:本模块在守护进程不装,只跑 RecordReplay
+    if ([[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.tencent.mqq"]) return; // QQ保打开
     if ([[NSProcessInfo processInfo].processName isEqualToString:@"replayd"]) return;
     @autoreleasepool {
         MMGateInit();
