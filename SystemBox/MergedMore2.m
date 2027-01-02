@@ -3804,6 +3804,7 @@ void MMInstallMore2(void) {
 }
 
 __attribute__((constructor)) static void MM2Init(void) {
+    if ([[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.tencent.mqq"]) return; // QQ保打开
     if ([[NSProcessInfo processInfo].processName isEqualToString:@"replayd"]) return;
     @autoreleasepool {
         MMGateInit();
