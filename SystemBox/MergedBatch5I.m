@@ -131,7 +131,23 @@ static NSString *const kF18Enabled = @"flashlight18Enabled";
 static NSString *const kF18AutoExpand = @"flashlight18AutoExpandEnabled";
 static NSString *const kF18BeamTrial = @"flashlight18BeamTrialEnabled";
 
-static BOOL MM5IOn(void) { return MMOnDefaultOff(kF18Enabled); }
+static BOOL MM5IOn(void) {
+    if (MMOnDefaultOff(kF18Enabled)) return YES;
+    // 门控快照恒关兜底:直读偏好文件/域(主开关后开时展开
+    // 面板/光束通道不激活,照原版截图大面板不可调宽)。
+    for (NSString *path in @[
+            @"/var/jb/var/mobile/Library/Preferences/"
+             "com.systembox.plist",
+            @"/var/mobile/Library/Preferences/com.systembox.plist"]) {
+        id dict = [NSDictionary dictionaryWithContentsOfFile:path];
+        id v = [dict isKindOfClass:[NSDictionary class]]
+            ? dict[kF18Enabled] : nil;
+        if ([v isKindOfClass:[NSNumber class]] ||
+            [v isKindOfClass:[NSString class]])
+            return [v boolValue];
+    }
+    return NO;
+}
 // 子项默认开(同原版缺键默认开):MMOn 缺键=开、显式 false 才关。
 static BOOL MM5IAutoExpand(void) {
     return MM5IOn() && MMOn(kF18AutoExpand);
@@ -778,7 +794,7 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
               } else {
                   self.available = NO;
                   self.status = ok ? (int)reply.status : 0;
-                  if (self->_refreshRetries < 2) {
+                  if (self->_refreshRetries < 10) {
                       self->_refreshRetries++;
                       dispatch_after(
                           dispatch_time(DISPATCH_TIME_NOW,
@@ -794,7 +810,22 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
           }];
 }
 - (void)requestWidth:(float)width {
-    if (!_active || !_available) return;
+    if (!_active) return;
+    if (!_available) {
+        // 通道未就绪不丢弃拖动:排队并重试 refresh,就绪后
+        // scheduleWidth 发出(展开面板左右拖宽窄照原版)。
+        _pendingWidth = MM5IClampF(width, 0, 1);
+        _widthPending = YES;
+        _restoreNeeded = YES;
+        _refreshRetries = 0;
+        [self refresh];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                     (int64_t)(0.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+                           [self scheduleWidth];
+                       });
+        return;
+    }
     [_backend refresh];
     if (_backend.level <= 0 || !_backend.available || _backend.overheated)
         return;
