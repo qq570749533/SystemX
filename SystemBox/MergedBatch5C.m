@@ -2021,15 +2021,22 @@ static void B5CInstallReverie(void) {
                 @"volumeIncreasePress:"),
                 (IMP)B5CVolumeIncrease, &b5cOrigVolumeIncrease);
         b5cReverieActive = YES;
-        [[UIDevice currentDevice] setBatteryMonitoringEnabled:YES];
-        if (!b5cReverieBatteryObserver)
-            b5cReverieBatteryObserver = [[NSNotificationCenter
-                defaultCenter] addObserverForName:
-                    UIDeviceBatteryLevelDidChangeNotification
-                object:nil queue:nil
-                usingBlock:^(__unused NSNotification *note) {
-                    B5CReverieBatteryChanged();
-                }];
+        // ctor 阶段同步开电池监控会同步发通知,他人观察者在 UIKit
+        // 未就绪时调 UIScreen 断言崩(CI #204 卡注销实锤)。延迟到
+        // SB 启动后主队列再开+注册观察者。
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+            (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!b5cReverieActive) return;
+            [[UIDevice currentDevice] setBatteryMonitoringEnabled:YES];
+            if (!b5cReverieBatteryObserver)
+                b5cReverieBatteryObserver = [[NSNotificationCenter
+                    defaultCenter] addObserverForName:
+                        UIDeviceBatteryLevelDidChangeNotification
+                    object:nil queue:nil
+                    usingBlock:^(__unused NSNotification *note) {
+                        B5CReverieBatteryChanged();
+                    }];
+        });
         // 原版 ctor 后 1.5s 注册 external;合并版开时同延迟注册。
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
             (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{

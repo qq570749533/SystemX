@@ -880,7 +880,8 @@ static void HInstallIndicators(void) {
         _percentLabel = [[UILabel alloc] init];
         _percentLabel.textAlignment = NSTextAlignmentCenter;
         [self addSubview:_percentLabel];
-        [UIDevice currentDevice].batteryMonitoringEnabled = YES;
+        // 不在 init 同步开电池监控(同步通知+UIKit 未就绪断言风险,
+        // CI #204 同类);didMoveToWindow 时再开。
     }
     return self;
 }
@@ -944,7 +945,8 @@ static void HInstallIndicators(void) {
     [super layoutSubviews];
     CGRect bounds = self.bounds;
     if (bounds.size.width <= 0 || bounds.size.height <= 0) return;
-    if (![UIDevice currentDevice].isBatteryMonitoringEnabled)
+    if (self.window &&
+        ![UIDevice currentDevice].isBatteryMonitoringEnabled)
         [UIDevice currentDevice].batteryMonitoringEnabled = YES;
     float level = [UIDevice currentDevice].batteryLevel;
     if (level < 0) level = 1.0f;
