@@ -2890,6 +2890,7 @@ static void B5CSliderSetValue(id self, SEL _cmd, float value) {
         B5CSliderTick((UIView *)self, value);
 }
 static void B5CInstallSliderTick(void) {
+    // 只装一类(MRU 多为其子类,双装 orig 槽串扰)
     for (NSString *name in @[@"CCUIContinuousSliderView",
                              @"MRUContinuousSliderView"]) {
         Class cls = objc_getClass(name.UTF8String);
@@ -2899,8 +2900,9 @@ static void B5CInstallSliderTick(void) {
         if (!enc || enc[0] != 'v') continue;
         // 签名须 v f:第二参 float 才装,防标量误传
         if (!strchr(enc, 'f')) continue;
-        MMSwizzle(cls, @selector(setValue:),
-                  (IMP)B5CSliderSetValue, &b5cOrigSliderSetValue);
+        if (MMSwizzle(cls, @selector(setValue:),
+                      (IMP)B5CSliderSetValue, &b5cOrigSliderSetValue))
+            break;
     }
 }
 
