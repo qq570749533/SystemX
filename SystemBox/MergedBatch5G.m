@@ -289,23 +289,30 @@ static void MM5GBoardSwipeUp(id self, SEL _cmd, UISwipeGestureRecognizer *gestur
     if (ctrl && [modes isKindOfClass:[NSArray class]] && modes.count > 1 &&
         [ctrl respondsToSelector:@selector(setCurrentInputMode:)]) {
         NSUInteger idx = current ? [modes indexOfObject:current] : NSNotFound;
-        // 中文有拼音/手写等同语言子模式占位:逐个跳过与当前
-        // 同主语言的模式,一次上滑直接切到英文(原先中文滑
-        // 两次、英文一次)。
-        NSString * (^langOf)(id) = ^NSString *(id mode) {
+        // 按键盘顺序切换:搜狗等第三方键盘在列表里占多个
+        // 子模式(中文/英文/手写),逐个切会一直是搜狗。
+        // 跳过与当前同键盘的子模式,切到顺序里下一个键盘;
+        // 系统键盘同语言子模式(拼音/手写)同样跳过。
+        NSString * (^groupOf)(id) = ^NSString *(id mode) {
+            id ident = MM5GMsg(mode, @selector(identifier));
+            if ([ident isKindOfClass:[NSString class]] &&
+                [ident containsString:@"."]) {
+                NSArray *parts = [ident componentsSeparatedByString:@"."];
+                NSUInteger take = MIN(parts.count, (NSUInteger)3);
+                return [[parts subarrayWithRange:NSMakeRange(0, take)]
+                    componentsJoinedByString:@"."];
+            }
             id lang = MM5GMsg(mode, @selector(primaryLanguage));
-            if (![lang isKindOfClass:[NSString class]] || ![lang length])
-                lang = MM5GMsg(mode, @selector(identifier));
             if (![lang isKindOfClass:[NSString class]]) return @"";
             return [[lang componentsSeparatedByString:@"-"].firstObject
                 lowercaseString] ?: @"";
         };
-        NSString *curLang = current ? langOf(current) : @"";
+        NSString *curGroup = current ? groupOf(current) : @"";
         id next = nil;
-        if (idx != NSNotFound && curLang.length) {
+        if (idx != NSNotFound && curGroup.length) {
             for (NSUInteger step = 1; step < modes.count; step++) {
                 id cand = modes[(idx + step) % modes.count];
-                if (![langOf(cand) isEqualToString:curLang]) {
+                if (![groupOf(cand) isEqualToString:curGroup]) {
                     next = cand;
                     break;
                 }
