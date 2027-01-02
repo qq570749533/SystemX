@@ -100,7 +100,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>只模仿 iOS 27 电池样式，信号与 Wi-Fi 保持原生。</string>
+			<string>只在关闭电量百分比时显示 iOS 27 电池内数字样式，百分比开时保持原生，信号与 Wi-Fi 保持原生。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
