@@ -407,6 +407,66 @@ static void B5AInstallBlockedOn(Class cls, SEL sel) {
                                       &entry->orig, &entry->installed);
 }
 
+
+// 等待由失败计数累计触发:keybag 延迟认证,只藏 UI 不够。
+// 钩失败记录入口:开时不累计/计数恒 0,正确密码立即解锁。
+static IMP b5aOrigNoteFailed[4];
+static void B5ANoteFailed0(id self, SEL _cmd) {
+    if (B5AGateOn(kB5ANoMoreDisabled)) return;
+    if (b5aOrigNoteFailed[0])
+        ((void (*)(id, SEL))b5aOrigNoteFailed[0])(self, _cmd);
+}
+static void B5ANoteFailed1(id self, SEL _cmd, id arg) {
+    if (B5AGateOn(kB5ANoMoreDisabled)) return;
+    if (b5aOrigNoteFailed[1])
+        ((void (*)(id, SEL, id))b5aOrigNoteFailed[1])(self, _cmd, arg);
+}
+static IMP b5aOrigSetFailedAttempts;
+static void B5ASetFailedAttempts(id self, SEL _cmd, NSInteger n) {
+    if (B5AGateOn(kB5ANoMoreDisabled)) n = 0;
+    if (b5aOrigSetFailedAttempts)
+        ((void (*)(id, SEL, NSInteger))b5aOrigSetFailedAttempts)(
+            self, _cmd, n);
+}
+static IMP b5aOrigFailedAttempts;
+static NSInteger B5AFailedAttempts(id self, SEL _cmd) {
+    if (B5AGateOn(kB5ANoMoreDisabled)) return 0;
+    return b5aOrigFailedAttempts
+        ? ((NSInteger (*)(id, SEL))b5aOrigFailedAttempts)(self, _cmd)
+        : 0;
+}
+static void B5AInstallFailedAttemptHooks(Class cls) {
+    if (!cls) return;
+    struct { const char *sel; IMP imp; IMP *orig; } hooks[] = {
+        {"_noteFailedPasscodeAttempt", (IMP)B5ANoteFailed0,
+         &b5aOrigNoteFailed[0]},
+        {"noteFailedPasscodeAttempt", (IMP)B5ANoteFailed0,
+         &b5aOrigNoteFailed[0]},
+        {"_noteFailedAuthenticationAttempt", (IMP)B5ANoteFailed0,
+         &b5aOrigNoteFailed[0]},
+        {"noteFailedAuthenticationAttempt:", (IMP)B5ANoteFailed1,
+         &b5aOrigNoteFailed[1]},
+        {"_incrementFailedPasscodeAttempts", (IMP)B5ANoteFailed0,
+         &b5aOrigNoteFailed[0]},
+        {"setFailedPasscodeAttempts:", (IMP)B5ASetFailedAttempts,
+         &b5aOrigSetFailedAttempts},
+        {"failedPasscodeAttempts", (IMP)B5AFailedAttempts,
+         &b5aOrigFailedAttempts},
+        {"_failedPasscodeAttempts", (IMP)B5AFailedAttempts,
+         &b5aOrigFailedAttempts},
+    };
+    for (NSUInteger i = 0; i < sizeof(hooks)/sizeof(hooks[0]); i++) {
+        SEL sel = NSSelectorFromString(@(hooks[i].sel));
+        Method m = class_getInstanceMethod(cls, sel);
+        if (!m) continue;
+        if (method_getImplementation(m) == hooks[i].imp) continue;
+        static BOOL installed[8];
+        // 每 selector 只装一次(两类共享 orig 槽,防串扰)
+        if (installed[i]) continue;
+        if (MMSwizzle(cls, sel, hooks[i].imp, hooks[i].orig))
+            installed[i] = YES;
+    }
+}
 static void B5AInstallNoMoreDisabled(void) {
     for (NSString *name in @[@"SBFUserAuthenticationController",
                              @"SBUserAuthenticationController"]) {
@@ -419,6 +479,7 @@ static void B5AInstallNoMoreDisabled(void) {
                                     @"_blockedUntilDate",
                                     @"blockedUntilDate"])
             B5AInstallBlockedOn(cls, NSSelectorFromString(selName));
+        B5AInstallFailedAttemptHooks(cls);
     }
 }
 
