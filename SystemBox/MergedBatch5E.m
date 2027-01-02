@@ -199,7 +199,7 @@ static NSArray<NSString *> *MM5EPathCandidates(NSString *posixPath) {
     if (jbroot) [out addObject:[jbroot stringByAppendingString:posixPath]];
     [out addObject:[@"/var/jb" stringByAppendingString:posixPath]];
     // 扫描 .jbroot-* 目录:dladdr 推导失败时素材仍能找到,
-    // 否则 metallib 加载失败退化自绘 shader。
+    // 否则 metallib 素材加载失败、Siri 边缘层为空。
     for (NSString *entry in [[[NSFileManager defaultManager]
             contentsOfDirectoryAtPath:
                 @"/var/containers/Bundle/Application" error:nil]
@@ -583,33 +583,44 @@ static void MM5EInstallHideSerial(void) {
 //     mask;SAE 原生边缘光活跃时恢复原 mask 并 dismiss 边缘层。
 //   SUICOrbView setPowerLevel::记录电平喂边缘物理(原版同)。
 //   SUICFlamesView/SiriUIFlamesView didMoveToWindow:弱跟踪
-//     flames,轮询 delegate audioLevelForFlamesView:/isSpeaking。
+//     flames,轮询 delegate audioLevelForFlamesView:。
 //   SiriUIBackgroundBlurViewController viewDidAppear:建边缘层
 //     全屏 addSubview + startAnimating;will/didDisappear dismiss。
 //   AFUISiriSAEEffectsViewController _beginAnimatingEdgeLight/
 //     viewDidAppear:原生 SAE 边缘光接管,dismiss 自绘层;
 //     viewDidDisappear 清 SAE 标记。
-// 边缘层:优先原版素材 NewSiri.metallib(LSNewSiriVertex+
-// LSNewSiriCompatibleFragment)+ EdgeNoise.r8(80x80x40 R8
-// 3D 噪声纹理,原版同尺寸/格式校验),uniform 按原版
-// drawFrame 填充(geometry/edge/layout/contour,绑定序号
-// 同原版 display pass:noise=tex0,color=tex1,contour=tex2,
-// fragment buffer edge=0/layout=2/contour=3);color 纹理
-// 以 1x1 白近似原版 LSColorField 多光源 pass(近似项)。
+// 边缘层照原版 LSNewSiriView(iOS>=16 native 路径)完整对齐,
+// 只用原素材 NewSiri.metallib + EdgeNoise.r8,无自绘 shader、
+// 无描边 fallback、素材失败即空层:
+//   _colorLayer(CAMetalLayer fmt90 BGR10_XR,opaque,drawable
+//     为 bounds/8 低分辨率):LSColorVertex+LSColorFragment,
+//     uniform=lights[11]+power+lightness,约 30fps 重绘;
+//   _maskLayer(fmt115 RGBA16Float,非 opaque,compositingFilter
+//     multiply,drawable=bounds pt 尺寸):LSEdgeVertex+
+//     LSNewSiriMaskDisplayFragment,noise 3D 纹理 + contour
+//     R32Float 距离场纹理,60fps;
+//   本层 layer:setGain:2 / allowsLimitedHeadroom /
+//     allowsHitTesting:NO + CAFilter colorMatrix diag(2,2,2,1)
+//     inputAllowsGroup=NO(HDR 增益,原版同)。
+//   两条管线均不开 alpha blending(原版同)。
+// 物理照原版 LSSiriPhysicsInit/Tick/Advance:light(rate30,
+// slowAudio=YES,isPad=zoning)与 edge(rate60)双状态,弹簧
+// {value,velocity,acceleration,amount}、seeds 为
+// ldexpf(arc4random&0x7fffffff,-31)*600-300、lights 由
+// LSSiriNoise2(Perlin 置换表照原包)生成。
+// contour 照原版 LSNewSiriContourDistances:系统
+// _boundingPathUtilities 图像 -> Felzenszwalb EDT 有符号距离
+// 场(内正外负,/width);_exclusionArea 严格内嵌时原版返回
+// nil(contourEnabled=0,绑 1x1 fallback 纹理值 1)。
 // 素材随包 layout/Library/Application Support/
 // SystemBox.bundle/*.b64(base64,运行时解码;亦认同目录
-// 明文与原版 LiquidSiri.bundle 路径)。两条管线都建:同一
-// render pass 先画运行时编译的边缘 shader 保底、再叠 asset
-// 原素材,asset 渲染不可见时仍有贴边细彩光;Metal 不可用
-// 降级圆角描边发光。
-// 层级对齐原版:边缘层 frame=window.bounds 并 addSubview
-// 到 window(非 blur VC 的 view);SAE 抑制对齐原版 c5dc:
-// 仅 iOS>=18 且 _supportsSAE 且 systemLightView 在窗可见
-// alpha>0 且 SAE view 可见时才 dismiss 自绘层(iOS16.5
-// 永不抑制,原版同);orb mask 原版 flag 默认恢复原生
-// mask,仅 SAE 消失后才换空白 mask。
+// 明文与原版 LiquidSiri.bundle 路径),与原包逐字节一致。
+// 近似项:iOS<16 原版走 MTKView compatible 管线
+// (LSNewSiriVertex+LSNewSiriCompatibleFragment),合并版
+// 统一 native 双层;iOS18 原生 shockwave 未移植,故
+// flameScale 恒走无 shockwave 分支(0.5,reduceMotion 时 0);
 // siriAI 玻璃球/LIVE_EDITOR/响应卡片未移植(单开关无 effect
-// 选择,报告列近似)。
+// 选择)。
 
 static BOOL MM5ELSOn(void) {
     if (MMOnDefaultOff(@"liquidSiriEnabled")) return YES;
@@ -630,21 +641,6 @@ static NSHashTable *mm5eLSEdgeViews;
 static NSHashTable *mm5eLSOrbs;
 static const void *kMM5ELSOrigMaskKey = &kMM5ELSOrigMaskKey;
 static const void *kMM5ELSEdgeKey = &kMM5ELSEdgeKey;
-
-typedef struct { float value, velocity, target; } MM5ESpring;
-static void MM5ESpringStep(MM5ESpring *s, float dt, float stiffness,
-                           float damping) {
-    float accel = (s->target - s->value) * stiffness
-                - s->velocity * damping;
-    s->velocity += accel * dt;
-    s->value += s->velocity * dt;
-}
-
-@interface MM5ELiquidSiriEdgeView : UIView
-@property (nonatomic, readonly) BOOL animating;
-- (void)startAnimating;
-- (void)dismissAnimated:(BOOL)animated;
-@end
 
 // float -> IEEE half 位模式(uniform 中 half 字段填充)
 static uint16_t MM5EHalfBits(float v) {
@@ -667,6 +663,28 @@ static uint16_t MM5EHalfBits(float v) {
         if (frac & 0x800000) { frac = 0; exp++; }
     }
     return (uint16_t)(sign | ((uint32_t)exp << 10) | (frac >> 13));
+}
+static float MM5EHalfFloat(uint16_t h) {
+    uint32_t sign = (uint32_t)(h & 0x8000) << 16;
+    int exp = (h >> 10) & 0x1f;
+    uint32_t frac = h & 0x3ff;
+    uint32_t x;
+    if (exp == 0) {
+        if (!frac) { x = sign; }
+        else {
+            exp = 1;
+            while (!(frac & 0x400)) { frac <<= 1; exp--; }
+            frac &= 0x3ff;
+            x = sign | ((uint32_t)(exp + 112) << 23) | (frac << 13);
+        }
+    } else if (exp == 31) {
+        x = sign | 0x7f800000 | (frac << 13);
+    } else {
+        x = sign | ((uint32_t)(exp + 112) << 23) | (frac << 13);
+    }
+    float v;
+    memcpy(&v, &x, 4);
+    return v;
 }
 // 素材读取:SystemBox.bundle 明文/.b64 优先,原版
 // LiquidSiri.bundle 明文兜底;路径经 jbroot 候选解析。
@@ -694,48 +712,565 @@ static NSData *MM5ELSAssetData(NSString *name) {
     return nil;
 }
 
-// 原版管线开 alpha 混合(setBlendingEnabled 等,原包字符串实锤)。
-// 不开混合时 fragment 中心区 alpha=0 的彩色 rgb 被当实色画出,
-// 变成中央彩色光晕;开混合后只剩边缘发光。
-static void MM5ELSEnableBlending(id att0) {
-    if (!att0) return;
-    ((void (*)(id, SEL, BOOL))objc_msgSend)(att0,
-        NSSelectorFromString(@"setBlendingEnabled:"), YES);
-    // MTLBlendOperationAdd=0;MTLBlendFactor:One=1,
-    // SourceAlpha=4,OneMinusSourceAlpha=5
-    struct { const char *sel; NSUInteger value; } props[] = {
-        {"setRgbBlendOperation:", 0},
-        {"setAlphaBlendOperation:", 0},
-        {"setSourceRGBBlendFactor:", 4},
-        {"setDestinationRGBBlendFactor:", 5},
-        {"setSourceAlphaBlendFactor:", 1},
-        {"setDestinationAlphaBlendFactor:", 5},
-    };
-    for (NSUInteger i = 0; i < sizeof(props) / sizeof(props[0]); i++)
-        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(att0,
-            NSSelectorFromString(@(props[i].sel)), props[i].value);
+#pragma mark LiquidSiri 物理(原版 LSSiriPhysics*)
+typedef struct {
+    float value, velocity, acceleration, amount;
+} MM5ELSSpring;
+typedef struct {
+    uint64_t rate;
+    int32_t maxIterations;
+    float tickDelta, energyModifier, micPower;
+    float seeds[33];
+    float rotation;
+    BOOL drawingLastFrame, reduceMotion;
+    uint8_t commonPadding[6];
+    MM5ELSSpring flame, on, volume, glow;
+    uint64_t zoning;
+    BOOL buddy, slowAudio;
+    uint8_t pad2[2];
+    MM5ELSSpring energy, lightness;
+    float flameSize, baseRotationModifier, extraRotationModifier;
+    float lights[11][2];
+} MM5ELSPhysics;
+_Static_assert(sizeof(MM5ELSPhysics) == 376, "physics size");
+_Static_assert(offsetof(MM5ELSPhysics, volume) == 0xc8, "volume");
+_Static_assert(offsetof(MM5ELSPhysics, energy) == 0xf4, "energy");
+_Static_assert(offsetof(MM5ELSPhysics, lightness) == 0x104,
+               "lightness");
+_Static_assert(offsetof(MM5ELSPhysics, lights) == 0x120, "lights");
+
+// 原版 LSSiriNoise2 置换表(原包 __const 逐字节)
+static const uint8_t mm5eLSNoisePerm[256] = {
+    151,160,137,91,90,15,131,13,201,95,96,53,194,233,7,225,
+    140,36,103,30,69,142,8,99,37,240,21,10,23,190,6,148,
+    247,120,234,75,0,26,197,62,94,252,219,203,117,35,11,32,
+    57,177,33,88,237,149,56,87,174,20,125,136,171,168,68,175,
+    74,165,71,134,139,48,27,166,77,146,158,231,83,111,229,122,
+    60,211,133,230,220,105,92,41,55,46,245,40,244,102,143,54,
+    65,25,63,161,1,216,80,73,209,76,132,187,208,89,18,169,
+    200,196,135,130,116,188,159,86,164,100,109,198,173,186,3,64,
+    52,217,226,250,124,123,5,202,38,147,118,126,255,82,85,212,
+    207,206,59,227,47,16,58,17,182,189,28,42,223,183,170,213,
+    119,248,152,2,44,154,163,70,221,153,101,155,167,43,172,9,
+    129,22,39,253,19,98,108,110,79,113,224,232,178,185,112,104,
+    218,246,97,228,251,34,242,193,238,210,144,12,191,179,162,241,
+    81,51,145,235,249,14,239,107,49,192,214,31,181,199,106,157,
+    184,84,204,176,115,121,50,45,127,4,150,254,138,236,205,93,
+    222,114,67,29,24,72,243,141,128,195,78,66,215,61,156,180};
+static float MM5ELSNoiseGrad(uint8_t hash, float dx, float dy) {
+    float a = (hash & 4) ? dy : dx;
+    float b = (hash & 4) ? dx : dy;
+    return ((hash & 1) ? -a : a) + ((hash & 2) ? 2.0f : -2.0f) * b;
+}
+static float MM5ELSNoise2(float x, float y) {
+    int X = (int)floorf(x), Y = (int)floorf(y);
+    float xf = x - (float)X, yf = y - (float)Y;
+    uint8_t pY = mm5eLSNoisePerm[Y & 0xff];
+    uint8_t pY1 = mm5eLSNoisePerm[(Y + 1) & 0xff];
+    float g00 = MM5ELSNoiseGrad(
+        mm5eLSNoisePerm[(X + pY) & 0xff], xf, yf);
+    float g10 = MM5ELSNoiseGrad(
+        mm5eLSNoisePerm[(X + 1 + pY) & 0xff], xf - 1, yf);
+    float g01 = MM5ELSNoiseGrad(
+        mm5eLSNoisePerm[(X + pY1) & 0xff], xf, yf - 1);
+    float g11 = MM5ELSNoiseGrad(
+        mm5eLSNoisePerm[(X + 1 + pY1) & 0xff], xf - 1, yf - 1);
+    float u = xf * xf * xf * (xf * (xf * 6 - 15) + 10);
+    float v = yf * yf * yf * (yf * (yf * 6 - 15) + 10);
+    float bottom = g00 + u * (g10 - g00);
+    float top = g01 + u * (g11 - g01);
+    return (bottom + v * (top - bottom)) * 0.507f;
+}
+static void MM5ELSSpringStep(MM5ELSSpring *s, float target) {
+    double delta = (double)target * s->amount +
+                   (double)s->value * (1.0 - s->amount) - s->value;
+    float d = (float)delta;
+    if (d == 0) return;
+    float dv = fminf(s->acceleration,
+                     fmaxf(-s->acceleration, d - s->velocity));
+    s->velocity += dv;
+    if ((d > 0 && s->velocity > d) || (d < 0 && s->velocity < d))
+        s->velocity = d;
+    s->value += s->velocity;
+}
+static void MM5ELSPhysicsTick(MM5ELSPhysics *p) {
+    float mic = p->micPower;
+    float flameTarget = p->reduceMotion
+        ? 0.7f : (float)(0.7 + 0.7 * (double)(mic * mic));
+    MM5ELSSpringStep(&p->flame, flameTarget);
+    MM5ELSSpringStep(&p->on, 1);
+    p->flameSize = (float)((double)p->flame.value * 0.07);
+    if (!p->drawingLastFrame)
+        MM5ELSSpringStep(&p->volume, mic);
+    if (p->buddy == 1) {
+        MM5ELSSpringStep(&p->energy, 0);
+        MM5ELSSpringStep(&p->lightness, p->energy.value);
+    }
+    float glowStep = fminf(p->tickDelta * p->volume.value *
+                               (p->reduceMotion ? 0.3f : 2.5f),
+                           p->tickDelta * 25);
+    float glowTarget = fminf(
+        p->volume.value + p->energyModifier *
+            fmaxf(p->on.velocity * 20, 0),
+        1.3f);
+    MM5ELSSpringStep(&p->glow, glowTarget);
+    double rot = (double)p->tickDelta * 0.7 *
+                     p->baseRotationModifier +
+                 (double)glowStep * 0.5 *
+                     p->extraRotationModifier;
+    if (p->reduceMotion)
+        rot = fmin((float)rot * 0.4f, p->tickDelta * 0.6f);
+    p->rotation += (float)rot;
+}
+static void MM5ELSPhysicsAdvance(MM5ELSPhysics *p, float dt) {
+    int iterations = (int)(dt / p->tickDelta + 0.5f);
+    if (iterations > p->maxIterations) iterations = p->maxIterations;
+    if (iterations < 1) iterations = 1;
+    for (int i = 0; i < iterations; i++) {
+        MM5ELSPhysicsTick(p);
+        if (p->drawingLastFrame) break;
+    }
+    float rot05 = p->rotation * 0.05f;
+    for (int i = 0; i < 11; i++) {
+        float angles[3];
+        for (int j = 0; j < 3; j++)
+            angles[j] = MM5ELSNoise2(
+                            (float)(i * 3 + j) - 8.5f,
+                            p->seeds[i * 3 + j] + rot05) *
+                        12.566370964050293f;
+        float s0, c0, s1, c1, s2, c2;
+        sincosf(angles[0], &s0, &c0);
+        sincosf(angles[1], &s1, &c1);
+        sincosf(angles[2], &s2, &c2);
+        float lx = c2 * c1 - s0 * s1 * s2;
+        float ly = -c0 * s2;
+        if (p->zoning == 1) {
+            ly *= 0.5f;
+            if (i <= 2) lx = lx * 0.5f - 0.375f;
+            else if (i <= 6) lx = lx * 0.5f + 0.375f;
+            else lx = 150.0f;
+        }
+        p->lights[i][0] = lx * 1.1f;
+        p->lights[i][1] = ly * 1.1f;
+    }
+}
+static void MM5ELSPhysicsInit(MM5ELSPhysics *p, int rate, BOOL slow,
+                              BOOL reduce, BOOL isPad,
+                              const float *seeds) {
+    memset(p, 0, sizeof(*p));
+    p->rate = (uint64_t)rate;
+    p->tickDelta = 1.0f / (float)rate;
+    p->energyModifier = rate == 30 ? 0.3f : 0.2f;
+    p->maxIterations = rate == 30 ? 2 : 1;
+    p->reduceMotion = reduce;
+    p->slowAudio = slow;
+    p->zoning = isPad ? 1 : 0;
+    p->baseRotationModifier = slow ? 0.5f : 1;
+    p->extraRotationModifier = slow ? 0.8f : 1;
+    memcpy(p->seeds, seeds, sizeof(p->seeds));
+    float mult = rate == 30 ? 9 : 3;
+    p->energy.acceleration = mult * (reduce ? 0.001f : 0.004f);
+    p->energy.amount = 1 - (rate == 30
+        ? (reduce ? 0.90368795f : 0.81450623f)
+        : (reduce ? 0.95062506f : 0.9025f));
+    p->lightness.acceleration = mult * (reduce ? 0.00075f : 0.003f);
+    p->lightness.amount = 1 - (rate == 30
+        ? (reduce ? 0.94133663f : 0.88529289f)
+        : (reduce ? 0.97022504f : 0.9409f));
+    p->glow.acceleration = mult * 0.009f;
+    p->glow.amount = rate == 30 ? 0.31937504f : 0.5367496f;
+    float onBase = rate == 30
+        ? powf(slow ? 0.95f : 0.9f, 4)
+        : (reduce ? 0.9025f : 0.81f);
+    p->on.acceleration = (reduce ? 0.0015f : 0.006f) * mult;
+    p->on.amount = 1 - onBase;
+    p->flame.acceleration = p->on.acceleration;
+    p->flame.amount = p->on.amount;
+    // volume 弹簧:原版 helper,表按 slow 索引 4/0
+    static const float volA[5] = {0.175f, 0.1f, 0.05f, 0.03f, 0.025f};
+    static const float volB[5] = {0.009f, 0.006f, 0.004f, 0.003f,
+                                  0.0025f};
+    int idx = slow ? 4 : 0;
+    float a = volA[idx];
+    if (idx && reduce) a *= 0.5f;
+    float rest = 1 - a;
+    p->volume.amount = 1 - (rate == 30 ? powf(rest, 4) : rest * rest);
+    p->volume.acceleration =
+        volB[idx] * ((idx && reduce) ? 0.25f : 1) * mult;
+}
+// 原版 LSNewSiriAudioLevel:flames delegate 优先,否则 orb 电平
+static float MM5ELSAudioLevel(void) {
+    UIView *flames = mm5eLSFlamesView;
+    if (flames) {
+        id delegate = nil;
+        SEL fdSel = NSSelectorFromString(@"flamesDelegate");
+        SEL dSel = @selector(delegate);
+        if ([flames respondsToSelector:fdSel])
+            delegate = MM5EMsg(flames, fdSel);
+        else if ([flames respondsToSelector:dSel])
+            delegate = MM5EMsg(flames, dSel);
+        SEL sel = NSSelectorFromString(@"audioLevelForFlamesView:");
+        if (delegate && [delegate respondsToSelector:sel]) {
+            char t = MM5EReturnType(delegate, sel);
+            @try {
+                if (t == 'f')
+                    return ((float (*)(id, SEL, id))objc_msgSend)(
+                        delegate, sel, flames);
+                if (t == 'd')
+                    return (float)((double (*)(id, SEL, id))
+                                       objc_msgSend)(delegate, sel,
+                                                     flames);
+            } @catch (NSException *e) {}
+        }
+    }
+    return mm5eLSPower;
 }
 
+#pragma mark LiquidSiri contour(原版 LSNewSiriContourDistances)
+// Felzenszwalb 1D EDT(原版 0x115bc 同算法)
+static void MM5ELSDT1D(const float *f, float *d, int n, int *v,
+                       double *z) {
+    if (n <= 0) return;
+    v[0] = 0;
+    z[0] = -1.0 / 0.0;
+    z[1] = 1.0 / 0.0;
+    int k = 0;
+    for (int q = 1; q < n; q++) {
+        double s;
+        for (;;) {
+            int vk = v[k];
+            s = ((double)f[q] + (double)q * q -
+                 ((double)f[vk] + (double)vk * vk)) /
+                (2.0 * (q - vk));
+            if (s > z[k] || k == 0) break;
+            k--;
+        }
+        if (s <= z[k]) { // k==0 且 s<=z[0] 不可能(z=-inf),防御
+            v[0] = q;
+            z[0] = -1.0 / 0.0;
+            z[1] = 1.0 / 0.0;
+            k = 0;
+            continue;
+        }
+        k++;
+        v[k] = q;
+        z[k] = s;
+        z[k + 1] = 1.0 / 0.0;
+    }
+    k = 0;
+    for (int q = 0; q < n; q++) {
+        while (z[k + 1] < q) k++;
+        int vk = v[k];
+        d[q] = (float)((q - vk) * (q - vk) + f[vk]);
+    }
+}
+// mask 字节:1=屏内(R<128),0=屏外;输出原版有符号距离/width
+// (屏内负、屏外正,第一遍屏外恒 1/width)
+static BOOL MM5ELSDistanceField(const uint8_t *mask, NSUInteger w,
+                                NSUInteger h, float *out) {
+    if (!mask || !w || !h || !out) return NO;
+    NSUInteger gw = w + 2, gh = h + 2;
+    NSUInteger maxDim = MAX(gw, gh);
+    float *grid = malloc(gw * gh * sizeof(float));
+    float *col = malloc(maxDim * sizeof(float));
+    float *tmp = malloc(maxDim * sizeof(float));
+    int *v = malloc(maxDim * sizeof(int));
+    double *z = malloc((maxDim + 1) * sizeof(double));
+    if (!grid || !col || !tmp || !v || !z) {
+        free(grid); free(col); free(tmp); free(v); free(z);
+        return NO;
+    }
+    const float INF = 1e12f;
+    for (int pass = 0; pass < 2; pass++) {
+        BOOL first = pass == 0;
+        BOOL any = NO;
+        for (NSUInteger y = 0; y < gh; y++) {
+            for (NSUInteger x = 0; x < gw; x++) {
+                BOOL inside = x >= 1 && x <= w && y >= 1 && y <= h;
+                uint8_t byte = inside
+                    ? mask[(y - 1) * w + (x - 1)] : 0;
+                if (byte) any = YES;
+                grid[y * gw + x] = first
+                    ? (byte ? INF : 0)
+                    : (byte ? 0 : INF);
+                if (!inside) grid[y * gw + x] = INF;
+            }
+        }
+        for (NSUInteger y = 0; y < gh; y++) {
+            MM5ELSDT1D(grid + y * gw, tmp, (int)gw, v, z);
+            memcpy(grid + y * gw, tmp, gw * sizeof(float));
+        }
+        for (NSUInteger x = 0; x < gw; x++) {
+            for (NSUInteger y = 0; y < gh; y++)
+                col[y] = grid[y * gw + x];
+            MM5ELSDT1D(col, tmp, (int)gh, v, z);
+            if (x >= 1 && x <= w) {
+                for (NSUInteger y = 1; y <= h; y++) {
+                    uint8_t byte = mask[(y - 1) * w + (x - 1)];
+                    float dist = sqrtf(tmp[y]) - 0.5f;
+                    if (first) {
+                        out[(y - 1) * w + (x - 1)] = byte
+                            ? -2.0f * dist / (float)w
+                            : 1.0f / (float)w;
+                    } else if (!byte) {
+                        out[(y - 1) * w + (x - 1)] =
+                            2.0f * dist / (float)w;
+                    }
+                }
+            }
+        }
+        if (first && !any) break;
+    }
+    free(grid); free(col); free(tmp); free(v); free(z);
+    return YES;
+}
+static NSData *MM5ELSContourDistances(UIWindow *window, double width,
+                                      double height) {
+    @try {
+        if (!window || width < 1 || height < 1) return nil;
+        UIScreen *screen = window.screen;
+        if (screen == [UIScreen mainScreen]) {
+            SEL exclSel = NSSelectorFromString(@"_exclusionArea");
+            id excl = [screen respondsToSelector:exclSel]
+                ? MM5EMsg(screen, exclSel) : nil;
+            SEL rectSel = NSSelectorFromString(@"rect");
+            if (excl && [excl respondsToSelector:rectSel]) {
+                NSMethodSignature *sig =
+                    [excl methodSignatureForSelector:rectSel];
+                const char *ret = sig ? sig.methodReturnType : NULL;
+                if (ret && strcmp(ret, "{CGRect={CGPoint=dd}"
+                                       "{CGSize=dd}}") == 0) {
+                    CGRect rect = ((CGRect (*)(id, SEL))objc_msgSend)(
+                        excl, rectSel);
+                    CGRect bounds = screen.bounds;
+                    if (rect.size.width > 0 && rect.size.height > 0 &&
+                        isfinite(CGRectGetMinX(rect)) &&
+                        isfinite(CGRectGetMinY(rect)) &&
+                        isfinite(CGRectGetMaxX(rect)) &&
+                        isfinite(CGRectGetMaxY(rect)) &&
+                        CGRectContainsRect(bounds, rect)) {
+                        double inset =
+                            0.5 / fmax(screen.scale, 1);
+                        if (CGRectGetMinX(rect) >
+                                CGRectGetMinX(bounds) + inset &&
+                            CGRectGetMinY(rect) >
+                                CGRectGetMinY(bounds) + inset &&
+                            CGRectGetMaxX(rect) <
+                                CGRectGetMaxX(bounds) - inset &&
+                            CGRectGetMaxY(rect) <
+                                CGRectGetMaxY(bounds) - inset)
+                            return nil; // 原版:严格内嵌排除区无 contour
+                    }
+                }
+            }
+        }
+        SEL utilSel = NSSelectorFromString(@"_boundingPathUtilities");
+        if (![screen respondsToSelector:utilSel]) return nil;
+        id utils = MM5EMsg(screen, utilSel);
+        SEL pathSel = NSSelectorFromString(@"boundingPathForWindow:");
+        if (!utils || ![utils respondsToSelector:pathSel]) return nil;
+        id path = MM5EMsgObj(utils, pathSel, window);
+        SEL imgSel = NSSelectorFromString(@"_imageRepresentation");
+        if (!path || ![path respondsToSelector:imgSel]) return nil;
+        id image = MM5EMsg(path, imgSel);
+        if (![image isKindOfClass:[UIImage class]]) return nil;
+        CGImageRef cgImage = ((UIImage *)image).CGImage;
+        if (!cgImage) return nil;
+        NSUInteger w = (NSUInteger)width, h = (NSUInteger)height;
+        NSMutableData *pixels = [NSMutableData dataWithLength:w * h * 4];
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(
+            pixels.mutableBytes, w, h, 8, w * 4, cs, 0x4001);
+        CGColorSpaceRelease(cs);
+        if (!ctx) return nil;
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+        CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), cgImage);
+        CGContextRelease(ctx);
+        NSMutableData *mask = [NSMutableData dataWithLength:w * h];
+        const uint8_t *px = pixels.bytes;
+        uint8_t *mb = mask.mutableBytes;
+        for (NSUInteger i = 0; i < w * h; i++)
+            mb[i] = (uint8_t)((~px[i * 4] >> 7) & 1);
+        NSMutableData *out = [NSMutableData dataWithLength:w * h * 4];
+        if (!MM5ELSDistanceField(mb, w, h, out.mutableBytes))
+            return nil;
+        return out;
+    } @catch (NSException *e) {
+        SBXProbeLog(@"siri", [NSString stringWithFormat:
+            @"assetOnly=1 contour unavailable: %@", e.reason]);
+        return nil;
+    }
+}
+
+#pragma mark LiquidSiri 素材管线(全局共享,原版同)
+static id mm5eLSDevice, mm5eLSQueue;
+static id mm5eLSColorPipeline, mm5eLSMaskPipeline;
+static id mm5eLSNoiseTexture, mm5eLSFallbackContour;
+static BOOL mm5eLSAssetReady;
+static id MM5ELSMakePipeline(id library, NSString *vertexName,
+                             NSString *fragmentName,
+                             NSUInteger pixelFormat) {
+    id vfn = MM5EMsgObj(library,
+        NSSelectorFromString(@"newFunctionWithName:"), vertexName);
+    id ffn = MM5EMsgObj(library,
+        NSSelectorFromString(@"newFunctionWithName:"), fragmentName);
+    Class descCls = objc_getClass("MTLRenderPipelineDescriptor");
+    if (!vfn || !ffn || !descCls) return nil;
+    id desc = [[descCls alloc] init];
+    ((void (*)(id, SEL, id))objc_msgSend)(desc,
+        NSSelectorFromString(@"setVertexFunction:"), vfn);
+    ((void (*)(id, SEL, id))objc_msgSend)(desc,
+        NSSelectorFromString(@"setFragmentFunction:"), ffn);
+    id attachments = MM5EMsg(desc,
+        NSSelectorFromString(@"colorAttachments"));
+    id att0 = ((id (*)(id, SEL, NSUInteger))objc_msgSend)(
+        attachments, @selector(objectAtIndexedSubscript:), 0);
+    if (!att0) return nil;
+    ((void (*)(id, SEL, NSUInteger))objc_msgSend)(att0,
+        NSSelectorFromString(@"setPixelFormat:"), pixelFormat);
+    // 原版不开 blending
+    NSError *err = nil;
+    return ((id (*)(id, SEL, id, NSError **))objc_msgSend)(
+        mm5eLSDevice,
+        NSSelectorFromString(
+            @"newRenderPipelineStateWithDescriptor:error:"),
+        desc, &err);
+}
+static BOOL MM5ELSSetupAssetPipeline(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        @try {
+            dlopen("/System/Library/Frameworks/Metal.framework/Metal",
+                   RTLD_LAZY);
+            typedef id (*CreateDeviceFn)(void);
+            CreateDeviceFn create = (CreateDeviceFn)dlsym(
+                RTLD_DEFAULT, "MTLCreateSystemDefaultDevice");
+            if (!create) return;
+            mm5eLSDevice = create();
+            if (!mm5eLSDevice) return;
+            // 原版预热:临时 CAMetalLayer 设 device/格式 90,115
+            Class layerCls = objc_getClass("CAMetalLayer");
+            if (layerCls) {
+                for (NSNumber *fmt in @[@90, @115]) {
+                    id warm = [layerCls layer];
+                    ((void (*)(id, SEL, id))objc_msgSend)(warm,
+                        NSSelectorFromString(@"setDevice:"),
+                        mm5eLSDevice);
+                    ((void (*)(id, SEL, NSUInteger))objc_msgSend)(warm,
+                        NSSelectorFromString(@"setPixelFormat:"),
+                        fmt.unsignedIntegerValue);
+                }
+            }
+            NSData *libData = MM5ELSAssetData(@"NewSiri.metallib");
+            NSData *noiseData = MM5ELSAssetData(@"EdgeNoise.r8");
+            if (!libData.length || noiseData.length != 256000)
+                return;
+            typedef void *(*DispatchDataCreateFn)(const void *,
+                                                  size_t, void *,
+                                                  void *);
+            DispatchDataCreateFn dataCreate =
+                (DispatchDataCreateFn)dlsym(RTLD_DEFAULT,
+                                            "dispatch_data_create");
+            if (!dataCreate) return;
+            void *dispatchData = dataCreate(libData.bytes,
+                                            libData.length, NULL, NULL);
+            if (!dispatchData) return;
+            NSError *err = nil;
+            id library = ((id (*)(id, SEL, void *, NSError **))
+                objc_msgSend)(mm5eLSDevice,
+                NSSelectorFromString(@"newLibraryWithData:error:"),
+                dispatchData, &err);
+            if (!library) return;
+            mm5eLSColorPipeline = MM5ELSMakePipeline(
+                library, @"LSColorVertex", @"LSColorFragment", 90);
+            mm5eLSMaskPipeline = MM5ELSMakePipeline(
+                library, @"LSEdgeVertex",
+                @"LSNewSiriMaskDisplayFragment", 115);
+            if (!mm5eLSColorPipeline || !mm5eLSMaskPipeline) return;
+            Class texDescCls = objc_getClass("MTLTextureDescriptor");
+            if (!texDescCls) return;
+            id noiseDesc = [[texDescCls alloc] init];
+            struct { const char *sel; NSUInteger value; } props[] = {
+                {"setTextureType:", 7}, {"setWidth:", 80},
+                {"setHeight:", 80}, {"setDepth:", 40},
+                {"setPixelFormat:", 10}, {"setStorageMode:", 0},
+                {"setUsage:", 1},
+            };
+            for (NSUInteger i = 0; i < sizeof(props) / sizeof(props[0]);
+                 i++)
+                ((void (*)(id, SEL, NSUInteger))objc_msgSend)(
+                    noiseDesc,
+                    NSSelectorFromString(@(props[i].sel)),
+                    props[i].value);
+            mm5eLSNoiseTexture = MM5EMsgObj(mm5eLSDevice,
+                NSSelectorFromString(@"newTextureWithDescriptor:"),
+                noiseDesc);
+            if (!mm5eLSNoiseTexture) return;
+            struct { NSUInteger ox, oy, oz, sx, sy, sz; } region =
+                {0, 0, 0, 80, 80, 40};
+            ((void (*)(id, SEL, typeof(region), NSUInteger, NSUInteger,
+                       const void *, NSUInteger, NSUInteger))
+                objc_msgSend)(mm5eLSNoiseTexture,
+                NSSelectorFromString(
+                    @"replaceRegion:mipmapLevel:slice:withBytes:"
+                     "bytesPerRow:bytesPerImage:"),
+                region, 0, 0, noiseData.bytes, 80, 6400);
+            // fallback contour:1x1 R32Float 值 1(原版同)
+            SEL texSel = NSSelectorFromString(
+                @"texture2DDescriptorWithPixelFormat:width:height:"
+                 "mipmapped:");
+            id fbDesc = ((id (*)(id, SEL, NSUInteger, NSUInteger,
+                                 NSUInteger, BOOL))objc_msgSend)(
+                texDescCls, texSel, 55, 1, 1, NO);
+            if (!fbDesc) return;
+            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(fbDesc,
+                NSSelectorFromString(@"setStorageMode:"), 0);
+            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(fbDesc,
+                NSSelectorFromString(@"setUsage:"), 1);
+            mm5eLSFallbackContour = MM5EMsgObj(mm5eLSDevice,
+                NSSelectorFromString(@"newTextureWithDescriptor:"),
+                fbDesc);
+            if (!mm5eLSFallbackContour) return;
+            float one = 1.0f;
+            struct { NSUInteger ox, oy, oz, sx, sy, sz; } r =
+                {0, 0, 0, 1, 1, 1};
+            ((void (*)(id, SEL, typeof(r), NSUInteger, const void *,
+                       NSUInteger))objc_msgSend)(
+                mm5eLSFallbackContour,
+                NSSelectorFromString(
+                    @"replaceRegion:mipmapLevel:withBytes:"
+                     "bytesPerRow:"),
+                r, 0, &one, 4);
+            mm5eLSQueue = MM5EMsg(mm5eLSDevice,
+                NSSelectorFromString(@"newCommandQueue"));
+            mm5eLSAssetReady = mm5eLSQueue != nil;
+        } @catch (NSException *e) { mm5eLSAssetReady = NO; }
+    });
+    return mm5eLSAssetReady;
+}
+
+@interface MM5ELiquidSiriEdgeView : UIView
+@property (nonatomic, readonly) BOOL animating;
+- (void)startAnimating;
+- (void)dismissAnimated:(BOOL)animated;
+@end
+
 @implementation MM5ELiquidSiriEdgeView {
-    CADisplayLink *_link;
-    NSTimeInterval _lastTime;
-    NSTimeInterval _elapsed;
-    BOOL _animating;
-    BOOL _dismissing;
-    MM5ESpring _flame, _on, _volume, _glow, _energy, _lightness;
+    MM5ELSPhysics _light, _edge;
     float _seeds[33];
-    float _rotation;
-    // Metal(全部 id 动态消息,不硬链 Metal.framework)
-    id _device, _queue, _pipeline, _metalLayer;
-    BOOL _metalReady;
-    // 原版素材管线(metallib+噪声纹理),叠在自绘 shader 保底上
-    id _assetPipeline, _noiseTexture, _contourTexture, _colorTexture;
-    BOOL _assetReady;
-    // 每帧有效值(带下限,见 drawMetalFrame):shader 保底与
-    // asset 素材共用,防弹簧爬升期/待机时边缘淡到不可见。
-    float _effOn, _effGlow, _effOpacity, _effFalloff;
-    int _probeStage; // 首帧/0.5s 探针日志阶段,startAnimating 清零
-    CALayer *_fallbackLayer;
+    float _colorElapsed;
+    float _noiseOffset[4];
+    uint16_t _noiseRotation;
+    double _burstStart;
+    CALayer *_colorLayer, *_maskLayer;
+    id _contourTexture;
+    NSInteger _contourOrientation;
+    BOOL _colorNeedsRender;
+    CADisplayLink *_link;
+    BOOL _animating;
+    NSUInteger _transition;
+    double _screenCornerRadius;
+    int _probeStage;
 }
 - (BOOL)animating { return _animating; }
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -746,398 +1281,229 @@ static void MM5ELSEnableBlending(id att0) {
         self.accessibilityElementsHidden = YES;
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth |
                                 UIViewAutoresizingFlexibleHeight;
-        self.clipsToBounds = YES;
-        for (int i = 0; i < 33; i++)
-            _seeds[i] = (float)arc4random_uniform(10000) / 10000.0f;
-        [self setupMetal];
+        self.clipsToBounds = NO;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        BOOL ready = MM5ELSSetupAssetPipeline();
         SBXProbeLog(@"siri", [NSString stringWithFormat:
-            @"setup assetReady=%d shaderPipeline=%d metalReady=%d",
-            _assetReady, _pipeline != nil, _metalReady]);
-        if (!_metalReady) [self setupFallback];
+            @"assetOnly=1 setup assetReady=%d colorPipeline=%d "
+             "maskPipeline=%d noise=%d fallbackContour=%d",
+            ready, mm5eLSColorPipeline != nil,
+            mm5eLSMaskPipeline != nil, mm5eLSNoiseTexture != nil,
+            mm5eLSFallbackContour != nil]);
+        if (!ready) return self; // 素材失败:空层,无自绘 fallback
+        @try {
+            CALayer *layer = self.layer;
+            SEL gainSel = NSSelectorFromString(@"setGain:");
+            if ([layer respondsToSelector:gainSel])
+                ((void (*)(id, SEL, float))objc_msgSend)(
+                    layer, gainSel, 2.0f);
+            SEL headroomSel =
+                NSSelectorFromString(@"setAllowsLimitedHeadroom:");
+            if ([layer respondsToSelector:headroomSel])
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(
+                    layer, headroomSel, YES);
+            SEL hitSel = NSSelectorFromString(@"setAllowsHitTesting:");
+            if ([layer respondsToSelector:hitSel])
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(
+                    layer, hitSel, NO);
+            Class filterCls = NSClassFromString(@"CAFilter");
+            SEL filterSel = NSSelectorFromString(@"filterWithType:");
+            SEL matrixSel =
+                NSSelectorFromString(@"valueWithCAColorMatrix:");
+            if (filterCls &&
+                [filterCls respondsToSelector:filterSel] &&
+                [NSValue respondsToSelector:matrixSel]) {
+                id filter = ((id (*)(id, SEL, id))objc_msgSend)(
+                    filterCls, filterSel, @"colorMatrix");
+                struct { float m[20]; } matrix;
+                memset(&matrix, 0, sizeof(matrix));
+                matrix.m[0] = 2; matrix.m[6] = 2;
+                matrix.m[12] = 2; matrix.m[18] = 1;
+                id value = ((id (*)(id, SEL, typeof(matrix)))
+                    objc_msgSend)([NSValue class], matrixSel, matrix);
+                if (filter && value) {
+                    [filter setValue:value forKey:@"inputColorMatrix"];
+                    [filter setValue:@NO forKey:@"inputAllowsGroup"];
+                    [layer setValue:@[filter] forKey:@"filters"];
+                }
+            }
+        } @catch (NSException *e) {
+            SBXProbeLog(@"siri", [NSString stringWithFormat:
+                @"assetOnly=1 native light filter unavailable: %@",
+                e.reason]);
+        }
+        Class layerCls = objc_getClass("CAMetalLayer");
+        _colorLayer = [layerCls layer];
+        _maskLayer = [layerCls layer];
+        for (CALayer *metalLayer in @[_colorLayer, _maskLayer])
+            ((void (*)(id, SEL, id))objc_msgSend)(metalLayer,
+                NSSelectorFromString(@"setDevice:"), mm5eLSDevice);
+        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(_colorLayer,
+            NSSelectorFromString(@"setPixelFormat:"), 90);
+        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(_maskLayer,
+            NSSelectorFromString(@"setPixelFormat:"), 115);
+        _colorLayer.opaque = YES;
+        _maskLayer.opaque = NO;
+        SEL ditherSel = NSSelectorFromString(@"setContentsDither:");
+        if ([_colorLayer respondsToSelector:ditherSel])
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(
+                _colorLayer, ditherSel, NO);
+        SEL compositeSel =
+            NSSelectorFromString(@"setAllowsDisplayCompositing:");
+        for (CALayer *metalLayer in @[_colorLayer, _maskLayer])
+            if ([metalLayer respondsToSelector:compositeSel])
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(
+                    metalLayer, compositeSel, NO);
+        @try {
+            [_maskLayer setValue:@"multiply"
+                          forKey:@"compositingFilter"];
+        } @catch (NSException *e) {}
+        [self.layer addSublayer:_colorLayer];
+        [self.layer addSublayer:_maskLayer];
+        CGColorSpaceRef srgb =
+            CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        if (srgb) {
+            for (CALayer *metalLayer in @[_colorLayer, _maskLayer])
+                ((void (*)(id, SEL, CGColorSpaceRef))objc_msgSend)(
+                    metalLayer,
+                    NSSelectorFromString(@"setColorspace:"), srgb);
+            CGColorSpaceRelease(srgb);
+        }
+        for (int i = 0; i < 33; i++)
+            _seeds[i] = ldexpf((float)(arc4random() & 0x7fffffff),
+                               -31) * 600 - 300;
+        NSNotificationCenter *center =
+            [NSNotificationCenter defaultCenter];
+        [center addObserver:self
+                   selector:@selector(reduceMotionChanged:)
+                       name:UIAccessibilityReduceMotionStatusDidChangeNotification
+                     object:nil];
+        [center addObserver:self
+                   selector:@selector(windowDidHide:)
+                       name:UIWindowDidBecomeHiddenNotification
+                     object:nil];
     }
     return self;
 }
-- (void)setupFallback {
-    _fallbackLayer = [CALayer layer];
-    _fallbackLayer.borderWidth = 3;
-    _fallbackLayer.borderColor =
-        [UIColor colorWithRed:0.45 green:0.55 blue:1 alpha:0.9].CGColor;
-    _fallbackLayer.shadowColor =
-        [UIColor colorWithRed:0.6 green:0.4 blue:1 alpha:1].CGColor;
-    _fallbackLayer.shadowOpacity = 0.9;
-    _fallbackLayer.shadowRadius = 18;
-    _fallbackLayer.shadowOffset = CGSizeZero;
-    [self.layer addSublayer:_fallbackLayer];
-}
-// 原版素材管线:metallib + EdgeNoise 3D 纹理 + contour/
-// color 1x1 纹理,任一失败返回 NO 走自绘 shader 降级。
-- (BOOL)setupAssetPipeline {
-    @try {
-        NSData *libData = MM5ELSAssetData(@"NewSiri.metallib");
-        NSData *noiseData = MM5ELSAssetData(@"EdgeNoise.r8");
-        // 原版校验:噪声长度须恰 256000(80*80*40)
-        if (!libData.length || noiseData.length != 256000)
-            return NO;
-        typedef void *(*DispatchDataCreateFn)(const void *, size_t,
-                                              void *, void *);
-        DispatchDataCreateFn dataCreate =
-            (DispatchDataCreateFn)dlsym(RTLD_DEFAULT,
-                                        "dispatch_data_create");
-        if (!dataCreate) return NO;
-        void *dispatchData = dataCreate(libData.bytes,
-                                        libData.length, NULL, NULL);
-        if (!dispatchData) return NO;
-        SEL libSel = NSSelectorFromString(@"newLibraryWithData:error:");
-        if (![_device respondsToSelector:libSel]) return NO;
-        NSError *err = nil;
-        id library = ((id (*)(id, SEL, void *, NSError **))
-            objc_msgSend)(_device, libSel, dispatchData, &err);
-        if (!library) return NO;
-        id vfn = MM5EMsgObj(library,
-            NSSelectorFromString(@"newFunctionWithName:"),
-            @"LSNewSiriVertex");
-        id ffn = MM5EMsgObj(library,
-            NSSelectorFromString(@"newFunctionWithName:"),
-            @"LSNewSiriCompatibleFragment");
-        Class descCls = objc_getClass("MTLRenderPipelineDescriptor");
-        Class texDescCls = objc_getClass("MTLTextureDescriptor");
-        if (!vfn || !ffn || !descCls || !texDescCls) return NO;
-        id desc = [[descCls alloc] init];
-        ((void (*)(id, SEL, id))objc_msgSend)(desc,
-            NSSelectorFromString(@"setVertexFunction:"), vfn);
-        ((void (*)(id, SEL, id))objc_msgSend)(desc,
-            NSSelectorFromString(@"setFragmentFunction:"), ffn);
-        id attachments = MM5EMsg(desc,
-            NSSelectorFromString(@"colorAttachments"));
-        id att0 = ((id (*)(id, SEL, NSUInteger))objc_msgSend)(
-            attachments, @selector(objectAtIndexedSubscript:), 0);
-        if (!att0) return NO;
-        // MTLPixelFormatBGRA8Unorm = 80(原版 Compatible 管线同)
-        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(att0,
-            NSSelectorFromString(@"setPixelFormat:"), 80);
-        MM5ELSEnableBlending(att0);
-        SEL pipeSel = NSSelectorFromString(
-            @"newRenderPipelineStateWithDescriptor:error:");
-        if (![_device respondsToSelector:pipeSel]) return NO;
-        err = nil;
-        id pipeline = ((id (*)(id, SEL, id, NSError **))objc_msgSend)
-            (_device, pipeSel, desc, &err);
-        if (!pipeline) return NO;
-        // 噪声纹理:3D 80x80x40 R8Unorm(10),原版同
-        id noiseDesc = [[texDescCls alloc] init];
-        struct { const char *sel; NSUInteger value; } noiseProps[] = {
-            {"setTextureType:", 7}, {"setWidth:", 80},
-            {"setHeight:", 80}, {"setDepth:", 40},
-            {"setPixelFormat:", 10}, {"setStorageMode:", 0},
-            {"setUsage:", 1},
-        };
-        for (NSUInteger i = 0;
-             i < sizeof(noiseProps) / sizeof(noiseProps[0]); i++)
-            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(noiseDesc,
-                NSSelectorFromString(@(noiseProps[i].sel)),
-                noiseProps[i].value);
-        id noiseTex = MM5EMsgObj(_device,
-            NSSelectorFromString(@"newTextureWithDescriptor:"),
-            noiseDesc);
-        if (!noiseTex) return NO;
-        struct { NSUInteger ox, oy, oz, sx, sy, sz; } region =
-            {0, 0, 0, 80, 80, 40};
-        ((void (*)(id, SEL, typeof(region), NSUInteger, NSUInteger,
-                   const void *, NSUInteger, NSUInteger))objc_msgSend)
-            (noiseTex, NSSelectorFromString(
-                @"replaceRegion:mipmapLevel:slice:withBytes:"
-                 "bytesPerRow:bytesPerImage:"),
-             region, 0, 0, noiseData.bytes, 80, 6400);
-        // contour/color 1x1 纹理(contour=R32Float 55 值 1,
-        // 原版 fallback 同;color=RGBA16Float 115 白,近似
-        // 原版 LSColorField pass)
-        id (^makeTex)(NSUInteger, const void *, NSUInteger) =
-            ^id(NSUInteger format, const void *bytes,
-                NSUInteger bytesPerRow) {
-            SEL sel = NSSelectorFromString(
-                @"texture2DDescriptorWithPixelFormat:width:height:"
-                 "mipmapped:");
-            if (![texDescCls respondsToSelector:sel]) return nil;
-            id texDesc = ((id (*)(id, SEL, NSUInteger, NSUInteger,
-                                  NSUInteger, BOOL))objc_msgSend)
-                (texDescCls, sel, format, 1, 1, NO);
-            if (!texDesc) return nil;
-            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(texDesc,
-                NSSelectorFromString(@"setStorageMode:"), 0);
-            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(texDesc,
-                NSSelectorFromString(@"setUsage:"), 1);
-            id tex = MM5EMsgObj(_device,
-                NSSelectorFromString(@"newTextureWithDescriptor:"),
-                texDesc);
-            if (!tex) return nil;
-            struct { NSUInteger ox, oy, oz, sx, sy, sz; } r =
-                {0, 0, 0, 1, 1, 1};
-            ((void (*)(id, SEL, typeof(r), NSUInteger, const void *,
-                       NSUInteger))objc_msgSend)
-                (tex, NSSelectorFromString(
-                    @"replaceRegion:mipmapLevel:withBytes:"
-                     "bytesPerRow:"),
-                 r, 0, bytes, bytesPerRow);
-            return tex;
-        };
-        float contourValue = 1.0f;
-        id contourTex = makeTex(55, &contourValue, 4);
-        // color 纹理彩色调色板(原 1x1 白=边缘白光,截图为
-        // 边缘彩色发光):256x1 RGBA16F,蓝->紫->粉->橙->蓝
-        // 循环渐变,shader 按角度采样出彩色边缘。
-        id colorTex = nil;
-        {
-            SEL sel = NSSelectorFromString(
-                @"texture2DDescriptorWithPixelFormat:width:height:"
-                 "mipmapped:");
-            if ([texDescCls respondsToSelector:sel]) {
-                id texDesc = ((id (*)(id, SEL, NSUInteger, NSUInteger,
-                                      NSUInteger, BOOL))objc_msgSend)
-                    (texDescCls, sel, 115, 256, 256, NO);
-                if (texDesc) {
-                    ((void (*)(id, SEL, NSUInteger))objc_msgSend)(
-                        texDesc, NSSelectorFromString(
-                            @"setStorageMode:"), 0);
-                    ((void (*)(id, SEL, NSUInteger))objc_msgSend)(
-                        texDesc, NSSelectorFromString(@"setUsage:"), 1);
-                    colorTex = MM5EMsgObj(_device,
-                        NSSelectorFromString(
-                            @"newTextureWithDescriptor:"), texDesc);
-                }
-            }
-            if (colorTex) {
-                // 2D 颜色场(原 LSColorField pass 近似):按角度
-                // 彩色、向中心衰减到黑,中央不再糊粉色光晕。
-                static uint16_t palette[256][256][4];
-                const float stops[5][3] = {
-                    {0.15f, 0.45f, 1.0f}, {0.55f, 0.25f, 1.0f},
-                    {1.0f, 0.30f, 0.65f}, {1.0f, 0.60f, 0.20f},
-                    {0.15f, 0.45f, 1.0f}};
-                for (int y = 0; y < 256; y++) {
-                    for (int x = 0; x < 256; x++) {
-                        float dx = (x - 127.5f) / 127.5f;
-                        float dy = (y - 127.5f) / 127.5f;
-                        float r = sqrtf(dx * dx + dy * dy);
-                        float ang = atan2f(dy, dx) / 6.28318f + 0.5f;
-                        float pos = ang * 4.0f;
-                        int idx = (int)pos;
-                        if (idx > 3) idx = 3;
-                        float frac = pos - idx;
-                        float edge = powf(fminf(r, 1.0f), 2.2f);
-                        for (int c = 0; c < 3; c++) {
-                            float v = stops[idx][c] +
-                                (stops[idx + 1][c] - stops[idx][c]) * frac;
-                            palette[y][x][c] = MM5EHalfBits(v * edge);
-                        }
-                        palette[y][x][3] = MM5EHalfBits(1.0f);
-                    }
-                }
-                struct { NSUInteger ox, oy, oz, sx, sy, sz; } r =
-                    {0, 0, 0, 256, 256, 1};
-                ((void (*)(id, SEL, typeof(r), NSUInteger,
-                           const void *, NSUInteger))objc_msgSend)
-                    (colorTex, NSSelectorFromString(
-                        @"replaceRegion:mipmapLevel:withBytes:"
-                         "bytesPerRow:"),
-                     r, 0, palette, 256 * 8);
-            }
-        }
-        if (!colorTex) {
-            uint16_t white[4] = {0x3c00, 0x3c00, 0x3c00, 0x3c00};
-            colorTex = makeTex(115, white, 8);
-        }
-        if (!contourTex || !colorTex) return NO;
-        _assetPipeline = pipeline;
-        _noiseTexture = noiseTex;
-        _contourTexture = contourTex;
-        _colorTexture = colorTex;
-        _assetReady = YES;
-        return YES;
-    } @catch (NSException *e) { return NO; }
-}
-// 建 CAMetalLayer 并挂上(任一管线就绪即可);shader 保底与
-// asset 素材在同一 render pass 内先后绘制,见 drawMetalFrame。
-- (void)attachMetalLayer:(Class)layerCls {
-    _metalLayer = [layerCls layer];
-    ((void (*)(id, SEL, id))objc_msgSend)(_metalLayer,
-        NSSelectorFromString(@"setDevice:"), _device);
-    ((void (*)(id, SEL, NSUInteger))objc_msgSend)(_metalLayer,
-        NSSelectorFromString(@"setPixelFormat:"), 80);
-    ((void (*)(id, SEL, BOOL))objc_msgSend)(_metalLayer,
-        NSSelectorFromString(@"setFramebufferOnly:"), YES);
-    ((void (*)(id, SEL, BOOL))objc_msgSend)(_metalLayer,
-        NSSelectorFromString(@"setOpaque:"), NO);
-    [self.layer addSublayer:_metalLayer];
-    _metalReady = YES;
-    [self setNeedsLayout];
-}
-- (void)setupMetal {
-    @try {
-        dlopen("/System/Library/Frameworks/Metal.framework/Metal",
-               RTLD_LAZY);
-        typedef id (*CreateDeviceFn)(void);
-        CreateDeviceFn create = (CreateDeviceFn)dlsym(RTLD_DEFAULT,
-            "MTLCreateSystemDefaultDevice");
-        Class layerCls = objc_getClass("CAMetalLayer");
-        if (!create || !layerCls) return;
-        _device = create();
-        if (!_device) return;
-        _queue = MM5EMsg(_device,
-            NSSelectorFromString(@"newCommandQueue"));
-        if (!_queue) return;
-        // 两条管线都建:asset 原素材(NewSiri.metallib/EdgeNoise)
-        // 叠在边缘 shader 保底之上。旧版 asset 就绪即 return、
-        // shader 永不建,asset 一旦渲染不可见(探针 assetReady=1
-        // 但截图无边缘)就全无;现 asset 失效也至少有贴边细彩光。
-        BOOL assetOK = [self setupAssetPipeline];
-        static NSString *const kShader =
-            @"#include <metal_stdlib>\n"
-            @"using namespace metal;\n"
-            @"struct U { float time; float power; float glow;\n"
-            @"  float energy; float lightness; float rotation;\n"
-            @"  float2 resolution; float cornerRadius;\n"
-            @"  float seeds[33]; };\n"
-            @"struct V { float4 pos [[position]]; float2 uv; };\n"
-            @"vertex V lsVertex(uint id [[vertex_id]]) {\n"
-            @"  float2 p = float2((id << 1) & 2, id & 2);\n"
-            @"  V v; v.uv = p; v.pos = float4(p * 2.0 - 1.0, 0, 1);\n"
-            @"  return v; }\n"
-            @"float sdRoundBox(float2 p, float2 b, float r) {\n"
-            @"  float2 q = abs(p) - b + r;\n"
-            @"  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }\n"
-            @"float3 palette(float t) {\n"
-            @"  float3 c1=float3(0.10,0.35,1.00); float3 c2=float3(0.45,0.20,0.95);\n"
-            @"  float3 c3=float3(0.95,0.25,0.55); float3 c4=float3(1.00,0.55,0.15);\n"
-            @"  float x=fract(t)*4.0; int i=int(x);\n"
-            @"  float f=smoothstep(0.0,1.0,fract(x));\n"
-            @"  float3 a=i==0?c1:i==1?c2:i==2?c3:c4;\n"
-            @"  float3 b=i==0?c2:i==1?c3:i==2?c4:c1;\n"
-            @"  return mix(a,b,f); }\n"
-            @"fragment float4 lsFragment(V in [[stage_in]],\n"
-            @"    constant U &u [[buffer(0)]]) {\n"
-            @"  float2 res = u.resolution;\n"
-            @"  float2 px = in.uv * res;\n"
-            @"  float2 c = px - res * 0.5;\n"
-            @"  float d = max(-sdRoundBox(c, res * 0.5, u.cornerRadius) - 1.0, 0.0);\n"
-            @"  float ang = atan2(c.y / max(res.y, 1.0),\n"
-            @"                    c.x / max(res.x, 1.0)) / 6.28318 + 0.5;\n"
-            @"  float fi = fract(ang + u.rotation) * 32.0;\n"
-            @"  int i0 = int(fi); int i1 = (i0 + 1) % 33;\n"
-            @"  float seed = mix(u.seeds[i0], u.seeds[i1], fract(fi));\n"
-            @"  float wave = 0.72 + 0.28 * sin(u.time * 1.7 +\n"
-            @"      ang * 18.85 + seed * 6.28);\n"
-            @"  float width = min(5.0 + 9.0 * u.energy * wave +\n"
-            @"      6.0 * u.power, 16.0);\n"
-            @"  float fall = exp(-max(d, 0.0) / max(width, 1.0));\n"
-            @"  float core = exp(-max(d, 0.0) / 2.4);\n"
-            @"  float intensity = u.glow * (0.34 + 0.45 * u.power +\n"
-            @"      0.26 * u.energy) * wave;\n"
-            @"  float3 col = palette(ang - u.time * 0.015 + seed * 0.08);\n"
-            @"  col = mix(col, float3(1.0), core * 0.4 * u.lightness);\n"
-            @"  float a = clamp(fall * intensity + core * u.glow * 0.75, 0.0, 1.0);\n"
-            @"  a *= 1.0 - smoothstep(16.0, 30.0, d);\n"
-            @"  return float4(col, a); }\n";
-        id library = nil;
-        SEL libSel = NSSelectorFromString(
-            @"newLibraryWithSource:options:error:");
-        if ([_device respondsToSelector:libSel]) {
-            NSError *err = nil;
-            library = ((id (*)(id, SEL, id, id, NSError **))objc_msgSend)
-                (_device, libSel, kShader, nil, &err);
-        }
-        if (!library) {
-            if (assetOK) [self attachMetalLayer:layerCls];
-            return;
-        }
-        id vfn = MM5EMsgObj(library,
-            NSSelectorFromString(@"newFunctionWithName:"), @"lsVertex");
-        id ffn = MM5EMsgObj(library,
-            NSSelectorFromString(@"newFunctionWithName:"), @"lsFragment");
-        Class descCls = objc_getClass("MTLRenderPipelineDescriptor");
-        if (!vfn || !ffn || !descCls) {
-            if (assetOK) [self attachMetalLayer:layerCls];
-            return;
-        }
-        id desc = [[descCls alloc] init];
-        ((void (*)(id, SEL, id))objc_msgSend)(desc,
-            NSSelectorFromString(@"setVertexFunction:"), vfn);
-        ((void (*)(id, SEL, id))objc_msgSend)(desc,
-            NSSelectorFromString(@"setFragmentFunction:"), ffn);
-        id attachments = MM5EMsg(desc,
-            NSSelectorFromString(@"colorAttachments"));
-        id att0 = ((id (*)(id, SEL, NSUInteger))objc_msgSend)(
-            attachments, @selector(objectAtIndexedSubscript:), 0);
-        if (!att0) {
-            if (assetOK) [self attachMetalLayer:layerCls];
-            return;
-        }
-        // MTLPixelFormatBGRA8Unorm = 80
-        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(att0,
-            NSSelectorFromString(@"setPixelFormat:"), 80);
-        MM5ELSEnableBlending(att0);
-        SEL pipeSel = NSSelectorFromString(
-            @"newRenderPipelineStateWithDescriptor:error:");
-        if ([_device respondsToSelector:pipeSel]) {
-            NSError *err = nil;
-            _pipeline = ((id (*)(id, SEL, id, NSError **))objc_msgSend)
-                (_device, pipeSel, desc, &err);
-        }
-        if (_pipeline || assetOK) [self attachMetalLayer:layerCls];
-    } @catch (NSException *e) { _metalReady = _metalLayer != nil; }
-}
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGFloat radius = 0;
-    id trait = self.traitCollection;
-    SEL rSel = NSSelectorFromString(@"displayCornerRadius");
-    if ([trait respondsToSelector:rSel] &&
-        MM5EReturnType(trait, rSel) == 'd')
-        radius = ((double (*)(id, SEL))objc_msgSend)(trait, rSel);
-    if (radius <= 0) radius = 48;
-    self.layer.cornerRadius = radius;
-    if (_metalLayer) {
-        ((CALayer *)_metalLayer).frame = self.bounds;
-        CGFloat scale = self.window.screen.scale ?: UIScreen.mainScreen.scale;
-        ((void (*)(id, SEL, CGSize))objc_msgSend)(_metalLayer,
+    if (!mm5eLSAssetReady) return;
+    double w = ceil(self.bounds.size.width);
+    double h = ceil(self.bounds.size.height);
+    if (w < 1 || h < 1) return;
+    CGSize maskSize = CGSizeZero;
+    if (_maskLayer)
+        maskSize = ((CGSize (*)(id, SEL))objc_msgSend)(_maskLayer,
+            NSSelectorFromString(@"drawableSize"));
+    BOOL sizeChanged = !(maskSize.width == w && maskSize.height == h);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _colorLayer.frame = self.bounds;
+    _maskLayer.frame = self.bounds;
+    CGSize colorSize = CGSizeMake(MAX((NSUInteger)w >> 3, 4),
+                                  MAX((NSUInteger)h >> 3, 4));
+    if (_colorLayer)
+        ((void (*)(id, SEL, CGSize))objc_msgSend)(_colorLayer,
+            NSSelectorFromString(@"setDrawableSize:"), colorSize);
+    if (_maskLayer)
+        ((void (*)(id, SEL, CGSize))objc_msgSend)(_maskLayer,
             NSSelectorFromString(@"setDrawableSize:"),
-            CGSizeMake(self.bounds.size.width * scale,
-                       self.bounds.size.height * scale));
-        ((void (*)(id, SEL, CGFloat))objc_msgSend)(_metalLayer,
-            NSSelectorFromString(@"setContentsScale:"), scale);
+            CGSizeMake(w, h));
+    [CATransaction commit];
+    double radius = 0;
+    UITraitCollection *trait = self.window.screen.traitCollection;
+    SEL radiusSel = NSSelectorFromString(@"displayCornerRadius");
+    if (trait && [trait respondsToSelector:radiusSel] &&
+        MM5EReturnType(trait, radiusSel) == 'd')
+        radius = ((double (*)(id, SEL))objc_msgSend)(trait, radiusSel);
+    if (radius <= 0) {
+        SEL privateSel = NSSelectorFromString(@"_displayCornerRadius");
+        UIScreen *screen = self.window.screen;
+        if (screen && [screen respondsToSelector:privateSel] &&
+            MM5EReturnType(screen, privateSel) == 'd')
+            radius = ((double (*)(id, SEL))objc_msgSend)(
+                screen, privateSel);
     }
-    if (_fallbackLayer) {
-        _fallbackLayer.frame = CGRectInset(self.bounds, 2, 2);
-        _fallbackLayer.cornerRadius = radius;
+    if (radius <= 0 && self.window.safeAreaInsets.bottom > 0)
+        radius = 41;
+    _screenCornerRadius = fmin(radius, fmin(w, h) * 0.5);
+    self.layer.cornerRadius = 0;
+    self.layer.mask = nil;
+    self.clipsToBounds = NO;
+    if (!self.window) return;
+    NSInteger orientation = 0;
+    UIWindowScene *scene = self.window.windowScene;
+    if (scene) orientation = scene.interfaceOrientation;
+    if (!sizeChanged && _contourTexture &&
+        orientation == _contourOrientation) {
+        // 原版:size 未变且 contour 已有同方向则不重建;
+        // contour 为 nil 时每次 layout 重试(原版同)
+    } else {
+        NSData *data = MM5ELSContourDistances(self.window, w, h);
+        _contourTexture = nil;
+        if (data.length == (NSUInteger)(w * h * 4)) {
+            Class texDescCls = objc_getClass("MTLTextureDescriptor");
+            SEL texSel = NSSelectorFromString(
+                @"texture2DDescriptorWithPixelFormat:width:height:"
+                 "mipmapped:");
+            id desc = ((id (*)(id, SEL, NSUInteger, NSUInteger,
+                             NSUInteger, BOOL))objc_msgSend)(
+                texDescCls, texSel, 55, (NSUInteger)w,
+                (NSUInteger)h, NO);
+            if (desc) {
+                ((void (*)(id, SEL, NSUInteger))objc_msgSend)(desc,
+                    NSSelectorFromString(@"setStorageMode:"), 0);
+                ((void (*)(id, SEL, NSUInteger))objc_msgSend)(desc,
+                    NSSelectorFromString(@"setUsage:"), 1);
+                id tex = MM5EMsgObj(mm5eLSDevice,
+                    NSSelectorFromString(@"newTextureWithDescriptor:"),
+                    desc);
+                if (tex) {
+                    struct { NSUInteger ox, oy, oz, sx, sy, sz; } r =
+                        {0, 0, 0, (NSUInteger)w, (NSUInteger)h, 1};
+                    ((void (*)(id, SEL, typeof(r), NSUInteger,
+                               const void *, NSUInteger))objc_msgSend)(
+                        tex,
+                        NSSelectorFromString(
+                            @"replaceRegion:mipmapLevel:withBytes:"
+                             "bytesPerRow:"),
+                        r, 0, data.bytes, (NSUInteger)w * 4);
+                    _contourTexture = tex;
+                }
+            }
+        }
+        _contourOrientation = orientation;
     }
+    if (sizeChanged) _colorNeedsRender = YES;
 }
 - (void)resetPhysics {
-    _flame = (MM5ESpring){0, 0, 1};
-    _on = (MM5ESpring){0, 0, 1};
-    _volume = (MM5ESpring){0, 0, 0};
-    _glow = (MM5ESpring){0, 0, 1};
-    _energy = (MM5ESpring){0, 0, 0.4f};
-    _lightness = (MM5ESpring){0, 0, 0.8f};
-    _rotation = 0;
-    _elapsed = 0;
+    BOOL reduce = UIAccessibilityIsReduceMotionEnabled();
+    BOOL isPad = [UIDevice currentDevice].userInterfaceIdiom ==
+                 UIUserInterfaceIdiomPad;
+    MM5ELSPhysicsInit(&_light, 30, YES, reduce, isPad, _seeds);
+    MM5ELSPhysicsInit(&_edge, 60, NO, reduce, NO, _seeds);
+    _colorElapsed = 0;
+    _colorNeedsRender = YES;
 }
 - (void)startAnimating {
-    if (_animating && !_dismissing) return;
-    if (_dismissing) { // 打断 dismiss:取消收缩动画与移除
-        _dismissing = NO;
-        _animating = NO;
-        [self.layer removeAllAnimations];
-        self.transform = CGAffineTransformIdentity;
-        self.alpha = 1;
-    }
-    _animating = YES;
-    _dismissing = NO;
-    _probeStage = 0;
-    [self resetPhysics];
+    if (_animating) return;
+    _transition++;
     [self.layer removeAllAnimations];
+    [_maskLayer removeAllAnimations];
+    self.transform = CGAffineTransformIdentity;
     self.alpha = 1;
+    _maskLayer.opacity = 1;
+    _maskLayer.transform = CATransform3DIdentity;
+    _animating = YES;
+    [self resetPhysics];
+    memset(_noiseOffset, 0, sizeof(_noiseOffset));
+    _noiseRotation = 0;
+    _probeStage = 0;
+    _burstStart = CACurrentMediaTime() +
+                  (_edge.reduceMotion ? -10 : 0.133328006);
     [self setNeedsLayout];
     [self layoutIfNeeded];
-    _lastTime = 0;
+    if (!mm5eLSAssetReady) return;
     _link = [CADisplayLink displayLinkWithTarget:self
                                         selector:@selector(displayFrame:)];
     _link.preferredFramesPerSecond = 60;
@@ -1150,341 +1516,292 @@ static void MM5ELSEnableBlending(id att0) {
     _link = nil;
 }
 - (void)dismissAnimated:(BOOL)animated {
-    if (_dismissing) return;
-    _dismissing = YES;
-    _on.target = 0;
-    _glow.target = 0;
-    if (!animated) {
-        [self stopAnimating];
+    NSUInteger transition = ++_transition;
+    [self stopAnimating];
+    if (!animated || UIAccessibilityIsReduceMotionEnabled()) {
+        [self.layer removeAllAnimations];
+        [_maskLayer removeAllAnimations];
         [self removeFromSuperview];
         return;
     }
-    // 原版 dismiss:keyframe opacity+scale 收缩后移除。
-    [UIView animateWithDuration:0.45 delay:0
-        options:UIViewAnimationOptionCurveEaseOut
-        animations:^{
-            self.alpha = 0;
-            self.transform = CGAffineTransformMakeScale(0.985, 0.985);
-        } completion:^(BOOL finished) {
-            if (!self->_dismissing) return; // 已被重唤打断
-            [self stopAnimating];
-            [self removeFromSuperview];
-            self.transform = CGAffineTransformIdentity;
-            self.alpha = 1;
-        }];
-}
-- (float)pollAudioLevel {
-    float level = mm5eLSPower;
-    UIView *flames = mm5eLSFlamesView;
-    if (flames) {
-        id delegate = MM5EMsg(flames,
-            NSSelectorFromString(@"flamesDelegate"))
-            ?: MM5EMsg(flames, @selector(delegate));
-        SEL sel = NSSelectorFromString(@"audioLevelForFlamesView:");
-        if (delegate && [delegate respondsToSelector:sel]) {
-            char t = MM5EReturnType(delegate, sel);
-            @try {
-                if (t == 'f')
-                    level = fmaxf(level,
-                        ((float (*)(id, SEL, id))objc_msgSend)
-                            (delegate, sel, flames));
-                else if (t == 'd')
-                    level = fmaxf(level, (float)
-                        ((double (*)(id, SEL, id))objc_msgSend)
-                            (delegate, sel, flames));
-            } @catch (NSException *e) {}
-        }
-        if (MM5EMsgBool(flames, NSSelectorFromString(@"isSpeaking")) ||
-            MM5EMsgBool(delegate, NSSelectorFromString(@"isSpeaking")))
-            level = fmaxf(level, 0.35f);
-    }
-    if (!isfinite(level)) level = 0;
-    return fminf(fmaxf(level, 0), 1);
+    [CATransaction begin];
+    __weak MM5ELiquidSiriEdgeView *weakSelf = self;
+    [CATransaction setCompletionBlock:^{
+        MM5ELiquidSiriEdgeView *strongSelf = weakSelf;
+        if (strongSelf && strongSelf->_transition == transition)
+            [strongSelf removeFromSuperview];
+    }];
+    CAKeyframeAnimation *opacity =
+        [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+    opacity.values = @[@1, @0.98, @0];
+    opacity.keyTimes = @[@0, @0.55, @1];
+    opacity.duration = 0.35;
+    CABasicAnimation *scale =
+        [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+    scale.fromValue = @1;
+    scale.toValue = @1.8;
+    scale.duration = 0.35;
+    _maskLayer.opacity = 0;
+    _maskLayer.transform = CATransform3DMakeScale(1.8, 1.8, 1);
+    [_maskLayer addAnimation:opacity forKey:@"NewSiriOffOpacity"];
+    [_maskLayer addAnimation:scale forKey:@"NewSiriOffScale"];
+    [CATransaction commit];
 }
 - (void)displayFrame:(CADisplayLink *)link {
     if (!_animating || !self.window) return;
-    NSTimeInterval now = link.timestamp;
-    float dt = _lastTime > 0 ? (float)(now - _lastTime) : 1.0f / 60;
-    _lastTime = now;
-    dt = fminf(fmaxf(dt, 0.001f), 0.05f);
-    _elapsed += dt;
-    float level = [self pollAudioLevel];
-    _volume.target = level;
-    _energy.target = 0.30f + 0.70f * level;
-    _flame.target = 0.6f + 0.4f * level;
-    _lightness.target = 0.7f + 0.3f * level;
-    MM5ESpringStep(&_flame, dt, 60, 12);
-    MM5ESpringStep(&_on, dt, 45, 13);
-    MM5ESpringStep(&_volume, dt, 90, 14);
-    MM5ESpringStep(&_glow, dt, 45, 13);
-    MM5ESpringStep(&_energy, dt, 70, 12);
-    MM5ESpringStep(&_lightness, dt, 60, 12);
-    _rotation += dt * (0.01f + 0.05f * _energy.value);
-    if (_metalReady) [self drawMetalFrame];
-    else if (_fallbackLayer) {
-        float a = _on.value * (0.45f + 0.55f * _volume.value);
-        _fallbackLayer.opacity = fminf(fmaxf(a, 0), 1);
-        _fallbackLayer.shadowRadius = 12 + 22 * _energy.value;
-    }
+    if (CACurrentMediaTime() < _burstStart) return;
+    float dt = (float)(link.targetTimestamp - link.timestamp);
+    if (dt <= 0) dt = 1.0f / 60;
+    [self advanceFrame:dt];
 }
-// 首帧/0.5s 探针:定位 assetReady=1 却无边缘时卡在哪一环
-// (bounds/drawable 为零、opacity/on/glow 太低、管线缺失)。
-- (void)logSiriProbe:(NSString *)stage drawable:(id)drawable
-             texture:(id)texture {
-    CGSize dsz = CGSizeZero;
-    if (_metalLayer)
-        dsz = ((CGSize (*)(id, SEL))objc_msgSend)(_metalLayer,
+- (void)advanceFrame:(float)dt {
+    float level = MM5ELSAudioLevel();
+    if (level < 0) level = __exp10f(level / 20) / 0.0316f;
+    if (!isfinite(level)) level = 0;
+    level = fminf(fmaxf(level, 0), 1);
+    _edge.micPower = level;
+    _light.micPower = level;
+    MM5ELSPhysicsAdvance(&_edge, dt);
+    _colorElapsed += dt;
+    if (_colorNeedsRender || _colorElapsed >= 1.0f / 30) {
+        MM5ELSPhysicsAdvance(&_light, dt);
+        _colorElapsed = 0;
+        _colorNeedsRender = YES;
+    }
+    float factor = _edge.reduceMotion ? 0.33f : 1;
+    float inc[3] = {0.007f * factor * dt, -0.011f * factor * dt, 0};
+    for (int i = 0; i < 3; i++) {
+        _noiseOffset[i] += inc[i];
+        if (_noiseOffset[i] > 1) _noiseOffset[i] -= 1;
+        else if (_noiseOffset[i] < 0) _noiseOffset[i] += 1;
+    }
+    double rot = MM5EHalfFloat(_noiseRotation) -
+                 0.1 * dt * _edge.volume.value * _edge.volume.value;
+    uint16_t rotHalf = MM5EHalfBits((float)rot);
+    if (rot < 0)
+        rotHalf = MM5EHalfBits(
+            (float)(MM5EHalfFloat(rotHalf) + 6.283185307179586));
+    _noiseRotation = rotHalf;
+    [self drawFrame];
+}
+- (void)logSiriProbe:(NSString *)stage maskDrawable:(id)maskDrawable
+       colorDrawable:(id)colorDrawable {
+    CGSize maskSize = CGSizeZero, colorSize = CGSizeZero;
+    if (_maskLayer)
+        maskSize = ((CGSize (*)(id, SEL))objc_msgSend)(_maskLayer,
             NSSelectorFromString(@"drawableSize"));
-    NSUInteger tw = 0, th = 0;
-    if (texture) {
-        tw = ((NSUInteger (*)(id, SEL))objc_msgSend)(texture,
-            NSSelectorFromString(@"width"));
-        th = ((NSUInteger (*)(id, SEL))objc_msgSend)(texture,
-            NSSelectorFromString(@"height"));
-    }
+    if (_colorLayer)
+        colorSize = ((CGSize (*)(id, SEL))objc_msgSend)(_colorLayer,
+            NSSelectorFromString(@"drawableSize"));
+    double now = CACurrentMediaTime();
     SBXProbeLog(@"siri", [NSString stringWithFormat:
-        @"%@ bounds=%.0fx%.0f drawableSize=%.0fx%.0f tex=%lux%lu "
-         "drawable=%d asset=%d shader=%d alpha=%.2f hidden=%d "
-         "on=%.3f glow=%.3f effOn=%.3f effGlow=%.3f opacity=%.3f "
-         "falloff=%.3f energy=%.3f volume=%.3f elapsed=%.2f",
+        @"assetOnly=1 %@ bounds=%.0fx%.0f maskDrawable=%.0fx%.0f "
+         "colorDrawable=%.0fx%.0f drawable=%d colorDraw=%d "
+         "contour=%d colorNeedsRender=%d alpha=%.2f hidden=%d "
+         "volume=%.3f on=%.3f glow=%.3f falloff=%.3f time=%.3f "
+         "noiseOffset=%.3f,%.3f,%.3f noiseRotation=%.3f",
         stage, self.bounds.size.width, self.bounds.size.height,
-        dsz.width, dsz.height, (unsigned long)tw,
-        (unsigned long)th, drawable != nil, _assetReady,
-        _pipeline != nil, self.alpha, self.hidden,
-        _on.value, _glow.value, _effOn, _effGlow, _effOpacity,
-        _effFalloff, _energy.value, _volume.value, _elapsed]);
+        maskSize.width, maskSize.height, colorSize.width,
+        colorSize.height, maskDrawable != nil,
+        colorDrawable != nil, _contourTexture != nil,
+        _colorNeedsRender, self.alpha, self.hidden,
+        _edge.volume.value, _edge.on.value, _edge.glow.value,
+        powf(_edge.volume.value, 0.3f) * 0.9f,
+        _edge.reduceMotion ? 10.0 : fmin(now - _burstStart, 10),
+        _noiseOffset[0], _noiseOffset[1], _noiseOffset[2],
+        MM5EHalfFloat(_noiseRotation)]);
 }
-// 每帧绘制:同一 render pass 先画边缘 shader 保底、再叠原版
-// 素材(asset uniform 布局/常量/绑定序号照原版 drawFrame 反
-// 汇编:geometry 0x30,edge 0x18,layout 0x20,contour 4;tex
-// noise0/color1/contour2,buffer edge0/layout2/contour3)。
-// 两层都开 alpha 混合且中央 alpha 低,叠加仍是贴边细彩光。
-- (void)drawMetalFrame {
+- (id)renderEncoderForTexture:(id)texture commandBuffer:(id)buffer {
+    Class passCls = objc_getClass("MTLRenderPassDescriptor");
+    if (!texture || !passCls) return nil;
+    id pass = MM5EMsg(passCls,
+        NSSelectorFromString(@"renderPassDescriptor"));
+    id attachments = MM5EMsg(pass,
+        NSSelectorFromString(@"colorAttachments"));
+    id att0 = ((id (*)(id, SEL, NSUInteger))objc_msgSend)(
+        attachments, @selector(objectAtIndexedSubscript:), 0);
+    if (!att0) return nil;
+    ((void (*)(id, SEL, id))objc_msgSend)(att0,
+        NSSelectorFromString(@"setTexture:"), texture);
+    // 原版 loadAction=DontCare(0) storeAction=Store(1),不设 clear
+    ((void (*)(id, SEL, NSUInteger))objc_msgSend)(att0,
+        NSSelectorFromString(@"setLoadAction:"), 0);
+    ((void (*)(id, SEL, NSUInteger))objc_msgSend)(att0,
+        NSSelectorFromString(@"setStoreAction:"), 1);
+    return MM5EMsgObj(buffer,
+        NSSelectorFromString(@"renderCommandEncoderWithDescriptor:"),
+        pass);
+}
+- (void)drawFrame {
     @try {
-        // 有效值下限:弹簧从 0 爬升 + 待机 volume=0 时旧公式
-        // opacity=on*glow*0.45、falloff 随 energy=0.3 衰减,
-        // 边缘淡到看不见。ramp 让 on/glow 0.3s 内至少到 0.9
-        // (dismiss 时不托底,照常淡出);opacity 待机下限约
-        // 0.9*0.9*0.75=0.61,falloff 输入 energy 托底 0.65。
-        float ramp = _dismissing ? 0
-            : fminf(0.9f, (float)_elapsed * 3.0f);
-        _effOn = fminf(fmaxf(_on.value, ramp), 1);
-        _effGlow = fminf(fmaxf(_glow.value, ramp), 1);
-        _effOpacity = fminf(fmaxf(_effOn * _effGlow *
-            (0.75f + 0.25f * _volume.value), 0), 1);
-        _effFalloff = powf(fmaxf(_energy.value, 0.65f), 0.3f) *
-            0.9f * (0.75f + 0.25f * _effOn);
-        CGFloat scale = self.window.screen.scale
-            ?: UIScreen.mainScreen.scale;
-        // drawableSize 自愈:layout 时机错过会让 drawable 为
-        // 零尺寸/nextDrawable nil,整层不可见。
-        CGSize want = CGSizeMake(self.bounds.size.width * scale,
-                                 self.bounds.size.height * scale);
-        if (_metalLayer && want.width > 0 && want.height > 0) {
-            CGSize cur = ((CGSize (*)(id, SEL))objc_msgSend)(
-                _metalLayer, NSSelectorFromString(@"drawableSize"));
-            if (fabs(cur.width - want.width) > 1 ||
-                fabs(cur.height - want.height) > 1) {
-                ((CALayer *)_metalLayer).frame = self.bounds;
-                ((void (*)(id, SEL, CGSize))objc_msgSend)(
-                    _metalLayer,
-                    NSSelectorFromString(@"setDrawableSize:"), want);
-                ((void (*)(id, SEL, CGFloat))objc_msgSend)(
-                    _metalLayer,
-                    NSSelectorFromString(@"setContentsScale:"), scale);
-            }
-        }
-        id drawable = MM5EMsg(_metalLayer,
-            NSSelectorFromString(@"nextDrawable"));
-        if (!drawable) {
-            if (_probeStage == 0) {
-                [self logSiriProbe:@"frame0-nodrawable"
-                          drawable:nil texture:nil];
-                _probeStage = 1;
-            }
-            return;
-        }
-        id texture = MM5EMsg(drawable,
-            NSSelectorFromString(@"texture"));
-        if (_probeStage < 2) {
-            [self logSiriProbe:@"frame0" drawable:drawable
-                       texture:texture];
+        id maskDrawable = _maskLayer ? MM5EMsg(_maskLayer,
+            NSSelectorFromString(@"nextDrawable")) : nil;
+        id colorDrawable = nil;
+        if (_colorNeedsRender && _colorLayer)
+            colorDrawable = MM5EMsg(_colorLayer,
+                NSSelectorFromString(@"nextDrawable"));
+        if (_probeStage == 0) {
+            [self logSiriProbe:@"frame0" maskDrawable:maskDrawable
+                 colorDrawable:colorDrawable];
+            _probeStage = 1;
+        } else if (_probeStage == 1 &&
+                   CACurrentMediaTime() - _burstStart >= 0.5) {
+            [self logSiriProbe:@"frame05" maskDrawable:maskDrawable
+                 colorDrawable:colorDrawable];
             _probeStage = 2;
-        } else if (_probeStage == 2 && _elapsed >= 0.5) {
-            [self logSiriProbe:@"frame05" drawable:drawable
-                       texture:texture];
-            _probeStage = 3;
         }
-        Class passCls = objc_getClass("MTLRenderPassDescriptor");
-        if (!texture || !passCls) return;
-        id pass = MM5EMsg(passCls,
-            NSSelectorFromString(@"renderPassDescriptor"));
-        id attachments = MM5EMsg(pass,
-            NSSelectorFromString(@"colorAttachments"));
-        id att0 = ((id (*)(id, SEL, NSUInteger))objc_msgSend)(
-            attachments, @selector(objectAtIndexedSubscript:), 0);
-        if (!att0) return;
-        ((void (*)(id, SEL, id))objc_msgSend)(att0,
-            NSSelectorFromString(@"setTexture:"), texture);
-        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(att0,
-            NSSelectorFromString(@"setLoadAction:"), 2);
-        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(att0,
-            NSSelectorFromString(@"setStoreAction:"), 1);
-        typedef struct { double r, g, b, a; } MM5EClearColor;
-        ((void (*)(id, SEL, MM5EClearColor))objc_msgSend)(att0,
-            NSSelectorFromString(@"setClearColor:"),
-            (MM5EClearColor){0, 0, 0, 0});
-        id buffer = MM5EMsg(_queue,
+        if (!maskDrawable) return;
+        if (_colorNeedsRender && !colorDrawable) return;
+        id buffer = MM5EMsg(mm5eLSQueue,
             NSSelectorFromString(@"commandBuffer"));
-        id encoder = MM5EMsgObj(buffer,
-            NSSelectorFromString(@"renderCommandEncoderWithDescriptor:"),
-            pass);
-        if (!buffer || !encoder) return;
-        // 先 shader 保底,再叠 asset 原素材(同 pass,混合叠加)
-        if (_pipeline) [self encodeShaderGlowWithEncoder:encoder];
-        if (_assetReady) {
+        if (!buffer) return;
+        float w = (float)self.bounds.size.width;
+        float h = (float)self.bounds.size.height;
+        if (w <= 0 || h <= 0) return;
+        float maxDim = fmaxf(w, h);
+        SEL vBytes = NSSelectorFromString(
+            @"setVertexBytes:length:atIndex:");
+        SEL fBytes = NSSelectorFromString(
+            @"setFragmentBytes:length:atIndex:");
+        SEL fTex = NSSelectorFromString(
+            @"setFragmentTexture:atIndex:");
+        SEL drawSel = NSSelectorFromString(
+            @"drawPrimitives:vertexStart:vertexCount:");
+        if (_colorNeedsRender) {
+            id texture = MM5EMsg(colorDrawable,
+                NSSelectorFromString(@"texture"));
+            id encoder = [self renderEncoderForTexture:texture
+                                         commandBuffer:buffer];
+            if (!encoder) return;
+            struct { float scaleX, scaleY, offsetX, offsetY; }
+                vertex = {w / maxDim * 1.5f, h / maxDim * 1.5f, 0, 0};
+            struct {
+                float lights[11][2];
+                uint16_t power, lightness;
+                uint32_t pad;
+            } fragment;
+            memset(&fragment, 0, sizeof(fragment));
+            memcpy(fragment.lights, _light.lights,
+                   sizeof(fragment.lights));
+            fragment.power = MM5EHalfBits(_light.volume.value);
+            fragment.lightness =
+                MM5EHalfBits(_light.lightness.value);
             ((void (*)(id, SEL, id))objc_msgSend)(encoder,
                 NSSelectorFromString(@"setRenderPipelineState:"),
-                _assetPipeline);
-            float w = (float)(self.bounds.size.width * scale);
-            float h = (float)(self.bounds.size.height * scale);
-            float maxDim = fmaxf(fmaxf(w, h), 1);
-            // LSNewSiriGeometry: scale=size/max*1.5, offset=0,
-            // noiseScale=size/max*0.5, noiseOffset 随时间轮转
-            struct {
-                float scaleX, scaleY, offsetX, offsetY;
-                float noiseScaleX, noiseScaleY, pad0, pad1;
-                float noiseOffsetX, noiseOffsetY, noiseOffsetZ, pad2;
-            } geometry;
-            memset(&geometry, 0, sizeof(geometry));
-            geometry.scaleX = w / maxDim * 1.5f;
-            geometry.scaleY = h / maxDim * 1.5f;
-            geometry.noiseScaleX = w / maxDim * 0.5f;
-            geometry.noiseScaleY = h / maxDim * 0.5f;
-            geometry.noiseOffsetX = fmodf((float)_elapsed * 0.03f, 1);
-            geometry.noiseOffsetY = fmodf((float)_elapsed * 0.021f, 1);
-            geometry.noiseOffsetZ = fmodf((float)_elapsed * 0.017f +
-                                          _rotation, 1);
-            // LSEdgeUniforms: burstCenter(0.75,-0.175) 原版常量,
-            // directionRadius=100, falloffScale=pow(energy,0.3)*0.9,
-            // time=min(elapsed,10), noiseRotation, opacity
-            struct {
-                float burstX, burstY;
-                uint16_t directionX, directionY;
-                uint16_t directionRadius, falloffScale;
-                uint16_t time, noiseRotation, opacity, pad;
-            } edge;
-            memset(&edge, 0, sizeof(edge));
-            edge.burstX = 0.75f;
-            edge.burstY = -0.175f;
-            // direction 旧版恒 (0,0):fragment 内 normalize(0 向量)
-            // 得 NaN 可让整层 alpha 失效——assetReady=1 却无边缘
-            // 的首要嫌疑。给单位向量:自上(0,-1)随 rotation 缓转。
-            float dirAngle = _rotation * 6.28318f;
-            edge.directionX = MM5EHalfBits(sinf(dirAngle));
-            edge.directionY = MM5EHalfBits(-cosf(dirAngle));
-            edge.directionRadius = MM5EHalfBits(100);
-            edge.falloffScale = MM5EHalfBits(_effFalloff);
-            edge.time = MM5EHalfBits(fminf((float)_elapsed, 10));
-            edge.noiseRotation = MM5EHalfBits(_rotation * 6.28318f);
-            edge.opacity = MM5EHalfBits(_effOpacity);
-            // LSEdgeLayout: resolution, yxRatio, screenRadiusRatio
-            // =max(corner,5)*2/height, falloffCoefficient=1,
-            // flameScale=1, burstOpacity=1, contrast=0
-            struct {
-                float resX, resY, yxRatio, screenRadiusRatio;
-                uint16_t pad0, pad1, falloffCoefficient, flameScale;
-                uint16_t burstOpacity, contrast, pad2, pad3;
-            } layout;
-            memset(&layout, 0, sizeof(layout));
-            layout.resX = w;
-            layout.resY = h;
-            layout.yxRatio = h / fmaxf(w, 1);
-            layout.screenRadiusRatio =
-                fmaxf((float)self.layer.cornerRadius * scale, 5) * 2 /
-                fmaxf(h, 1);
-            layout.falloffCoefficient = MM5EHalfBits(1);
-            layout.flameScale = MM5EHalfBits(1);
-            layout.burstOpacity = MM5EHalfBits(1);
-            uint32_t contourEnabled = 0;
-            SEL vBytes = NSSelectorFromString(
-                @"setVertexBytes:length:atIndex:");
-            SEL fBytes = NSSelectorFromString(
-                @"setFragmentBytes:length:atIndex:");
-            SEL fTex = NSSelectorFromString(@"setFragmentTexture:atIndex:");
+                mm5eLSColorPipeline);
             ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))
-                objc_msgSend)(encoder, vBytes, &geometry,
-                              sizeof(geometry), 0);
+                objc_msgSend)(encoder, vBytes, &vertex,
+                              sizeof(vertex), 0);
             ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))
-                objc_msgSend)(encoder, fBytes, &edge, sizeof(edge), 0);
-            ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))
-                objc_msgSend)(encoder, fBytes, &layout,
-                              sizeof(layout), 2);
-            ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))
-                objc_msgSend)(encoder, fBytes, &contourEnabled, 4, 3);
-            ((void (*)(id, SEL, id, NSUInteger))objc_msgSend)(
-                encoder, fTex, _noiseTexture, 0);
-            ((void (*)(id, SEL, id, NSUInteger))objc_msgSend)(
-                encoder, fTex, _colorTexture, 1);
-            ((void (*)(id, SEL, id, NSUInteger))objc_msgSend)(
-                encoder, fTex, _contourTexture, 2);
+                objc_msgSend)(encoder, fBytes, &fragment,
+                              sizeof(fragment), 0);
             ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))
-                objc_msgSend)(encoder,
-                NSSelectorFromString(
-                    @"drawPrimitives:vertexStart:vertexCount:"),
-                3, 0, 3);
-        } // _assetReady
-        // endEncoding/commit 返回 void,必须直调(MM5EMsg 会
-        // 跳过 -> encoder 未 end 就 dealloc,Metal 断言 abort)。
+                objc_msgSend)(encoder, drawSel, 3, 0, 3);
+            ((void (*)(id, SEL))objc_msgSend)(encoder,
+                NSSelectorFromString(@"endEncoding"));
+            ((void (*)(id, SEL, id))objc_msgSend)(buffer,
+                NSSelectorFromString(@"presentDrawable:"),
+                colorDrawable);
+            _colorNeedsRender = NO;
+        }
+        id maskTexture = MM5EMsg(maskDrawable,
+            NSSelectorFromString(@"texture"));
+        id encoder = [self renderEncoderForTexture:maskTexture
+                                     commandBuffer:buffer];
+        if (!encoder) return;
+        struct {
+            float noiseScaleX, noiseScaleY, offsetX, offsetY;
+            float noiseOffsetX, noiseOffsetY, noiseOffsetZ, pad;
+        } geometry;
+        memset(&geometry, 0, sizeof(geometry));
+        geometry.noiseScaleX = w / maxDim * 0.5f;
+        geometry.noiseScaleY = h / maxDim * 0.5f;
+        geometry.noiseOffsetX = _noiseOffset[0];
+        geometry.noiseOffsetY = _noiseOffset[1];
+        geometry.noiseOffsetZ = _noiseOffset[2];
+        struct {
+            float burstX, burstY;
+            uint16_t directionX, directionY;
+            uint16_t directionRadius, falloffScale;
+            uint16_t time, noiseRotation, defaultFlameOpacity, pad;
+        } edge;
+        memset(&edge, 0, sizeof(edge));
+        edge.burstX = 0.75f;
+        edge.burstY = -0.35f;
+        // direction 原版恒 (0,0)
+        edge.directionRadius = MM5EHalfBits(100);
+        edge.falloffScale = MM5EHalfBits(
+            powf(_edge.volume.value, 0.3f) * 0.9f);
+        edge.time = MM5EHalfBits(_edge.reduceMotion
+            ? 10
+            : (float)fmin(CACurrentMediaTime() - _burstStart, 10));
+        edge.noiseRotation = _noiseRotation;
+        edge.defaultFlameOpacity = MM5EHalfBits(
+            _edge.reduceMotion ? _edge.on.value : 1);
+        CGSize maskSize = ((CGSize (*)(id, SEL))objc_msgSend)(
+            _maskLayer, NSSelectorFromString(@"drawableSize"));
+        struct {
+            float resX, resY, yxRatio, screenRadiusRatio;
+            uint16_t pad0, pad1, falloffCoefficient, flameScale;
+            uint16_t burstOpacity, contrast, pad2, pad3;
+        } layout;
+        memset(&layout, 0, sizeof(layout));
+        layout.resX = (float)maskSize.width;
+        layout.resY = (float)maskSize.height;
+        layout.yxRatio = h / w;
+        layout.screenRadiusRatio =
+            fmaxf((float)_screenCornerRadius, 5) * 2 / w;
+        layout.falloffCoefficient = MM5EHalfBits(1);
+        layout.flameScale = MM5EHalfBits(
+            _edge.reduceMotion ? 0 : 0.5f);
+        layout.burstOpacity = MM5EHalfBits(
+            UIAccessibilityDarkerSystemColorsEnabled() ? 1.3f : 1);
+        uint32_t contourEnabled = _contourTexture ? 1 : 0;
+        ((void (*)(id, SEL, id))objc_msgSend)(encoder,
+            NSSelectorFromString(@"setRenderPipelineState:"),
+            mm5eLSMaskPipeline);
+        ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))
+            objc_msgSend)(encoder, vBytes, &geometry,
+                          sizeof(geometry), 0);
+        ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))
+            objc_msgSend)(encoder, fBytes, &edge, sizeof(edge), 0);
+        ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))
+            objc_msgSend)(encoder, fBytes, &layout, sizeof(layout), 1);
+        ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))
+            objc_msgSend)(encoder, fBytes, &contourEnabled, 4, 2);
+        ((void (*)(id, SEL, id, NSUInteger))objc_msgSend)(
+            encoder, fTex, mm5eLSNoiseTexture, 0);
+        ((void (*)(id, SEL, id, NSUInteger))objc_msgSend)(
+            encoder, fTex,
+            _contourTexture ?: mm5eLSFallbackContour, 1);
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))
+            objc_msgSend)(encoder, drawSel, 3, 0, 3);
         ((void (*)(id, SEL))objc_msgSend)(encoder,
             NSSelectorFromString(@"endEncoding"));
         ((void (*)(id, SEL, id))objc_msgSend)(buffer,
-            NSSelectorFromString(@"presentDrawable:"), drawable);
+            NSSelectorFromString(@"presentDrawable:"), maskDrawable);
         ((void (*)(id, SEL))objc_msgSend)(buffer,
             NSSelectorFromString(@"commit"));
     } @catch (NSException *e) {}
 }
-// 边缘 shader 保底:编码进调用方的 render pass(不自建
-// drawable/pass),glow 用带下限的有效值。
-- (void)encodeShaderGlowWithEncoder:(id)encoder {
-    @try {
-        ((void (*)(id, SEL, id))objc_msgSend)(encoder,
-            NSSelectorFromString(@"setRenderPipelineState:"), _pipeline);
-        struct {
-            float time, power, glow, energy, lightness, rotation;
-            float resW, resH, cornerRadius;
-            float seeds[33];
-        } uniforms;
-        CGFloat scale = self.window.screen.scale
-            ?: UIScreen.mainScreen.scale;
-        uniforms.time = (float)_elapsed;
-        uniforms.power = _volume.value;
-        uniforms.glow = _effOn * _effGlow;
-        uniforms.energy = _energy.value;
-        uniforms.lightness = _lightness.value;
-        uniforms.rotation = _rotation;
-        (void)scale; // shader 常量按 pt:传 pt 空间,不乘 scale
-        uniforms.resW = (float)self.bounds.size.width;
-        uniforms.resH = (float)self.bounds.size.height;
-        uniforms.cornerRadius = (float)self.layer.cornerRadius;
-        memcpy(uniforms.seeds, _seeds, sizeof(_seeds));
-        ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))
-            objc_msgSend)(encoder,
-            NSSelectorFromString(@"setFragmentBytes:length:atIndex:"),
-            &uniforms, sizeof(uniforms), 0);
-        // drawPrimitives triangle=3, vertexStart 0, count 3
-        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))
-            objc_msgSend)(encoder,
-            NSSelectorFromString(
-                @"drawPrimitives:vertexStart:vertexCount:"),
-            3, 0, 3);
-    } @catch (NSException *e) {}
+- (void)reduceMotionChanged:(NSNotification *)note {
+    if (!_animating) return;
+    _transition++;
+    [self resetPhysics];
+    _burstStart = CACurrentMediaTime() - 10;
+}
+- (void)windowDidHide:(NSNotification *)note {
+    if (note.object == self.window)
+        [self dismissAnimated:NO];
 }
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     if (!self.window) [self stopAnimating];
 }
-- (void)dealloc { [_link invalidate]; }
+- (void)dealloc {
+    [_link invalidate];
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
 @end
 
 static IMP mm5eOrigOrbLayout;

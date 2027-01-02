@@ -805,8 +805,10 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
     BOOL _widthScheduled;
     BOOL _widthInFlight;
     BOOL _refreshInFlight;
+    BOOL _capturePrimed;
     float _pendingWidth;
     NSTimeInterval _lastWidthSent;
+    NSTimeInterval _lastPrimeAt;
     int _refreshRetries;
 }
 + (instancetype)shared {
@@ -851,6 +853,8 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
     _widthScheduled = NO;
     _widthInFlight = NO;
     _refreshInFlight = NO;
+    _capturePrimed = NO;
+    _lastPrimeAt = 0;
     _refreshRetries = 0;
     if (!active) {
         _status = 0;
@@ -893,7 +897,15 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
             (uint32_t)lroundf(MM5IClampF(width, 0, 1) * 1000000.0f);
         const char *reason = "unknown";
         BOOL ok = MM5IBeamExchange(&packet, &reason);
-        SBXProbeLog(@"flashlight", [NSString stringWithFormat:@"exchange op=%u ok=%d status=%u width=%u reason=%s", op, ok, packet.status, packet.widthMicro, ok ? "ok" : reason]);
+        // 拖动 op2 成功日志限频 4Hz:每帧一条会让探针队列对
+        // 300 行数组做 CFPreferences 全量同步,与宽度下发抢
+        // cfprefsd;失败与 op1/op3 不限频,诊断信息不丢。
+        static NSTimeInterval lastWidthLogAt;
+        NSTimeInterval logNow = CFAbsoluteTimeGetCurrent();
+        if (!ok || op != 2 || logNow - lastWidthLogAt > 0.25) {
+            if (op == 2) lastWidthLogAt = logNow;
+            SBXProbeLog(@"flashlight", [NSString stringWithFormat:@"exchange op=%u ok=%d status=%u width=%u reason=%s", op, ok, packet.status, packet.widthMicro, ok ? "ok" : reason]);
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             if (completion) completion(ok, packet);
         });
@@ -924,9 +936,11 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
                   // 宽度,scheduleWidth 发出后以其回复为准。
                   if (reply.status == 4 && !self->_widthPending)
                       self.width = reply.widthMicro / 1000000.0f;
+                  if (reply.status == 5) self->_capturePrimed = NO;
               } else {
                   self.available = NO;
                   self.status = ok ? (int)reply.status : 0;
+                  self->_capturePrimed = NO;
                   if (self->_refreshRetries < 10) {
                       self->_refreshRetries++;
                       dispatch_after(
@@ -961,16 +975,29 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
 }
 - (void)requestWidth:(float)width {
     if (!_active) return;
-    // 宽度持久化:拖动值落偏好,未确认/失败也不回弹旧值
+    // 宽度持久化:拖动值落偏好,未确认/失败也不回弹旧值。
+    // 同步落盘移出主线程:CFPreferencesAppSynchronize 是同步
+    // IPC,拖动中每 0.5s 在主线程卡一帧,触摸事件被推迟合并,
+    // 表现为跟手差。串行队列保证最后写入的是最终值。
     _width = MM5IClampF(width, 0, 1);
     static NSTimeInterval lastSave;
+    static dispatch_queue_t saveQueue;
+    static dispatch_once_t saveOnce;
+    dispatch_once(&saveOnce, ^{
+        saveQueue = dispatch_queue_create(
+            "iya.banana.flashlight18.width-save",
+            DISPATCH_QUEUE_SERIAL);
+    });
     NSTimeInterval nowSave = CFAbsoluteTimeGetCurrent();
     if (nowSave - lastSave > 0.5) {
         lastSave = nowSave;
-        CFPreferencesSetAppValue(CFSTR("flashlight18BeamWidth"),
-            (__bridge CFPropertyListRef)@(_width),
-            CFSTR("com.systembox"));
-        CFPreferencesAppSynchronize(CFSTR("com.systembox"));
+        float saveWidth = _width;
+        dispatch_async(saveQueue, ^{
+            CFPreferencesSetAppValue(CFSTR("flashlight18BeamWidth"),
+                (__bridge CFPropertyListRef)@(saveWidth),
+                CFSTR("com.systembox"));
+            CFPreferencesAppSynchronize(CFSTR("com.systembox"));
+        });
     }
     if (!_available) {
         // 通道未就绪不丢弃拖动:排队并重试 refresh,就绪后
@@ -987,9 +1014,17 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
                        });
         return;
     }
-    [_backend refresh];
-    if (_backend.level <= 0 || !_backend.available || _backend.overheated)
-        return;
+    // 热路径不每帧 refresh(签名校验+KVO 检查):后端状态由
+    // KVO/轮询/nativeStateChanged 维护,scheduleWidth 发出前
+    // 还会 refresh 复核并 defer 保留 pending。仅缓存判定
+    // 不通过时 refresh 一次再判,防缓存过期误丢拖动。
+    if (_backend.level <= 0 || !_backend.available ||
+        _backend.overheated) {
+        [_backend refresh];
+        if (_backend.level <= 0 || !_backend.available ||
+            _backend.overheated)
+            return;
+    }
     _pendingWidth = MM5IClampF(width, 0, 1);
     _widthPending = YES;
     _restoreNeeded = YES;
@@ -999,7 +1034,12 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
     if (!_active || !_widthPending || _widthScheduled || _widthInFlight)
         return;
     NSTimeInterval now = CFAbsoluteTimeGetCurrent();
-    NSTimeInterval delay = 0.03 - (now - _lastWidthSent);
+    // 单飞(_widthInFlight)+pending 最新值合并已是主限流:
+    // 交换往返多长,下发就多快,中间值不排队。此处只留
+    // ~60Hz 上限防往返极快时刷爆 segment 硬件/探针;旧
+    // 30ms(33Hz)叠加往返与主线程 completion,拖动明显
+    // 一格一格跟不上手指。
+    NSTimeInterval delay = 0.016 - (now - _lastWidthSent);
     if (delay > 0) {
         _widthScheduled = YES;
         NSUInteger revision = _revision;
@@ -1039,9 +1079,20 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
         return; // 保留pending,refresh成功后补发,不丢拖动
     }
     _widthPending = NO;
-    // 先重申亮度触发原生SetSegment捕获,再发宽度让服务端
-    // 以新宽度重申段位(顺序反了会被原生覆盖)。
-    [_backend reapplyBrightness];
+    // 先重申亮度触发原生 SetIndividual 捕获,再发宽度让
+    // 服务端以新宽度重申段位(顺序反了会被原生覆盖)。
+    // 但重申是主线程同步 XPC(setFlashlightLevel)+两次
+    // refresh,每帧做会卡住触摸与 completion,串行拖慢
+    // 下一帧下发。捕获在关灯/close/析构前一直有效,亮度
+    // 变化本身也会经原生调用刷新捕获;故仅未确认
+    // (status!=4)、交换失败后或距上次重申 >1s 时重申,
+    // 已确认的连续拖动直接发 op2,服务端用已捕获参数
+    // 以新宽度重申段位。最终值仍由 pending+completion
+    // 补发保证,不因跳过重申丢失。
+    if (!_capturePrimed || now - _lastPrimeAt > 1.0) {
+        _lastPrimeAt = now;
+        [_backend reapplyBrightness];
+    }
     _widthInFlight = YES;
     _lastWidthSent = now;
     float width = _pendingWidth;
@@ -1057,6 +1108,10 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
               if (ok && reply.status != 0 && reply.status != 7) {
                   self.available = YES;
                   self.status = (int)reply.status;
+                  // status 4=段位已按宽度确认,捕获有效,后续
+                  // 拖动帧跳过重申;status 5=未确认,下帧继续
+                  // 重申捕获(同旧行为)。
+                  self->_capturePrimed = reply.status == 4;
                   if (reply.status == 4)
                       self.width = reply.widthMicro / 1000000.0f;
                   else
@@ -1070,6 +1125,7 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
                   // refresh->成功补发链,0.6s 定时亦 refresh。
                   self.available = NO;
                   self.status = ok ? (int)reply.status : 0;
+                  self->_capturePrimed = NO;
                   self->_pendingWidth = width;
                   self->_widthPending = YES;
                   self->_refreshRetries = 0;
@@ -1093,6 +1149,8 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
     _widthScheduled = NO;
     _widthInFlight = NO;
     _refreshInFlight = NO;
+    _capturePrimed = NO;
+    _lastPrimeAt = 0;
     [self exchangeOp:3 width:0.5f completion:nil];
 }
 @end
@@ -1639,6 +1697,7 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
     UILongPressGestureRecognizer *_holdRecognizer;
     CGPoint _startPoint;
     BOOL _moved;
+    BOOL _draggedFar;
     BOOL _vertical;
     BOOL _horizontal;
     BOOL _cancelled;
@@ -1689,7 +1748,10 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
             other == _panRecognizer);
 }
 - (void)held:(UILongPressGestureRecognizer *)recognizer {
-    if (recognizer.state == UIGestureRecognizerStateBegan && !_moved) {
+    // 长按判定沿用旧 8pt 语义(_draggedFar),不被 3pt
+    // 轴向锁定提前挡掉。
+    if (recognizer.state == UIGestureRecognizerStateBegan &&
+        !_draggedFar) {
         _holdTriggered = YES;
         if (_holdRequested) _holdRequested();
     }
@@ -1701,17 +1763,44 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
     CGPoint point = [recognizer locationInView:self.window];
     CGFloat dx = point.x - _startPoint.x;
     CGFloat dy = point.y - _startPoint.y;
-    if (!_moved && hypot(dx, dy) > 8) {
+    CGFloat distance = hypot(dx, dy);
+    if (distance > 8) _draggedFar = YES;
+    // 死区 8pt->3pt:旧版前 8pt 完全无回调(手指已动、
+    // 光束不动),过阈后又把含死区的全量 dx 一次下发,
+    // 先滞后后跳变。3pt 锁定轴向并在下方扣除死区,
+    // 值从起始连续跟手。轻点/长按仍按 _draggedFar
+    // (>8pt)判定,小抖动不吞开关。
+    if (!_moved && distance > 3) {
         _moved = YES;
         // 左右滑调光束粗细、上下滑调亮度:横向占优即判横向,
         // 不被轻微斜滑锁成竖向。
         _horizontal = fabs(dx) > fabs(dy) * 0.8;
         _vertical = !_horizontal;
+    } else if (_moved && distance <= 16) {
+        // 起手斜滑时 3pt 判轴可能判反,整段拖动锁错轴=
+        // 宽度完全不动。16pt 内另一轴明确占优(>6pt 且
+        // >1.25 倍)允许纠正:先把旧轴恢复到起始值,
+        // 再切新轴,避免亮度/宽度被半路改掉不回。
+        BOOL wantHorizontal =
+            fabs(dx) > 6 && fabs(dx) > fabs(dy) * 1.25;
+        BOOL wantVertical =
+            fabs(dy) > 6 && fabs(dy) > fabs(dx) * 1.25;
+        if ((_vertical && wantHorizontal) ||
+            (_horizontal && wantVertical)) {
+            if (_vertical && _dragChanged) _dragChanged(0);
+            if (_horizontal && _widthDragged) _widthDragged(0);
+            _horizontal = wantHorizontal;
+            _vertical = !wantHorizontal;
+        }
     }
     if (!_moved) return;
     self.highlighted = YES;
-    if (_vertical && _dragChanged) _dragChanged(dy);
-    if (_horizontal && _widthDragged) _widthDragged(dx);
+    // 扣除 3pt 死区后下发:过阈瞬间增量≈0 而非跳 8pt
+    // 对应的宽度,回拖到起点附近增量归零恢复起始值。
+    CGFloat effX = copysign(MAX(0, fabs(dx) - 3), dx);
+    CGFloat effY = copysign(MAX(0, fabs(dy) - 3), dy);
+    if (_vertical && _dragChanged) _dragChanged(effY);
+    if (_horizontal && _widthDragged) _widthDragged(effX);
 }
 - (void)panned:(MM5IImmediatePan *)recognizer {
     switch (recognizer.state) {
@@ -1721,6 +1810,7 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
             _cancelled = NO;
             _holdTriggered = NO;
             _moved = NO;
+            _draggedFar = NO;
             _vertical = _horizontal = NO;
             _startPoint = [recognizer locationInView:self.window];
             if (_touchBegan) _touchBegan();
@@ -1737,9 +1827,20 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
             self.highlighted = NO;
             if (!wasActive) return;
             BOOL cancelled = recognizer.state != UIGestureRecognizerStateEnded;
-            if (_touchEnded) _touchEnded(cancelled, _moved);
-            if (!cancelled && !_moved && !_holdTriggered && self.isEnabled &&
-                _tapRequested)
+            // 抬手位置补发一次:Changed 可能合并丢失最后几
+            // pt,最终宽度以抬手点为准(pending 合并+completion
+            // 补发保证该最终值一定下发)。仅已建立拖动时补,
+            // 不把轻点小抖动变成调宽。
+            if (!cancelled && _moved) [self applyPan:recognizer];
+            // 3~8pt 小位移按旧语义仍算轻点:恢复起始值再走
+            // 轻点,避免调宽一点又把灯关掉。>8pt 才提交拖动。
+            if (_moved && !_draggedFar) {
+                if (_vertical && _dragChanged) _dragChanged(0);
+                if (_horizontal && _widthDragged) _widthDragged(0);
+            }
+            if (_touchEnded) _touchEnded(cancelled, _draggedFar);
+            if (!cancelled && !_draggedFar && !_holdTriggered &&
+                self.isEnabled && _tapRequested)
                 _tapRequested();
             break;
         }
@@ -1750,6 +1851,7 @@ static NSString *const MM5IBeamStateChanged = @"MM5IBeamStateChanged";
 - (BOOL)accessibilityActivate {
     if (!self.isEnabled) return NO;
     _moved = NO;
+    _draggedFar = NO;
     _cancelled = NO;
     if (_tapRequested) _tapRequested();
     return YES;

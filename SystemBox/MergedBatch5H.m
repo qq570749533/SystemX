@@ -785,10 +785,13 @@ static void HIndUpdateCenterConstants(void) {
     NSInteger activeCount = 0;
     for (NSInteger j = 0; j < HIndCount; j++)
         if (hIndActive[j]) activeCount++;
-    // 固定槽位:间距倍数 1..8 的固定中心 4.5,整行中心恒对准
-    // 冒号;不再用 active 平均倍数——active 数一变整行左右移,
-    // 单个圆点位置随其它开关漂移。槽位只由类型决定。
+    // 固定槽位:间距倍数 1..8 的固定中心 4.5,整行中心恒在
+    // 冒号右侧 offset 处(用户:两紫点在分钟后冒号上方偏左,
+    // 再往右移一点);不再用 active 平均倍数——active 数一变
+    // 整行左右移,单个圆点位置随其它开关漂移。槽位只由类型
+    // 决定,offset 为整行常量,不随 active 数变化。
     const CGFloat fixedCenterMult = (HIndCount + 1) / 2.0; // 4.5
+    const CGFloat rowOffsetX = 7.0; // 整行右移 7pt
     static CGFloat lastLoggedBoundary;
     static NSInteger lastLoggedActive = -1;
     if (fabs(boundaryX - lastLoggedBoundary) > 0.5 ||
@@ -796,8 +799,10 @@ static void HIndUpdateCenterConstants(void) {
         lastLoggedBoundary = boundaryX;
         lastLoggedActive = activeCount;
         SBXProbeLog(@"indicators", [NSString stringWithFormat:
-            @"boundary=%.1f active=%ld y=4.8 fixedSlots=1",
-            boundaryX, (long)activeCount]);
+            @"boundary=%.1f offset=%.1f center=%.1f active=%ld "
+             "y=4.8 fixedSlots=1",
+            boundaryX, rowOffsetX, boundaryX + rowOffsetX,
+            (long)activeCount]);
     }
     for (NSInteger i = 0; i < HIndCount; i++) {
         UIView *dot = hIndDots[i];
@@ -817,11 +822,12 @@ static void HIndUpdateCenterConstants(void) {
         // 固化偏移算出屏外时回退时间上方,不让圆点消失
         (void)fx; (void)fy;
         // 屏幕坐标->window->view,不假设window原点。用户规格:
-        // 圆点行在时间与秒钟之间(分钟后冒号)居中,再往上一
-        // 点:中心y=4.8(旧6.5压数字上沿)。每点固定槽位,
-        // 行中心(倍数均值4.5处)恒在冒号,不随 active 数移。
+        // 圆点行在时间与秒钟之间(分钟后冒号)附近、再往右移
+        // 一点(rowOffsetX),再往上一点:中心y=4.8(旧6.5压
+        // 数字上沿)。每点固定槽位,行中心(倍数均值4.5处)恒
+        // 在 boundary+rowOffsetX,不随 active 数移。
         CGPoint target = CGPointMake(
-            boundaryX +
+            boundaryX + rowOffsetX +
                 HIndSpacing() *
                     (HIndSpacingMultiplier(i) - fixedCenterMult),
             4.8);

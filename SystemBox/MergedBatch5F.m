@@ -1713,11 +1713,11 @@ static void FInstallZone(void) {
 //  1. UIKBRenderGeometry setRoundRectRadius:(double) 一律改 10
 //     (键帽圆角),装前校验方法签名 v@:d,ABI 不符跳过。
 //  2. UIInputSetHostView layoutSubviews 后:找 UIKBInputBackdropView
-//     /TUISystemInputAssistantView 面板区,清其不透明背景(存原色),
-//     在 host 最底层插入玻璃容器(UIVisualEffectView
-//     systemThinMaterial + 动态 tint),以 even-odd 遮罩裁出顶部
-//     26 圆角(底部直角并向下延伸防裁),再叠 kbrc.rim/glow/
-//     highlight/hairline 描边层。原版另有 dpkg 包身份防篡改校验
+//     /TUISystemInputAssistantView 面板区(顶贴候选栏顶),清候选栏/
+//     backdrop 各自背景与材质(存原值),在 host 最底层插入同一块
+//     统一背景玻璃容器覆盖候选+按键区,只以遮罩裁顶部圆角一层,
+//     无描边/无阴影/无内层圆角,内里只有柔光渐变不模糊按键。
+//     原版另有 dpkg 包身份防篡改校验
 //     (校验不过禁用/弹窗),移植到系统增强必须剔除,本文件不含;
 //     候选栏背景图快照修正(CandidateLabel/renderInContext)未移植,
 //     见报告风险。
@@ -1732,6 +1732,8 @@ static const void *kKbrcGlassKey = &kKbrcGlassKey;
 static const void *kKbrcSavedBgKey = &kKbrcSavedBgKey;
 static const void *kKbrcSavedHiddenKey = &kKbrcSavedHiddenKey;
 static const void *kKbrcMaskKey = &kKbrcMaskKey;
+static const void *kKbrcSavedEffectKey = &kKbrcSavedEffectKey;
+static const void *kKbrcSavedBgEffectsKey = &kKbrcSavedBgEffectsKey;
 
 static void FKbrcSetRoundRectRadius(id self, SEL _cmd, double radius) {
     double effective = FOn(kFKbrc)
@@ -1780,6 +1782,33 @@ static void FKbrcRestoreHost(UIView *host) {
         }
         sub.layer.cornerRadius = 0;
         sub.layer.masksToBounds = NO;
+        // 还原被清掉的材质(effect/backgroundEffects),关开关
+        // 后候选栏/backdrop 回原生,不残留透明背景。
+        id savedEffect = objc_getAssociatedObject(sub, kKbrcSavedEffectKey);
+        if (savedEffect) {
+            @try {
+                if ([sub respondsToSelector:@selector(setEffect:)])
+                    ((void (*)(id, SEL, id))objc_msgSend)(sub,
+                        @selector(setEffect:),
+                        [savedEffect isKindOfClass:[NSNull class]]
+                            ? nil : savedEffect);
+            } @catch (__unused NSException *e) {}
+            objc_setAssociatedObject(sub, kKbrcSavedEffectKey, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        id savedBgEffects =
+            objc_getAssociatedObject(sub, kKbrcSavedBgEffectsKey);
+        if (savedBgEffects) {
+            @try {
+                SEL sel = NSSelectorFromString(@"setBackgroundEffects:");
+                if ([sub respondsToSelector:sel])
+                    ((void (*)(id, SEL, id))objc_msgSend)(sub, sel,
+                        [savedBgEffects isKindOfClass:[NSNull class]]
+                            ? nil : savedBgEffects);
+            } @catch (__unused NSException *e) {}
+            objc_setAssociatedObject(sub, kKbrcSavedBgEffectsKey, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         id savedHidden = objc_getAssociatedObject(sub, kKbrcSavedHiddenKey);
         if (savedHidden) {
             sub.hidden = [savedHidden boolValue];
@@ -1788,49 +1817,19 @@ static void FKbrcRestoreHost(UIView *host) {
         }
     }
 }
-static CALayer *FKbrcNamedLayer(CALayer *parent, NSString *name,
-                                Class layerClass) {
-    for (CALayer *sub in parent.sublayers)
-        if ([sub.name isEqualToString:name] &&
-            [sub isKindOfClass:layerClass])
-            return sub;
-    CALayer *layer = [layerClass layer];
-    layer.name = name;
-    [parent addSublayer:layer];
-    return layer;
-}
-// 液态玻璃视图:只留边缘高光,不做 backdrop 模糊——
-// 玻璃容器插在 anchor 之上(host 最上层),若用
-// CABackdropLayer + gaussianBlur 会把下方整个键盘+候选栏
-// 一起模糊(探针 glassIdx=1/subviews=2 实锤),故改普通
-// CALayer、filters=nil,内里全透明,按键/候选文字清晰;
-// 对角高光渐变(0.22)+ overlay 高光增强(0.40),高光以
-// 0.75 宽描边 mask 裁出边缘亮线,圆角/描边/无阴影不变。
+// 液态玻璃视图:统一背景之上的柔光层,只画全幅对角渐变,
+// 无描边 mask/无高光边线/无阴影/无圆角(圆角只由容器遮罩
+// 一层裁切);普通 CALayer 不采样下方内容,不模糊按键/候选字。
 @interface SBXKBGlassView : UIView {
-    CAGradientLayer *_specular;
-    CALayer *_specularMask;
-    CAGradientLayer *_specularBoost;
-    CALayer *_boostMask;
+    CAGradientLayer *_sheen;
 }
-@property (nonatomic, assign) CGFloat sbxCornerRadius;
+@property (nonatomic, assign) BOOL sbxDark;
 @end
 @implementation SBXKBGlassView
 + (Class)layerClass {
     // 普通 CALayer,禁止 CABackdropLayer:backdrop 会采样并
-    // 模糊下方按键(见上),普通层只画边缘高光子层。
+    // 模糊下方按键,普通层只画柔光渐变子层。
     return [CALayer class];
-}
-- (CAGradientLayer *)sbx_specularWithAlpha:(CGFloat)alpha
-                                   overlay:(BOOL)overlay {
-    CAGradientLayer *g = [CAGradientLayer layer];
-    g.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:alpha].CGColor,
-                 (id)[UIColor clearColor].CGColor,
-                 (id)[UIColor colorWithWhite:1.0 alpha:alpha].CGColor];
-    g.locations = @[@0.0, @0.5, @1.0];
-    g.startPoint = CGPointMake(0.8535, 0.1465);
-    g.endPoint = CGPointMake(0.1465, 0.8535);
-    if (overlay) g.compositingFilter = @"overlayBlendMode";
-    return g;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
@@ -1840,23 +1839,25 @@ static CALayer *FKbrcNamedLayer(CALayer *parent, NSString *name,
         self.backgroundColor = [UIColor clearColor];
         self.opaque = NO;
         CALayer *layer = self.layer;
-        // 无 backdrop/无模糊/无阴影:不采样下方内容,frame 外
-        // 不渲染(容器 clipsToBounds+mask 裁剪,不盖上方插件栏)。
         layer.filters = nil;
         layer.backgroundColor = [UIColor clearColor].CGColor;
+        layer.borderWidth = 0;
+        layer.borderColor = nil;
+        layer.cornerRadius = 0;
         layer.shadowOpacity = 0;
-        _specular = [self sbx_specularWithAlpha:0.22 overlay:NO];
-        _specularMask = [CALayer layer];
-        _specularMask.backgroundColor = [UIColor clearColor].CGColor;
-        _specularMask.borderColor = [UIColor blackColor].CGColor;
-        _specular.mask = _specularMask;
-        [layer addSublayer:_specular];
-        _specularBoost = [self sbx_specularWithAlpha:0.40 overlay:YES];
-        _boostMask = [CALayer layer];
-        _boostMask.backgroundColor = [UIColor clearColor].CGColor;
-        _boostMask.borderColor = [UIColor blackColor].CGColor;
-        _specularBoost.mask = _boostMask;
-        [layer addSublayer:_specularBoost];
+        layer.shadowRadius = 0;
+        layer.shadowOffset = CGSizeZero;
+        layer.shadowColor = nil;
+        layer.shadowPath = nil;
+        _sheen = [CAGradientLayer layer];
+        _sheen.locations = @[@0.0, @0.5, @1.0];
+        _sheen.startPoint = CGPointMake(0.85, 0.0);
+        _sheen.endPoint = CGPointMake(0.15, 1.0);
+        _sheen.borderWidth = 0;
+        _sheen.borderColor = nil;
+        _sheen.cornerRadius = 0;
+        _sheen.shadowOpacity = 0;
+        [layer addSublayer:_sheen];
     } @catch (__unused NSException *e) {}
     return self;
 }
@@ -1865,13 +1866,14 @@ static CALayer *FKbrcNamedLayer(CALayer *parent, NSString *name,
     @try {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        for (CAGradientLayer *g in @[_specular, _specularBoost])
-            g.frame = self.bounds;
-        for (CALayer *m in @[_specularMask, _boostMask]) {
-            m.frame = self.bounds;
-            m.cornerRadius = self.sbxCornerRadius;
-            m.borderWidth = 0.75;
-        }
+        _sheen.frame = self.bounds;
+        // 柔光只在面板内部渐变,不形成边缘亮线/描边。
+        CGFloat hi = self.sbxDark ? 0.05 : 0.10;
+        CGFloat lo = self.sbxDark ? 0.02 : 0.04;
+        _sheen.colors = @[
+            (id)[UIColor colorWithWhite:1.0 alpha:hi].CGColor,
+            (id)[UIColor clearColor].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:lo].CGColor];
         [CATransaction commit];
     } @catch (__unused id e) {}
 }
@@ -1933,50 +1935,121 @@ static void FKbrcLayoutHost(UIView *host) {
                              CGRectGetMinY(backdropRect) - 120);
         panel.size.height = panelBottom - panel.origin.y;
     }
-    // 清候选背景(存原色以便恢复);候选栏/辅助栏子视图的
-    // 不透明背景一并清(原版清面板内相关视图,否则玻璃被
-    // 候选栏背景盖住),类名命中且与面板相交才清。
+    BOOL dark = host.traitCollection.userInterfaceStyle ==
+        UIUserInterfaceStyleDark;
+    // 统一背景色:优先取 backdrop 原本不透明底色(如 OLED 纯黑,
+    // 已被清过则取存下的原色),候选+按键共用同一色;取不到时
+    // 深色纯黑/浅色原生键盘灰。不再让候选栏透明透出应用底色
+    // (深色棕/浅色异色),也不再按键区一套、候选栏一套。
+    UIColor *unified = nil;
+    for (UIView *sub in subs) {
+        NSString *cls = NSStringFromClass([sub class]).lowercaseString;
+        if (![cls containsString:@"backdrop"] &&
+            ![cls containsString:@"visualeffect"]) continue;
+        CGRect r = [sub convertRect:sub.bounds toView:host];
+        // 只认整幅面板级 backdrop,免误采空格键等小块模糊层底色。
+        if (r.size.width < panel.size.width * 0.8 ||
+            r.size.height <= 100) continue;
+        id saved = objc_getAssociatedObject(sub, kKbrcSavedBgKey);
+        for (id cand in @[saved ?: [NSNull null],
+                          sub.backgroundColor ?: [NSNull null]]) {
+            if (![cand isKindOfClass:[UIColor class]]) continue;
+            CGFloat alpha = 0;
+            if ([cand getRed:NULL green:NULL blue:NULL alpha:&alpha] &&
+                alpha >= 0.99) { unified = cand; break; }
+        }
+        if (unified) break;
+    }
+    if (!unified)
+        unified = dark ? [UIColor blackColor]
+            : [UIColor colorWithRed:0.827 green:0.835 blue:0.863
+                              alpha:1.0];
+    // 清候选/backdrop/材质层各自背景:统一背景在最底层透出,
+    // 候选+按键同一底。只清背景类视图(候选/辅助/backdrop/
+    // 模糊材质/dock/预测栏/分隔线/键盘底),按键与按钮子视图
+    // 背景不动;横贯面板的发丝分隔线一并清,免候选与按键之间
+    // 留一条线。原色/原材质存关联对象,关开关时还原。
     NSMutableArray *clearViews = [candidates mutableCopy];
     for (UIView *sub in subs) {
         if ([clearViews containsObject:sub]) continue;
-        NSString *cls = NSStringFromClass([sub class]).lowercaseString;
-        if (![cls containsString:@"candidate"] &&
-            ![cls containsString:@"assistant"] &&
-            ![cls containsString:@"backdrop"])
-            continue;
         CGRect r = [sub convertRect:sub.bounds toView:host];
-        if (CGRectIntersectsRect(r, panel)) [clearViews addObject:sub];
+        if (!CGRectIntersectsRect(r, panel)) continue;
+        NSString *cls = NSStringFromClass([sub class]).lowercaseString;
+        BOOL bgClass = [cls containsString:@"candidate"] ||
+            [cls containsString:@"assistant"] ||
+            [cls containsString:@"backdrop"] ||
+            [cls containsString:@"visualeffect"] ||
+            [cls containsString:@"blur"] ||
+            [cls containsString:@"dock"] ||
+            [cls containsString:@"prediction"] ||
+            [cls containsString:@"separator"] ||
+            [cls containsString:@"keyplane"] ||
+            [cls containsString:@"uikeyboard"];
+        BOOL hairline = r.size.height <= 1.5 &&
+            r.size.width >= panel.size.width * 0.8;
+        if (bgClass || hairline) [clearViews addObject:sub];
     }
-    // 回退改白:不藏 backdrop、不清原背景,只叠圆角液态玻璃。
-    // 旧版已藏/已清的在此还原。
     for (UIView *sub in clearViews) {
         NSNumber *savedHidden =
             objc_getAssociatedObject(sub, kKbrcSavedHiddenKey);
         if (savedHidden) sub.hidden = savedHidden.boolValue;
-        BOOL isAssistant = assistantClass &&
-            [sub isKindOfClass:assistantClass];
-        if (isAssistant) {
-            // 候选栏/工具栏背景清掉,上移的模糊面板才透得出;
-            // 按钮子视图背景不动,不影响别的插件操作。
-            if (!objc_getAssociatedObject(sub, kKbrcSavedBgKey))
-                objc_setAssociatedObject(sub, kKbrcSavedBgKey,
-                    sub.backgroundColor ?: [NSNull null],
-                    OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            sub.backgroundColor = [UIColor clearColor];
-        } else {
-            UIColor *savedBg =
-                objc_getAssociatedObject(sub, kKbrcSavedBgKey);
-            if (savedBg && [savedBg isKindOfClass:[UIColor class]])
-                sub.backgroundColor = savedBg;
-        }
+        if (!objc_getAssociatedObject(sub, kKbrcSavedBgKey))
+            objc_setAssociatedObject(sub, kKbrcSavedBgKey,
+                sub.backgroundColor ?: [NSNull null],
+                OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        sub.backgroundColor = [UIColor clearColor];
+        // 材质层(effect/backgroundEffects)一并清:只清底色时
+        // backdrop 模糊材质仍只盖按键区,与候选栏不一致。
+        @try {
+            if ([sub respondsToSelector:@selector(effect)] &&
+                [sub respondsToSelector:@selector(setEffect:)]) {
+                if (!objc_getAssociatedObject(sub, kKbrcSavedEffectKey)) {
+                    id eff = ((id (*)(id, SEL))objc_msgSend)(sub,
+                        @selector(effect));
+                    objc_setAssociatedObject(sub, kKbrcSavedEffectKey,
+                        eff ?: [NSNull null],
+                        OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                ((void (*)(id, SEL, id))objc_msgSend)(sub,
+                    @selector(setEffect:), nil);
+            }
+            SEL bgEffGet = NSSelectorFromString(@"backgroundEffects");
+            SEL bgEffSet = NSSelectorFromString(@"setBackgroundEffects:");
+            if ([sub respondsToSelector:bgEffGet] &&
+                [sub respondsToSelector:bgEffSet]) {
+                if (!objc_getAssociatedObject(sub,
+                        kKbrcSavedBgEffectsKey)) {
+                    id effs = ((id (*)(id, SEL))objc_msgSend)(sub,
+                        bgEffGet);
+                    objc_setAssociatedObject(sub,
+                        kKbrcSavedBgEffectsKey,
+                        effs ?: [NSNull null],
+                        OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                ((void (*)(id, SEL, id))objc_msgSend)(sub,
+                    bgEffSet, nil);
+            }
+        } @catch (__unused NSException *e) {}
+        // 内层无描边/无阴影/无圆角:只保留最外玻璃遮罩一层圆角,
+        // 免顶部两层圆角+白描边+阴影叠出边框感。
+        CALayer *l = sub.layer;
+        l.borderWidth = 0;
+        l.borderColor = nil;
+        l.cornerRadius = 0;
+        l.masksToBounds = NO;
+        l.shadowOpacity = 0;
+        l.shadowRadius = 0;
+        l.shadowOffset = CGSizeZero;
+        l.shadowColor = nil;
+        l.shadowPath = nil;
     }
-    // 玻璃容器:无 blur/tint,只承载边缘高光(见 SBXKBGlassView)。
+    // 玻璃容器:统一背景+柔光,置于 host 最底层,候选栏与
+    // 按键/候选文字都在其上,不盖内容、不模糊、不吃触摸;
+    // frame 只到候选栏顶(panel),不盖上方插件栏。
     UIView *glass = objc_getAssociatedObject(host, kKbrcGlassKey);
     if (!glass) {
         glass = [[UIView alloc] initWithFrame:CGRectZero];
         glass.userInteractionEnabled = NO;
-        glass.backgroundColor = [UIColor clearColor];
-        // 只圆角液态玻璃:无材质打底、无白 tint
         SBXKBGlassView *liquid = [[SBXKBGlassView alloc]
             initWithFrame:CGRectZero];
         liquid.tag = 90211;
@@ -1990,40 +2063,48 @@ static void FKbrcLayoutHost(UIView *host) {
     [[glass viewWithTag:90212] removeFromSuperview];
     for (UIView *sub in glass.subviews.copy)
         if (sub.tag != 90211) [sub removeFromSuperview];
-    // 玻璃确定性z序:插在 anchor 之上(host 最上层)——已无
-    // backdrop 模糊,内里全透明只剩边缘高光/描边,不盖按键
-    // 内容、不吃触摸(userInteractionEnabled=NO);放 anchor
-    // 之下则高光会被不透明 backdrop 盖住看不见。
-    UIView *backdrop = nil;
-    for (UIView *cand in candidates)
-        if (backdropClass && [cand isKindOfClass:backdropClass]) { backdrop = cand; break; }
-    if (!backdrop) backdrop = candidates.firstObject;
-    UIView *anchor = backdrop;
-    while (anchor && anchor.superview != host) anchor = anchor.superview;
-    if (anchor && anchor != glass)
-        [host insertSubview:glass aboveSubview:anchor];
-    else if (glass.superview != host)
+    // 确定性 z 序:host 最底层(旧版插 anchor 之上只剩描边,
+    // 现统一背景必须在候选+按键之下才不盖内容)。
+    if (glass.superview != host)
         [host insertSubview:glass atIndex:0];
-    SBXProbeLog(@"keyboard", [NSString stringWithFormat:@"host=%@ panel=%@ backdrop=%@ anchor=%@ glassIdx=%lu subviews=%lu", NSStringFromClass([host class]), NSStringFromCGRect(panel), NSStringFromClass([backdrop class]), NSStringFromClass([anchor class]), (unsigned long)[host.subviews indexOfObject:glass], (unsigned long)host.subviews.count]);
+    else
+        [host sendSubviewToBack:glass];
+    SBXProbeLog(@"keyboard", [NSString stringWithFormat:@"host=%@ panel=%@ glassIdx=%lu subviews=%lu dark=%d", NSStringFromClass([host class]), NSStringFromCGRect(panel), (unsigned long)[host.subviews indexOfObject:glass], (unsigned long)host.subviews.count, dark]);
     glass.frame = panel;
-    glass.clipsToBounds = YES;
     glass.hidden = NO;
-    glass.layer.shadowOpacity = 0;
-    // 键盘面板本身裁顶部圆角(只裁玻璃时 backdrop 方角仍露),
-    // 无阴影。半径在下方 radius 计算后统一应用到候选 backdrop。
-    // 只裁玻璃不裁面板/候选栏(改整个面板会裁插件栏内容)
-    for (UIView *cand in candidates) cand.layer.shadowOpacity = 0;
+    glass.opaque = YES;
+    glass.backgroundColor = unified;
+    // 外层同样无描边/无阴影/无 layer 圆角:顶部圆角只由下方
+    // 遮罩一层裁切(clipsToBounds 也不开,免双层裁切)。
+    glass.clipsToBounds = NO;
+    CALayer *gl = glass.layer;
+    gl.borderWidth = 0;
+    gl.borderColor = nil;
+    gl.cornerRadius = 0;
+    gl.masksToBounds = NO;
+    gl.shadowOpacity = 0;
+    gl.shadowRadius = 0;
+    gl.shadowOffset = CGSizeZero;
+    gl.shadowColor = nil;
+    gl.shadowPath = nil;
+    host.layer.borderWidth = 0;
+    host.layer.borderColor = nil;
+    host.layer.shadowOpacity = 0;
+    host.layer.shadowRadius = 0;
+    host.layer.shadowOffset = CGSizeZero;
+    host.layer.shadowColor = nil;
+    host.layer.shadowPath = nil;
     for (UIView *sub in glass.subviews) sub.frame = glass.bounds;
     CGFloat radius = 32; // 键盘圆角固定32
     SBXKBGlassView *liquidView =
         (SBXKBGlassView *)[glass viewWithTag:90211];
     if ([liquidView isKindOfClass:[SBXKBGlassView class]]) {
-        liquidView.sbxCornerRadius = radius;
+        liquidView.sbxDark = dark;
         [liquidView setNeedsLayout];
     }
     CGRect glassBounds = glass.bounds;
-    // 遮罩只留面板path:旧even-odd大矩形使面板外可见、
-    // 面板内挖空,玻璃背景渲染到键盘上方盖住插件栏。
+    // 唯一圆角裁切:遮罩只留面板顶部圆角 path(底部直角并
+    // 向下延伸防裁),不裁按键/候选内容,不渲染到 panel 外。
     CAShapeLayer *mask = objc_getAssociatedObject(host, kKbrcMaskKey);
     if (!mask) {
         mask = [CAShapeLayer layer];
@@ -2032,7 +2113,6 @@ static void FKbrcLayoutHost(UIView *host) {
         objc_setAssociatedObject(host, kKbrcMaskKey, mask,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    // 遮罩只裁玻璃容器本身(原版同理),不裁键盘按键。
     UIBezierPath *maskPath =
         FKbrcTopRoundedPath(glassBounds, radius, 4000);
     [CATransaction begin];
@@ -2040,31 +2120,15 @@ static void FKbrcLayoutHost(UIView *host) {
     mask.frame = glassBounds;
     mask.path = maskPath.CGPath;
     if (glass.layer.mask != mask) glass.layer.mask = mask;
-    // 描边层(glow 渐变 / highlight / hairline,参数近似原版)。
-    BOOL dark = host.traitCollection.userInterfaceStyle ==
-        UIUserInterfaceStyleDark;
-    // 键盘圆角不要阴影:不建 glow 层
-    [[glass.layer sublayers] enumerateObjectsUsingBlock:^(CALayer *l, NSUInteger idx, BOOL *stop){ if ([l.name isEqualToString:@"kbrc.glow"]) [l removeFromSuperlayer]; }];
-    glass.layer.shadowOpacity = 0;
-    CAShapeLayer *highlight = (CAShapeLayer *)FKbrcNamedLayer(
-        glass.layer, @"kbrc.highlight", [CAShapeLayer class]);
-    highlight.frame = glassBounds;
-    highlight.fillColor = nil;
-    highlight.lineWidth = 1;
-    highlight.strokeColor =
-        [UIColor colorWithWhite:1 alpha:dark ? 0.35 : 0.6].CGColor;
-    highlight.path = FKbrcTopRoundedPath(
-        CGRectInset(glassBounds, 0.5, 0.5), MAX(0, radius - 1), 0).CGPath;
-    CAShapeLayer *hairline = (CAShapeLayer *)FKbrcNamedLayer(
-        glass.layer, @"kbrc.hairline", [CAShapeLayer class]);
-    hairline.frame = glassBounds;
-    hairline.fillColor = nil;
-    hairline.lineWidth = 0.5;
-    hairline.strokeColor =
-        [UIColor colorWithWhite:dark ? 1 : 0 alpha:0.16].CGColor;
-    hairline.path = FKbrcTopRoundedPath(
-        CGRectInset(glassBounds, 0.25, 0.25),
-        MAX(0, radius - 0.25), 0).CGPath;
+    // 旧版描边/阴影层(glow/highlight/hairline/rim)全部移除,
+    // 不再叠顶部白描边与第二层圆角。
+    for (CALayer *l in [glass.layer.sublayers copy]) {
+        if ([l.name isEqualToString:@"kbrc.glow"] ||
+            [l.name isEqualToString:@"kbrc.highlight"] ||
+            [l.name isEqualToString:@"kbrc.hairline"] ||
+            [l.name isEqualToString:@"kbrc.rim"])
+            [l removeFromSuperlayer];
+    }
     [CATransaction commit];
 }
 // CI #205 栈溢出根因:懒 hook 具体子类时,若子类只是继承
