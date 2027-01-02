@@ -464,6 +464,69 @@ static void B5ANotiTapDisableIfBanner(UIView *view) {
                    dispatch_get_main_queue(), ^{
         view.userInteractionEnabled = YES;
     });
+    // 横幅自动消失:原生定时被同批通知改动/交互禁用打断后
+    // 横幅常驻不消失(实锤)。入窗起 5s 后若仍在横幅窗,
+    // 逐个试原生 dismiss 入口(window/rootVC),都不响应则
+    // 上滑动画后隐藏横幅窗内容兜底。generation 防旧横幅
+    // 定时器误关新横幅:setFrame 反复触发只认首次入窗。
+    NSNumber *genNum = objc_getAssociatedObject(
+        view, &kB5ANotiTapGenerationKey);
+    if (genNum) return;
+    static NSUInteger b5aBannerGen;
+    NSUInteger gen = ++b5aBannerGen;
+    objc_setAssociatedObject(view, &kB5ANotiTapGenerationKey,
+        @(gen), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIView *weakView = view;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(5.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        UIView *v = weakView;
+        if (!v || !v.window) return;
+        if ([objc_getAssociatedObject(v,
+                &kB5ANotiTapGenerationKey) unsignedIntegerValue] != gen)
+            return;
+        Class bannerCls = objc_getClass("SBNotificationBannerWindow");
+        if (!bannerCls || ![v.window isKindOfClass:bannerCls]) return;
+        NSArray<NSString *> *sels = @[
+            @"_dismissBannerAnimated:", @"dismissBannerAnimated:",
+            @"_dismissCurrentBannerAnimated:",
+            @"dismissCurrentBannerAnimated:",
+            @"_dismissBanner", @"dismissBanner",
+            @"dismissCurrentBanner", @"_dismissCurrentBanner",
+        ];
+        NSMutableArray *targets = [NSMutableArray array];
+        [targets addObject:v.window];
+        if (v.window.rootViewController)
+            [targets addObject:v.window.rootViewController];
+        for (id target in targets) {
+            for (NSString *name in sels) {
+                SEL sel = NSSelectorFromString(name);
+                if (![target respondsToSelector:sel]) continue;
+                @try {
+                    if ([name hasSuffix:@":"])
+                        ((void (*)(id, SEL, BOOL))objc_msgSend)(
+                            target, sel, YES);
+                    else
+                        ((void (*)(id, SEL))objc_msgSend)(target, sel);
+                } @catch (__unused NSException *e) {}
+                return;
+            }
+        }
+        // 兜底:上滑移出后隐藏,下次入窗由系统重排
+        UIView *bannerView = v;
+        while (bannerView.superview &&
+               bannerView.superview != v.window)
+            bannerView = bannerView.superview;
+        [UIView animateWithDuration:0.35 animations:^{
+            bannerView.transform = CGAffineTransformMakeTranslation(
+                0, -bannerView.bounds.size.height - 60);
+            bannerView.alpha = 0;
+        } completion:^(__unused BOOL finished) {
+            bannerView.hidden = YES;
+            bannerView.transform = CGAffineTransformIdentity;
+            bannerView.alpha = 1;
+        }];
+    });
 }
 
 static void B5AShortLookSetFrame(UIView *self, SEL _cmd, CGRect frame) {
@@ -477,6 +540,8 @@ static void B5AShortLookDidMoveToWindow(UIView *self, SEL _cmd) {
         ((void (*)(id, SEL))b5aOrigShortLookDidMoveToWindow)(self,
                                                              _cmd);
     if (self.window) B5ANotiTapDisableIfBanner(self);
+    else objc_setAssociatedObject(self, &kB5ANotiTapGenerationKey,
+                                  nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static void B5AInstallNotiTapDelay(void) {
