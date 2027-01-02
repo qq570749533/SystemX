@@ -600,7 +600,7 @@
 			<key>label</key>
 			<string>应用锁</string>
 			<key>systemImage</key>
-			<string>lock.app.dashed</string>
+			<string>lock.fill</string>
 		</dict>
 		<dict>
 			<key>cell</key>
