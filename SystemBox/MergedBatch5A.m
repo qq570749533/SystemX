@@ -76,8 +76,8 @@ static id B5AIvarId(id obj, const char *name) {
     ptrdiff_t offset = ivar_getOffset(ivar);
     if (offset < 0 || (size_t)offset + sizeof(void *) >
         class_getInstanceSize(cls)) return nil;
-    __unsafe_unretained id v = *(__unsafe_unretained id *)
-        ((char *)(__bridge void *)obj + offset);
+    void *raw = *(void **)((char *)(__bridge void *)obj + offset);
+    __unsafe_unretained id v = (__bridge id)raw;
     return (v && (uintptr_t)(__bridge const void *)v >= 0x10000)
         ? v : nil;
 }

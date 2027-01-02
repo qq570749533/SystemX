@@ -129,8 +129,8 @@ static id FIvarObject(id obj, const char *name) {
     if (offset < 0 ||
         (size_t)offset + sizeof(void *) > class_getInstanceSize(cls))
         return nil;
-    __unsafe_unretained id value = *(__unsafe_unretained id *)
-        ((char *)(__bridge void *)obj + offset);
+    void *raw = *(void **)((char *)(__bridge void *)obj + offset);
+    __unsafe_unretained id value = (__bridge id)raw;
     if (!value || (uintptr_t)(__bridge const void *)value < 0x10000)
         return nil;
     return value;
