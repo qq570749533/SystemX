@@ -197,7 +197,9 @@ __attribute__((constructor)) static void KBDefaultInit(void) {
     if ([[NSProcessInfo processInfo].processName isEqualToString:@"replayd"]) return;
     // 微信保打开优先:键盘观察/预置在微信内停装(卡住不动排查)。
     if ([[NSBundle mainBundle].bundleIdentifier
-            isEqualToString:@"com.tencent.xin"]) return;
+            isEqualToString:@"com.tencent.xin"] ||
+        [[NSBundle mainBundle].bundleIdentifier
+            isEqualToString:@"com.tencent.mqq"]) return;
     @autoreleasepool {
         // 弹出时记录安全输入状态，收起时据此跳过
         [[NSNotificationCenter defaultCenter] addObserverForName:UIKeyboardWillShowNotification
