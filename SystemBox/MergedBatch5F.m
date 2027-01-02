@@ -787,10 +787,12 @@ static void FStoreShowCopyFeedback(UIView *anchorView);
     _captionLabel.text = @"Bundle ID";
     _captionLabel.textColor = [UIColor secondaryLabelColor];
     _captionLabel.numberOfLines = 1;
+    _captionLabel.textAlignment = NSTextAlignmentRight;
     _valueLabel = [[UILabel alloc] init];
     _valueLabel.textColor = [UIColor labelColor];
     _valueLabel.numberOfLines = 1;
     _valueLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    _valueLabel.textAlignment = NSTextAlignmentRight;
     [self addSubview:_captionLabel];
     [self addSubview:_valueLabel];
     self.isAccessibilityElement = YES;
@@ -1190,41 +1192,30 @@ static void FStoreRemoveRow(UIView *cell) {
 // tagline/developer/title 下方,放不下贴底部。
 static CGRect FStoreRowFrame(UIView *cell, UIView *content,
                              CGFloat rowHeight) {
+    // 右下:下载图标(offerButton)后面/下方,右对齐
     UIEdgeInsets margins = content.layoutMargins;
-    CGFloat x = margins.left;
+    CGFloat width = MIN(220, content.bounds.size.width * 0.55);
+    CGFloat x = content.bounds.size.width - margins.right - width;
     CGFloat y = content.bounds.size.height - rowHeight - 4;
-    CGFloat anchorBottom = 0;
-    for (NSString *key in @[@"accessibilityTaglineLabel",
-                            @"accessibilityDeveloperLabel",
-                            @"accessibilityTitleLabel"]) {
-        id label = FMsg(cell, NSSelectorFromString(key));
-        if ([label isKindOfClass:[UIView class]] &&
-            ![(UIView *)label isHidden]) {
-            CGRect r = [(UIView *)label
-                convertRect:[(UIView *)label bounds] toView:content];
-            if (CGRectGetMinX(r) > x) x = CGRectGetMinX(r);
-            if (CGRectGetMaxY(r) > 0)
-                anchorBottom = MAX(anchorBottom, CGRectGetMaxY(r));
-            if (anchorBottom > 0) break;
+    for (NSString *key in @[@"accessibilityOfferButton",
+                            @"offerButton"]) {
+        id btn = FMsg(cell, NSSelectorFromString(key));
+        if ([btn isKindOfClass:[UIView class]] &&
+            ![(UIView *)btn isHidden]) {
+            CGRect r = [(UIView *)btn
+                convertRect:[(UIView *)btn bounds] toView:content];
+            if (r.size.width > 0) {
+                x = MAX(margins.left,
+                        CGRectGetMaxX(r) - width);
+                CGFloat below = CGRectGetMaxY(r) + 4;
+                if (below + rowHeight <=
+                    content.bounds.size.height + 1)
+                    y = below;
+                break;
+            }
         }
     }
-    NSMutableArray *subs = [NSMutableArray array];
-    FCollectSubviews(content, subs);
-    for (UIView *sub in subs) {
-        if (sub.hidden || sub.alpha < 0.01) continue;
-        NSString *cls = NSStringFromClass([sub class]).lowercaseString;
-        if ([cls containsString:@"developer"] ||
-            [cls containsString:@"tagline"]) {
-            CGRect r = [sub convertRect:sub.bounds toView:content];
-            anchorBottom = MAX(anchorBottom, CGRectGetMaxY(r));
-            if (CGRectGetMinX(r) > x) x = CGRectGetMinX(r);
-        }
-    }
-    if (anchorBottom > 0 &&
-        anchorBottom + 4 + rowHeight <= content.bounds.size.height + 1)
-        y = anchorBottom + 4;
-    CGFloat width = MAX(0, content.bounds.size.width - x - margins.right);
-    return CGRectMake(x, MAX(0, y), width, rowHeight);
+    return CGRectMake(MAX(0, x), MAX(0, y), width, rowHeight);
 }
 static void FStoreLayoutCell(UIView *cell) {
     if (!gStoreCells) gStoreCells = [NSHashTable weakObjectsHashTable];
@@ -1945,23 +1936,15 @@ static void FKbrcLayoutHost(UIView *host) {
         CGRect r = [sub convertRect:sub.bounds toView:host];
         if (CGRectIntersectsRect(r, panel)) [clearViews addObject:sub];
     }
+    // 回退改白:不藏 backdrop、不清原背景,只叠圆角液态玻璃。
+    // 旧版已藏/已清的在此还原。
     for (UIView *sub in clearViews) {
-        UIColor *bg = sub.backgroundColor;
-        if (bg && CGColorGetAlpha(bg.CGColor) > 0) {
-            if (!objc_getAssociatedObject(sub, kKbrcSavedBgKey))
-                objc_setAssociatedObject(sub, kKbrcSavedBgKey, bg,
-                    OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            sub.backgroundColor = [UIColor clearColor];
-        }
-        sub.layer.backgroundColor = [UIColor clearColor].CGColor;
-        // backdrop 本体是材质层,清背景色盖不住它:直接藏掉
-        // (按键不在 backdrop 内),玻璃才露出来;恢复时还原。
-        if (backdropClass && [sub isKindOfClass:backdropClass]) {
-            if (!objc_getAssociatedObject(sub, kKbrcSavedHiddenKey))
-                objc_setAssociatedObject(sub, kKbrcSavedHiddenKey,
-                    @(sub.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            sub.hidden = YES;
-        }
+        NSNumber *savedHidden =
+            objc_getAssociatedObject(sub, kKbrcSavedHiddenKey);
+        if (savedHidden) sub.hidden = savedHidden.boolValue;
+        UIColor *savedBg =
+            objc_getAssociatedObject(sub, kKbrcSavedBgKey);
+        if (savedBg) sub.backgroundColor = savedBg;
     }
     // 玻璃容器:blur + tint,置于 host 最底层。
     UIView *glass = objc_getAssociatedObject(host, kKbrcGlassKey);
@@ -1969,36 +1952,28 @@ static void FKbrcLayoutHost(UIView *host) {
         glass = [[UIView alloc] initWithFrame:CGRectZero];
         glass.userInteractionEnabled = NO;
         glass.backgroundColor = [UIColor clearColor];
-        // 液态玻璃:系统薄材质磨砂打底(键盘窗内 backdrop
-        // 采不到窗外内容时也看得见)+ QPBatteryGlass 配方
-        // 高斯 backdrop/对角高光描边 + 白 tint。
-        UIVisualEffectView *material = [[UIVisualEffectView alloc]
-            initWithEffect:[UIBlurEffect
-                effectWithStyle:UIBlurEffectStyleSystemThinMaterial]];
-        material.tag = 90212;
-        material.userInteractionEnabled = NO;
-        material.autoresizingMask =
-            UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [glass addSubview:material];
+        // 只圆角液态玻璃:无材质打底、无白 tint
         SBXKBGlassView *liquid = [[SBXKBGlassView alloc]
             initWithFrame:CGRectZero];
         liquid.tag = 90211;
         liquid.autoresizingMask =
             UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [glass addSubview:liquid];
-        UIView *tint = [[UIView alloc] initWithFrame:CGRectZero];
-        tint.userInteractionEnabled = NO;
-        tint.autoresizingMask =
-            UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        tint.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.18];
-        [glass addSubview:tint];
         objc_setAssociatedObject(host, kKbrcGlassKey, glass,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (glass.superview != host)
-        [host insertSubview:glass atIndex:0];
-    else if (host.subviews.firstObject != glass)
-        [host sendSubviewToBack:glass];
+    // 清旧版材质/白 tint 子视图
+    [[glass viewWithTag:90212] removeFromSuperview];
+    for (UIView *sub in glass.subviews.copy)
+        if (sub.tag != 90211) [sub removeFromSuperview];
+    // 玻璃叠在 backdrop 之上、按键之下
+    UIView *backdrop = candidates.firstObject;
+    if (glass.superview != host) {
+        if (backdrop.superview == host)
+            [host insertSubview:glass aboveSubview:backdrop];
+        else
+            [host insertSubview:glass atIndex:0];
+    }
     glass.frame = panel;
     glass.hidden = NO;
     for (UIView *sub in glass.subviews) sub.frame = glass.bounds;
