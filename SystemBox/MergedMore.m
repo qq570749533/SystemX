@@ -202,6 +202,7 @@ double MMNumber(NSString *key) {
 }
 
 static void MMCallOptionalInstalls(void) {
+    if ([MMBundleID() isEqualToString:@"com.tencent.mqq"]) return; // QQ保打开:整批不装
     // 微信保打开:只装微信静音(More2 分流)+WXNoInterrupt(5D 内分流),
     // 其余批次全跳过(全量 hook 致微信打开卡死,用户实证)。
     // 逐批次异常隔离:一处抛异常不拖死后续全部批次。
@@ -237,6 +238,7 @@ static void MMPrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n,
                    });
 }
 void MMGateInit(void) {
+    if ([MMBundleID() isEqualToString:@"com.tencent.mqq"]) return; // QQ保打开:不注册回调/补装
     MMReloadGates();
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -1793,6 +1795,7 @@ static void MMInstallQuickApps(void) {
 
 static void MMInstallAll(void) {
     NSString *bundleID = MMBundleID();
+    if ([bundleID isEqualToString:@"com.tencent.mqq"]) return; // QQ保打开
     if ([bundleID isEqualToString:@"com.tencent.xin"]) return;
     if (MMIsSpringBoard()) {
         MMInstallAutoScroll(); // 原版 UIKit filter 含桌面
