@@ -1043,7 +1043,6 @@ __attribute__((constructor)) static void ins_batteryInitialize(void) {
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
             NULL, ins_batteryPrefsChanged, CFSTR("com.systembox.prefschanged"), NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
-        });
         // 设置启动阶段就要按开关过滤「重要电池信息」横幅与电池页，所以这里同步安装；
         // 每一项都经过签名校验，iOS 15 上签名不同的方法会被跳过而不是被错误调用。
         if (allowed) ins_installBatteryHooks();
