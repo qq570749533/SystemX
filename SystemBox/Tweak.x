@@ -19,7 +19,7 @@
 #import <stdio.h>
 #import <mach-o/dyld.h>
 #import <string.h>
-extern BOOL SBXIsGuardedFamily(void);
+extern "C" BOOL SBXIsGuardedFamily(void);
 
 
 // libroothide 的 jbroot(NSString*) 为 C++ 符号 __Z6jbrootP8NSString(0x4dbb0);
