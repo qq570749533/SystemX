@@ -1196,7 +1196,7 @@ static NSString *const kMM5EDXNames[] = {
 static NSString *const kMM5EDXSwitchKeys[] = {
     @"dynamicXOrientationEnabled", @"dynamicXDownloadEnabled",
     @"dynamicXBluetoothEnabled", @"dynamicXFlashlightEnabled",
-    @"dynamicXNotificationEnabled", @"dynamicXTemperatureEnabled",
+    @"dynamicXNotificationRemoved", @"dynamicXTemperatureEnabled",
     @"dynamicXLowPowerEnabled", @"dynamicXFPSEnabled"
 };
 static const int kMM5EDXPriorities[] = {80, 50, 70, 90, 100, 10, 5, 1};
