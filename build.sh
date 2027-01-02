@@ -92,8 +92,9 @@ test -s build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/Info.p
 mkdir -p build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle
 clang $CFLAGS -bundle SystemBoxCCRespring/CCRespring.m $LDFLAGS -framework UIKit -framework Foundation -F"$SDK/System/Library/PrivateFrameworks" -framework ControlCenterUIKit -o build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/SystemBoxCCRespring
 codesign -f -s - build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/SystemBoxCCRespring
-cp build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/Icon@2x.png build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/ 2>/dev/null || true
-cp build/root/Library/ControlCenter/Bundles/SystemBoxPassByCC.bundle/Icon@3x.png build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/ 2>/dev/null || true
+# 电源模块图标用 CCRespring 原版转圈圆点图(layout 内 Icon/SettingsIcon),不再复制 PassBy 笑脸图
+test -s build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/Icon@3x.png || { echo "missing CCRespring Icon@3x.png"; exit 1; }
+test -s build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/SettingsIcon@2x.png || { echo "missing CCRespring SettingsIcon@2x.png"; exit 1; }
 test -s build/root/Library/ControlCenter/Bundles/SystemBoxCCRespring.bundle/Info.plist || { echo "missing CCRespring Info.plist"; exit 1; }
 # 两个 CC bundle 不带 _CodeSignature(codesign 生成的 CodeResources,用户要求去除;
 # 二进制自身嵌入签名保留,CCSupport 加载不受影响)
