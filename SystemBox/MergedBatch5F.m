@@ -806,10 +806,11 @@ static void FStoreShowCopyFeedback(UIView *anchorView);
     CGFloat w = self.bounds.size.width;
     CGFloat captionH = ceil(captionFont.lineHeight);
     CGFloat valueH = ceil(valueFont.lineHeight);
-    CGFloat total = captionH + 2 + valueH;
-    CGFloat y = MAX(0, (self.bounds.size.height - total) / 2);
-    self.captionLabel.frame = CGRectMake(0, y, w, captionH);
-    self.valueLabel.frame = CGRectMake(0, y + captionH + 2, w, valueH);
+    // 灰色 Bundle ID 与黑色值并排同一行,黑色在灰色右侧
+    CGFloat captionW = 64;
+    CGFloat y = MAX(0, (self.bounds.size.height - MAX(captionH, valueH)) / 2);
+    self.captionLabel.frame = CGRectMake(0, y, captionW, captionH);
+    self.valueLabel.frame = CGRectMake(captionW + 6, y, MAX(0, w - captionW - 6), valueH);
 }
 - (void)setCopiedValue:(NSString *)copyValue {
     _copiedValue = [copyValue copy];
@@ -1187,7 +1188,7 @@ static CGRect FStoreRowFrame(UIView *cell, UIView *content,
                              CGFloat rowHeight) {
     // 右下:下载图标(offerButton)后面/下方,右对齐
     UIEdgeInsets margins = content.layoutMargins;
-    CGFloat width = MIN(220, content.bounds.size.width * 0.55);
+    CGFloat width = MIN(320, content.bounds.size.width * 0.85);
     CGFloat x = content.bounds.size.width - margins.right - width;
     CGFloat y = content.bounds.size.height - rowHeight - 4;
     for (NSString *key in @[@"accessibilityOfferButton",
@@ -1199,7 +1200,7 @@ static CGRect FStoreRowFrame(UIView *cell, UIView *content,
                 convertRect:[(UIView *)btn bounds] toView:content];
             if (r.size.width > 0) {
                 x = CGRectGetMinX(r); // 只在下载图标下面,不右移
-                CGFloat below = CGRectGetMaxY(r) + 4;
+                CGFloat below = CGRectGetMaxY(r) + 10; // 灰色行下移
                 if (below + rowHeight <=
                     content.bounds.size.height + 1)
                     y = below;
