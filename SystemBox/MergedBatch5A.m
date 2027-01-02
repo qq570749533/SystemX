@@ -347,9 +347,12 @@ static void B5AInstallRandomPasscode(void) {
 }
 
 #pragma mark - 3. NoMoreDisabled
-// 原包 filter com.apple.springboard,无偏好,2 钩子:
-// SBFUserAuthenticationController _isTemporarilyBlocked /
-// _isPermanentlyBlocked 恒 NO(不调 orig)。关时走 orig。
+// 原包 filter com.apple.springboard,无偏好:只防永久锁定,
+// _isPermanentlyBlocked 恒 NO;临时锁定照原生显示等待时间,
+// 输错多次等约 1 分钟后输正确解锁,等待不延长、不永久禁用。
+// 合并版曾连 _isTemporarilyBlocked 一起恒 NO:等待提示被藏,
+// 底层仍在临时锁定,期间输正确也报错误、必须干等 1 分钟
+// (用户实证)。改回只钩永久锁定,临时锁定走 orig 显示倒计时。
 // 合并版失效点:只钩基类带下划线名,若实际实例是子类
 // (SBUserAuthenticationController)且子类覆写、或 iOS16.5 判定
 // 走公开名 isTemporarilyBlocked/isPermanentlyBlocked,基类钩子
@@ -409,9 +412,7 @@ static void B5AInstallNoMoreDisabled(void) {
                              @"SBUserAuthenticationController"]) {
         Class cls = objc_getClass(name.UTF8String);
         if (!cls) continue;
-        for (NSString *selName in @[@"_isTemporarilyBlocked",
-                                    @"_isPermanentlyBlocked",
-                                    @"isTemporarilyBlocked",
+        for (NSString *selName in @[@"_isPermanentlyBlocked",
                                     @"isPermanentlyBlocked"])
             B5AInstallBlockedOn(cls, NSSelectorFromString(selName));
     }
