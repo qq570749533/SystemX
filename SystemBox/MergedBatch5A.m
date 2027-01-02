@@ -467,7 +467,82 @@ static void B5AInstallFailedAttemptHooks(Class cls) {
             installed[i] = YES;
     }
 }
+static IMP b5aOrigRemainingTime;
+static double B5ARemainingTime(id self, SEL _cmd) {
+    if (B5AGateOn(kB5ANoMoreDisabled)) return 0;
+    return b5aOrigRemainingTime
+        ? ((double (*)(id, SEL))b5aOrigRemainingTime)(self, _cmd) : 0;
+}
+// 锁屏时主动清零失败计数与 blocked ivar:keybag 延迟由累计
+// 失败触发,只藏判定不够,计数不清正确密码仍等 1 分钟。
+static void B5AResetFailedAttempts(void) {
+    if (!B5AGateOn(kB5ANoMoreDisabled)) return;
+    for (NSString *name in @[@"SBUserAuthenticationController",
+                             @"SBFUserAuthenticationController"]) {
+        Class cls = objc_getClass(name.UTF8String);
+        if (!cls) continue;
+        id ctrl = nil;
+        for (NSString *selName in @[@"sharedController", @"sharedInstance",
+                                    @"sharedAuthenticationController"]) {
+            SEL sel = NSSelectorFromString(selName);
+            if ([cls respondsToSelector:sel]) {
+                ctrl = ((id (*)(id, SEL))objc_msgSend)(cls, sel);
+                if (ctrl) break;
+            }
+        }
+        if (!ctrl) continue;
+        for (NSString *selName in @[@"setFailedPasscodeAttempts:",
+                                    @"_setFailedPasscodeAttempts:",
+                                    @"resetFailedPasscodeAttempts",
+                                    @"_resetFailedPasscodeAttempts"]) {
+            SEL sel = NSSelectorFromString(selName);
+            if (![ctrl respondsToSelector:sel]) continue;
+            if ([selName hasSuffix:@":"])
+                ((void (*)(id, SEL, NSInteger))objc_msgSend)(ctrl, sel, 0);
+            else
+                ((void (*)(id, SEL))objc_msgSend)(ctrl, sel);
+        }
+        Class c = [ctrl class];
+        while (c && c != [NSObject class]) {
+            unsigned int count = 0;
+            Ivar *ivars = class_copyIvarList(c, &count);
+            for (unsigned int i = 0; i < count; i++) {
+                NSString *ivarName = @(ivar_getName(ivars[i]) ?: "");
+                NSString *lower = ivarName.lowercaseString;
+                if (![lower containsString:@"failed"] &&
+                    ![lower containsString:@"blocked"]) continue;
+                const char *type = ivar_getTypeEncoding(ivars[i]);
+                if (!type) continue;
+                ptrdiff_t offset = ivar_getOffset(ivars[i]);
+                void *addr = (void *)((char *)(__bridge void *)ctrl + offset);
+                if (type[0] == '@') {
+                    @try { object_setIvar(ctrl, ivars[i], nil); }
+                    @catch (__unused NSException *e) {}
+                } else if (strchr("cCsSiIlLqQ", type[0])) {
+                    memset(addr, 0, 8);
+                } else if (type[0] == 'B') {
+                    *(BOOL *)addr = NO;
+                }
+            }
+            if (ivars) free(ivars);
+            c = class_getSuperclass(c);
+        }
+    }
+}
+static IMP b5aOrigLockUIForReset;
+static void B5ALockUIForReset(id self, SEL _cmd, NSInteger source,
+                              NSDictionary *options) {
+    if (b5aOrigLockUIForReset)
+        ((void (*)(id, SEL, NSInteger, NSDictionary *))b5aOrigLockUIForReset)(
+            self, _cmd, source, options);
+    B5AResetFailedAttempts();
+}
 static void B5AInstallNoMoreDisabled(void) {
+    Class lockManager = objc_getClass("SBLockScreenManager");
+    if (lockManager)
+        MMSwizzle(lockManager, @selector(lockUIFromSource:withOptions:),
+                  (IMP)B5ALockUIForReset, &b5aOrigLockUIForReset);
+    B5AResetFailedAttempts();
     for (NSString *name in @[@"SBFUserAuthenticationController",
                              @"SBUserAuthenticationController"]) {
         Class cls = objc_getClass(name.UTF8String);
@@ -479,6 +554,17 @@ static void B5AInstallNoMoreDisabled(void) {
                                     @"_blockedUntilDate",
                                     @"blockedUntilDate"])
             B5AInstallBlockedOn(cls, NSSelectorFromString(selName));
+        for (NSString *selName in @[@"remainingBlockedTime",
+                                    @"_remainingBlockedTime",
+                                    @"timeUntilUnblocked",
+                                    @"_timeUntilUnblocked",
+                                    @"blockedTimeRemaining"]) {
+            SEL sel = NSSelectorFromString(selName);
+            Method m = class_getInstanceMethod(cls, sel);
+            if (m && method_getImplementation(m) != (IMP)B5ARemainingTime)
+                MMSwizzle(cls, sel, (IMP)B5ARemainingTime,
+                          &b5aOrigRemainingTime);
+        }
         B5AInstallFailedAttemptHooks(cls);
     }
 }
