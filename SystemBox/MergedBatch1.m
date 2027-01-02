@@ -591,7 +591,53 @@ static UIColor *B1UsableColor(id obj) {
     return CGColorGetAlpha([(UIColor *)obj CGColor]) > 0.01 ? obj : nil;
 }
 #pragma mark 电池
+// 系统电量百分比开关直读:用户在设置里关百分比后,状态栏不一定
+// 对现有 _UIBatteryView 再调 setShowsPercentage:,关联对象里
+// 残留旧的 YES,外侧百分比 label 不隐藏(关闭百分比仍显示实锤)。
+// 以 com.apple.springboard 域 SBShowBatteryPercentage 为准。
+static BOOL B1SystemShowsPercentage(BOOL *known) {
+    if (known) *known = NO;
+    CFPreferencesAppSynchronize(CFSTR("com.apple.springboard"));
+    CFPropertyListRef v = CFPreferencesCopyAppValue(
+        CFSTR("SBShowBatteryPercentage"),
+        CFSTR("com.apple.springboard"));
+    if (v) {
+        BOOL on = NO;
+        if (CFGetTypeID(v) == CFBooleanGetTypeID()) {
+            on = CFBooleanGetValue((CFBooleanRef)v);
+            if (known) *known = YES;
+        } else if (CFGetTypeID(v) == CFNumberGetTypeID()) {
+            int n = 0;
+            CFNumberGetValue((CFNumberRef)v, kCFNumberIntType, &n);
+            on = n != 0;
+            if (known) *known = YES;
+        }
+        CFRelease(v);
+        if (known && *known) return on;
+    }
+    for (NSString *path in @[
+            @"/var/jb/var/mobile/Library/Preferences/"
+             "com.apple.springboard.plist",
+            @"/var/mobile/Library/Preferences/"
+             "com.apple.springboard.plist"]) {
+        id dict = [NSDictionary dictionaryWithContentsOfFile:path];
+        id val = [dict isKindOfClass:[NSDictionary class]]
+            ? dict[@"SBShowBatteryPercentage"] : nil;
+        if ([val isKindOfClass:[NSNumber class]] ||
+            [val isKindOfClass:[NSString class]]) {
+            if (known) *known = YES;
+            return [val boolValue];
+        }
+    }
+    return NO;
+}
 static BOOL B1BatteryDesired(UIView *view, BOOL *known) {
+    BOOL sysKnown = NO;
+    BOOL sys = B1SystemShowsPercentage(&sysKnown);
+    if (sysKnown) {
+        if (known) *known = YES;
+        return sys;
+    }
     NSNumber *n = objc_getAssociatedObject(view, kB1DesiredPctKey);
     if (known) *known = n != nil;
     if (n) return n.boolValue;
@@ -617,6 +663,35 @@ static void B1BatteryApplyLabel(UIView *view) {
         if (orig) ((void (*)(id, SEL, BOOL))orig)(
             view, NSSelectorFromString(@"setShowsPercentage:"), forced || show);
         [view setNeedsLayout];
+    }
+    // 外侧百分比文本(电池视图同级的 % label):系统百分比关时
+    // 只留电池内 iOS27 数字,外侧必须隐藏;开时恢复原生显隐。
+    static const void *kB1OuterHiddenKey = &kB1OuterHiddenKey;
+    for (UIView *sibling in view.superview.subviews) {
+        if (sibling == view) continue;
+        NSString *text = nil;
+        if ([sibling isKindOfClass:[UILabel class]])
+            text = [(UILabel *)sibling text];
+        else {
+            id t = B1Prop(sibling, @"text");
+            if ([t isKindOfClass:[NSString class]]) text = t;
+        }
+        if (![text containsString:@"%"]) continue;
+        if (forced) {
+            if (![objc_getAssociatedObject(sibling, kB1OuterHiddenKey)
+                    boolValue]) {
+                objc_setAssociatedObject(sibling, kB1OuterHiddenKey,
+                    @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                sibling.hidden = YES;
+                sibling.alpha = 0;
+            }
+        } else if ([objc_getAssociatedObject(sibling,
+                        kB1OuterHiddenKey) boolValue]) {
+            objc_setAssociatedObject(sibling, kB1OuterHiddenKey,
+                @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            sibling.hidden = NO;
+            sibling.alpha = 1;
+        }
     }
     if (show && B1StatusOn()) return; // 百分比开:样式不碰
     UIView *label = B1Prop(view, @"percentageLabel");
