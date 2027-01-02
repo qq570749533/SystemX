@@ -797,19 +797,31 @@ static void B5CRefreshCraneGestures(void);
                 // prefs: 私有 scheme canOpenURL 在 SpringBoard
                 // 可能恒 NO,不能靠它筛选:直接 openURL,
                 // 失败回调再退下一候选。
+                // 先拉起设置再深链:SpringBoard 直接 openURL
+                // prefs: 常 success=YES 却不跳转(进设置无效实锤)
                 UIApplication *app = [UIApplication sharedApplication];
-                __block NSUInteger attempt = 0;
-                __block void (^tryNext)(void);
-                tryNext = ^{
-                    if (attempt >= urls.count) return;
-                    NSURL *url = [NSURL URLWithString:urls[attempt++]];
-                    if (!url) { tryNext(); return; }
-                    [app openURL:url options:@{}
-                        completionHandler:^(BOOL success) {
-                            if (!success) tryNext();
-                        }];
-                };
-                tryNext();
+                SEL launchSel = @selector(
+                    launchApplicationWithIdentifier:suspended:);
+                if ([app respondsToSelector:launchSel])
+                    ((BOOL (*)(id, SEL, NSString *, BOOL))objc_msgSend)(
+                        app, launchSel, @"com.apple.Preferences", NO);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                    (int64_t)(0.9 * NSEC_PER_SEC)),
+                    dispatch_get_main_queue(), ^{
+                        __block NSUInteger attempt = 0;
+                        __block void (^tryNext)(void);
+                        tryNext = ^{
+                            if (attempt >= urls.count) return;
+                            NSURL *url = [NSURL
+                                URLWithString:urls[attempt++]];
+                            if (!url) { tryNext(); return; }
+                            [app openURL:url options:@{}
+                                completionHandler:^(BOOL success) {
+                                    if (!success) tryNext();
+                                }];
+                        };
+                        tryNext();
+                    });
             }
             completion(YES);
         }];
@@ -2839,6 +2851,59 @@ static void B5CPrefsChanged(CFNotificationCenterRef center, void *observer,
         B5CInstallSBInternal();
     });
 }
+
+#pragma mark - CC 两滑条 tick(亮度/音量声音+触感)
+static IMP b5cOrigSliderSetValue;
+static void B5CSliderTick(UIView *slider, float value) {
+    static const void *kLast = &kLast;
+    NSNumber *last = objc_getAssociatedObject(slider, kLast);
+    NSInteger step = (NSInteger)lroundf(value * 16.0f);
+    if (last && last.integerValue == step) return;
+    objc_setAssociatedObject(slider, kLast, @(step),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!slider.window) return;
+    // 只在手指拖动时:任一 pan 手势处于 changed
+    BOOL dragging = NO;
+    for (UIGestureRecognizer *g in slider.gestureRecognizers)
+        if (g.state == UIGestureRecognizerStateChanged)
+            dragging = YES;
+    if (!dragging) return;
+    static UISelectionFeedbackGenerator *gen;
+    if (!gen) gen = [[UISelectionFeedbackGenerator alloc] init];
+    [gen prepare];
+    [gen selectionChanged];
+    typedef void (*PlayFn)(uint32_t);
+    static PlayFn play;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *h = dlopen("/System/Library/Frameworks/"
+            "AudioToolbox.framework/AudioToolbox", RTLD_LAZY);
+        if (h) play = (PlayFn)dlsym(h, "AudioServicesPlaySystemSound");
+    });
+    if (play) play(1104); // tock
+}
+static void B5CSliderSetValue(id self, SEL _cmd, float value) {
+    if (b5cOrigSliderSetValue)
+        ((void (*)(id, SEL, float))b5cOrigSliderSetValue)(
+            self, _cmd, value);
+    if ([self isKindOfClass:[UIView class]])
+        B5CSliderTick((UIView *)self, value);
+}
+static void B5CInstallSliderTick(void) {
+    for (NSString *name in @[@"CCUIContinuousSliderView",
+                             @"MRUContinuousSliderView"]) {
+        Class cls = objc_getClass(name.UTF8String);
+        if (!cls) continue;
+        Method m = class_getInstanceMethod(cls, @selector(setValue:));
+        const char *enc = m ? method_getTypeEncoding(m) : NULL;
+        if (!enc || enc[0] != 'v') continue;
+        // 签名须 v f:第二参 float 才装,防标量误传
+        if (!strchr(enc, 'f')) continue;
+        MMSwizzle(cls, @selector(setValue:),
+                  (IMP)B5CSliderSetValue, &b5cOrigSliderSetValue);
+    }
+}
+
 void MMInstallBatch5C(void) {
     @autoreleasepool {
         MMGateReload();
@@ -2852,6 +2917,7 @@ void MMInstallBatch5C(void) {
                     CFNotificationSuspensionBehaviorDeliverImmediately);
             });
             B5CInstallSBInternal();
+            B5CInstallSliderTick();
             static dispatch_once_t retryOnce;
             dispatch_once(&retryOnce, ^{
                 for (NSNumber *delay in @[@0.5, @2.0, @5.0]) {
