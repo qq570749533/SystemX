@@ -106,7 +106,7 @@ static BOOL B1IvarInt(id obj, NSString *name, NSInteger *out) {
     }
     return NO;
 }
-static BOOL B1SetIvarBool(id obj, NSString *name, BOOL value) {
+static BOOL __attribute__((unused)) B1SetIvarBool(id obj, NSString *name, BOOL value) {
     if (!obj || !name) return NO;
     for (Class c = [obj class]; c; c = class_getSuperclass(c)) {
         Ivar iv = class_getInstanceVariable(c, name.UTF8String);
@@ -581,9 +581,11 @@ static void B1InstallTouch(void) {
 
 #pragma mark - 2. iOS27 状态栏(iOS27StatusBar)
 // 只改电池:信号/Wi-Fi 保持原生,不装任何信号钩子。
-// 电池强制 showsPercentage 并按 body/pin 色改百分比文字色。
+// 只改关闭电量百分比时的样式:系统百分比关时电池内显示 iOS27 数字
+// 并按 body/pin 色改文字色;系统百分比开时完全走原生,不碰。
 
 static const void *kB1DesiredPctKey = &kB1DesiredPctKey;
+static const void *kB1ForcedPctKey = &kB1ForcedPctKey;
 static UIColor *B1UsableColor(id obj) {
     if (![obj isKindOfClass:[UIColor class]]) return nil;
     return CGColorGetAlpha([(UIColor *)obj CGColor]) > 0.01 ? obj : nil;
@@ -602,39 +604,49 @@ static BOOL B1BatteryDesired(UIView *view, BOOL *known) {
     return NO;
 }
 static void B1BatteryApplyLabel(UIView *view) {
-    UIView *label = B1Prop(view, @"percentageLabel");
-    if (![label isKindOfClass:[UIView class]]) return;
     BOOL known = NO;
     BOOL show = B1BatteryDesired(view, &known);
-    if (!known && !B1StatusOn()) return; // 关且未知:不碰原生
-    label.hidden = !show;
-    label.alpha = show ? 1 : 0;
+    if (!known) return; // 未知系统百分比状态:不碰原生
+    // 只在系统百分比关时套 iOS27 样式;开时完全原生
+    BOOL forced = B1StatusOn() && !show;
+    BOOL wasForced = [objc_getAssociatedObject(view, kB1ForcedPctKey) boolValue];
+    if (forced != wasForced) {
+        objc_setAssociatedObject(view, kB1ForcedPctKey, @(forced),
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        IMP orig = B1Orig(@"_UIBatteryView", @"setShowsPercentage:");
+        if (orig) ((void (*)(id, SEL, BOOL))orig)(
+            view, NSSelectorFromString(@"setShowsPercentage:"), forced || show);
+        [view setNeedsLayout];
+    }
+    if (show && B1StatusOn()) return; // 百分比开:样式不碰
+    UIView *label = B1Prop(view, @"percentageLabel");
+    if (![label isKindOfClass:[UIView class]]) return;
+    label.hidden = !forced && !show;
+    label.alpha = label.hidden ? 0 : 1;
 }
 static void B1BatterySetShows(id self, SEL _cmd, BOOL shows) {
     objc_setAssociatedObject(self, kB1DesiredPctKey, @(shows),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     IMP orig = B1Orig(@"_UIBatteryView", @"setShowsPercentage:");
-    if (!B1StatusOn()) {
+    if (!B1StatusOn() || shows) {
+        // 功能关,或系统百分比开:完全走原生
         if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, shows);
         B1BatteryApplyLabel(self);
         return;
     }
-    // 原版:orig 恒传 YES(电池内百分比常开),外侧 label 按期望显隐
-    if (shows) B1SetIvarBool(self, @"_showsPercentage", NO);
+    // 系统百分比关:orig 传 YES 让电池内显示 iOS27 数字
+    objc_setAssociatedObject(self, kB1ForcedPctKey, @YES,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, YES);
-    if (shows) {
-        SEL s1 = NSSelectorFromString(@"_updateBolt");
-        SEL s2 = NSSelectorFromString(
-            @"_updateLightningBoltAndPercentagePosition");
-        if ([self respondsToSelector:s1])
-            ((void (*)(id, SEL))objc_msgSend)(self, s1);
-        if ([self respondsToSelector:s2])
-            ((void (*)(id, SEL))objc_msgSend)(self, s2);
-        B1BatteryApplyLabel(self);
-        [(UIView *)self setNeedsLayout];
-    } else {
-        B1BatteryApplyLabel(self);
-    }
+    SEL s1 = NSSelectorFromString(@"_updateBolt");
+    SEL s2 = NSSelectorFromString(
+        @"_updateLightningBoltAndPercentagePosition");
+    if ([self respondsToSelector:s1])
+        ((void (*)(id, SEL))objc_msgSend)(self, s1);
+    if ([self respondsToSelector:s2])
+        ((void (*)(id, SEL))objc_msgSend)(self, s2);
+    B1BatteryApplyLabel(self);
+    [(UIView *)self setNeedsLayout];
 }
 static void B1BatteryBolt(id self, SEL _cmd) {
     IMP orig = B1Orig(@"_UIBatteryView", NSStringFromSelector(_cmd));
@@ -663,7 +675,9 @@ static BOOL B1BatteryShows(id self, SEL _cmd) {
 }
 static UIColor *B1BatteryTextColor(id self, SEL _cmd) {
     IMP orig = B1Orig(@"_UIBatteryView", @"_batteryTextColor");
-    if (!B1StatusOn() || !B1BatteryDesired(self, NULL))
+    BOOL known = NO;
+    BOOL show = B1BatteryDesired(self, &known);
+    if (!B1StatusOn() || !known || show) // 只改百分比关时文字色
         return orig ? ((UIColor * (*)(id, SEL))orig)(self, _cmd) : nil;
     UIColor *body = B1UsableColor(B1Prop(self, @"bodyColor"));
     UIColor *pin = B1UsableColor(B1Prop(self, @"pinColor"));
