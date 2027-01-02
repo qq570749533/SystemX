@@ -993,7 +993,21 @@ static NSString *FStoreFindAdamID(id root, NSInteger depth,
     }
     return nil;
 }
+// Swift Mirror 提取器(StoreAdamID.swift,与原版同机制):
+// ObjC ivar 递归读不到 Swift struct AdamId 字段,是此前无效主因。
+extern long long SBXStoreAdamID(void *obj);
 static NSString *FStoreAdamIDForCell(UIView *cell) {
+    long long swiftAdam = SBXStoreAdamID((__bridge void *)cell);
+    if (FStorePlausibleAdam(swiftAdam))
+        return [NSString stringWithFormat:@"%lld", swiftAdam];
+    for (NSString *key in @[@"accessibilityOfferButton", @"offerButton"]) {
+        id offer = FMsg(cell, NSSelectorFromString(key));
+        if (offer) {
+            long long offerAdam = SBXStoreAdamID((__bridge void *)offer);
+            if (FStorePlausibleAdam(offerAdam))
+                return [NSString stringWithFormat:@"%lld", offerAdam];
+        }
+    }
     NSMutableSet *visited = [NSMutableSet set];
     NSString *found = FStoreFindAdamID(cell, 0, visited);
     if (found) return found;
@@ -1049,6 +1063,9 @@ static NSString *FStoreCurrentCountry(void) {
         [[NSLocale currentLocale] objectForKey:NSLocaleCountryCode];
     return localeCountry.lowercaseString ?: @"us";
 }
+static void FStoreLookupCountries(NSString *adamID,
+                                  NSArray<NSString *> *countries,
+                                  NSUInteger index);
 static void FStoreLookup(NSString *adamID,
                          void (^completion)(NSString *bundleID)) {
     if (!gStoreCache) {
@@ -1069,15 +1086,23 @@ static void FStoreLookup(NSString *adamID,
     NSMutableArray *waiters = gStoreWaiters[adamID];
     if (waiters) { [waiters addObject:[completion copy]]; return; }
     gStoreWaiters[adamID] = [NSMutableArray arrayWithObject:[completion copy]];
-    NSString *country = FStoreCurrentCountry();
+    FStoreLookupCountries(adamID,
+        @[FStoreCurrentCountry(), @"", @"us"], 0);
+}
+static void FStoreLookupCountries(NSString *adamID,
+                                  NSArray<NSString *> *countries,
+                                  NSUInteger index) {
+    NSString *country = index < countries.count ? countries[index] : @"";
     NSURLComponents *components = [[NSURLComponents alloc] init];
     components.scheme = @"https";
     components.host = @"itunes.apple.com";
     components.path = @"/lookup";
-    components.queryItems = @[
-        [NSURLQueryItem queryItemWithName:@"id" value:adamID],
-        [NSURLQueryItem queryItemWithName:@"country" value:country],
-    ];
+    NSMutableArray *queryItems = [NSMutableArray arrayWithObject:
+        [NSURLQueryItem queryItemWithName:@"id" value:adamID]];
+    if (country.length)
+        [queryItems addObject:
+            [NSURLQueryItem queryItemWithName:@"country" value:country]];
+    components.queryItems = queryItems;
     NSURL *url = components.URL;
     NSURLSessionConfiguration *config =
         [NSURLSessionConfiguration ephemeralSessionConfiguration];
@@ -1108,6 +1133,11 @@ static void FStoreLookup(NSString *adamID,
                 bundleID = bid;
         }
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (!bundleID && index + 1 < countries.count) {
+                [weakSession invalidateAndCancel];
+                FStoreLookupCountries(adamID, countries, index + 1);
+                return;
+            }
             NSArray *callbacks = [gStoreWaiters[adamID] copy];
             [gStoreWaiters removeObjectForKey:adamID];
             if (bundleID) {
@@ -1129,8 +1159,7 @@ static BOOL FStoreCellInProductPage(UIView *cell) {
     while (responder) {
         if ([responder isKindOfClass:[UIViewController class]]) {
             NSString *name = NSStringFromClass([responder class]);
-            return [name containsString:@"ProductViewController"] ||
-                   [name containsString:@"ProductDiffablePageViewController"];
+            return [name containsString:@"Product"];
         }
         responder = responder.nextResponder;
     }
@@ -1157,6 +1186,21 @@ static void FStoreLayoutCell(UIView *cell) {
         FStoreRemoveRow(cell);
         return;
     }
+    NSString *knownAdamEarly =
+        objc_getAssociatedObject(cell, kFStoreAdamKey);
+    MM5FBundleRow *existingRow =
+        objc_getAssociatedObject(cell, kFStoreRowKey);
+    if (knownAdamEarly.length && existingRow.copiedValue.length > 1 &&
+        !existingRow.hidden) {
+        // 已显示正确行:只重排 frame,不重复反射搜索
+        UIView *contentEarly = FMsg(cell, @selector(contentView));
+        if (![contentEarly isKindOfClass:[UIView class]])
+            contentEarly = cell;
+        if (existingRow.superview == contentEarly) {
+            [contentEarly bringSubviewToFront:existingRow];
+            return;
+        }
+    }
     NSString *adamID = FStoreAdamIDForCell(cell);
     if (!adamID.length) { FStoreRemoveRow(cell); return; }
     UIView *content = FMsg(cell, @selector(contentView));
@@ -1168,6 +1212,7 @@ static void FStoreLayoutCell(UIView *cell) {
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (row.superview != content) [content addSubview:row];
+    [content bringSubviewToFront:row];
     CGFloat rowHeight = (CGFloat)FNum(@"storeIDRowHeight", 34);
     UIEdgeInsets margins = content.layoutMargins;
     CGFloat x = margins.left;
@@ -1178,6 +1223,19 @@ static void FStoreLayoutCell(UIView *cell) {
     NSMutableArray *subs = [NSMutableArray array];
     FCollectSubviews(content, subs);
     CGFloat anchorBottom = 0;
+    for (NSString *key in @[@"accessibilityTaglineLabel",
+                            @"accessibilityDeveloperLabel",
+                            @"accessibilityTitleLabel"]) {
+        id label = FMsg(cell, NSSelectorFromString(key));
+        if ([label isKindOfClass:[UIView class]] &&
+            ![(UIView *)label hidden]) {
+            CGRect r = [(UIView *)label
+                convertRect:[(UIView *)label bounds] toView:content];
+            if (CGRectGetMaxY(r) > 0)
+                anchorBottom = MAX(anchorBottom, CGRectGetMaxY(r));
+            if (anchorBottom > 0) break;
+        }
+    }
     for (UIView *sub in subs) {
         if (sub == row || sub.hidden || sub.alpha < 0.01) continue;
         NSString *cls = NSStringFromClass([sub class]).lowercaseString;
@@ -1268,21 +1326,26 @@ static void FInstallStoreID(void) {
         for (UIView *cell in [gStoreCells allObjects])
             FStoreRemoveRow(cell);
     }
-    if (gStoreHooksInstalled) return;
     Class cellClass =
         NSClassFromString(@"AppStore.ProductLockupCollectionViewCell");
-    Class offerClass = NSClassFromString(@"AppStore.OfferButton");
-    if (!cellClass || !offerClass) return; // 晚加载靠宿主重复调用
-    BOOL ok = YES;
-    ok &= MMSwizzle(cellClass, @selector(layoutSubviews),
-                    (IMP)FStoreCellLayoutSubviews, &gStoreOrigLayout);
-    ok &= MMSwizzle(cellClass, @selector(prepareForReuse),
-                    (IMP)FStoreCellPrepareForReuse, &gStoreOrigPrepare);
-    ok &= MMSwizzle(cellClass, @selector(setAlpha:),
-                    (IMP)FStoreCellSetAlpha, &gStoreOrigCellSetAlpha);
-    ok &= MMSwizzle(offerClass, @selector(setAlpha:),
-                    (IMP)FStoreOfferSetAlpha, &gStoreOrigOfferSetAlpha);
-    gStoreHooksInstalled = ok;
+    if (!cellClass) return; // 晚加载靠宿主重复调用
+    if (!gStoreHooksInstalled) {
+        BOOL ok = YES;
+        ok &= MMSwizzle(cellClass, @selector(layoutSubviews),
+                        (IMP)FStoreCellLayoutSubviews, &gStoreOrigLayout);
+        ok &= MMSwizzle(cellClass, @selector(prepareForReuse),
+                        (IMP)FStoreCellPrepareForReuse, &gStoreOrigPrepare);
+        ok &= MMSwizzle(cellClass, @selector(setAlpha:),
+                        (IMP)FStoreCellSetAlpha, &gStoreOrigCellSetAlpha);
+        gStoreHooksInstalled = ok;
+    }
+    static BOOL offerHookInstalled = NO;
+    if (!offerHookInstalled) {
+        Class offerClass = NSClassFromString(@"AppStore.OfferButton");
+        if (offerClass)
+            offerHookInstalled = MMSwizzle(offerClass, @selector(setAlpha:),
+                        (IMP)FStoreOfferSetAlpha, &gStoreOrigOfferSetAlpha);
+    }
 }
 
 #pragma mark - ZoneLongPress

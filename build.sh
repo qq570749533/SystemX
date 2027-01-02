@@ -20,11 +20,19 @@ build_tweak() {
 }
 
 clang -arch arm64e -isysroot "$SDK" -miphoneos-version-min=16.0 -O2 -Ivendor -c vendor/fishhook/fishhook.c -o build/gen/fishhook.o
+# StoreID 原版 Swift Mirror 提取器(StoreAdamID.swift):只依赖标准库。
+# 优先用 Xcode 真 SDK 编 Swift(theos SDK 可能缺 swiftinterface),
+# 链接时只加 libswiftCore(系统 /usr/lib/swift,dyld cache 内)。
+SWIFT_SDK="$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null || echo "$SDK")"
+test -d "$SWIFT_SDK" || SWIFT_SDK="$SDK"
+xcrun swiftc -emit-object -O -target arm64e-apple-ios16.0 -sdk "$SWIFT_SDK" \
+  SystemBox/StoreAdamID.swift -o build/gen/StoreAdamID.o
+test -s build/gen/StoreAdamID.o
 # 输入法/OLED/内部存储/锁屏录屏 replayd 侧并入主 dylib,包内只剩 1 个 dylib。主 dylib 注入
 # SpringBoard/Preferences/UIKit 等进程,必须能在沙盒 App/Preferences 里
 # dlopen:私有类一律 objc_getClass/NSClassFromString 动态查找(无私有类
 # 直接引用,下方 CI 断言),非 UIKit 框架全弱链。
-build_tweak SystemBox SystemBox/Tweak.x build/gen/fishhook.o -x objective-c++ SystemBox/RingVolume.m SystemBox/RingVolumeRingerSliderView.m SystemBox/SafariDownloadClear.m SystemBox/AutoLockSchedule.m -x objective-c SystemBox/KBDefault.m SystemBox/OledKeyboard.m SystemBox/InternalStorageSettings_CN.m SystemBox/MergedTen.m SystemBox/MergedTen2.m SystemBox/MergedMore.m SystemBox/MergedMore2.m SystemBox/MergedMore3.m SystemBox/MergedBatch1.m SystemBox/MergedBatch2.m SystemBox/MergedBatch3.m SystemBox/MergedBatch4.m SystemBox/MergedBatch5A.m SystemBox/MergedBatch5B.m SystemBox/MergedBatch5C.m SystemBox/MergedBatch5D.m SystemBox/MergedBatch5E.m SystemBox/MergedBatch5F.m SystemBox/MergedBatch5G.m SystemBox/MergedBatch5H.m SystemBox/MergedBatch5I.m SystemBox/RecordReplay.m \
+build_tweak SystemBox SystemBox/Tweak.x build/gen/fishhook.o build/gen/StoreAdamID.o -L"$SWIFT_SDK/usr/lib/swift" -lswiftCore -x objective-c++ SystemBox/RingVolume.m SystemBox/RingVolumeRingerSliderView.m SystemBox/SafariDownloadClear.m SystemBox/AutoLockSchedule.m -x objective-c SystemBox/KBDefault.m SystemBox/OledKeyboard.m SystemBox/InternalStorageSettings_CN.m SystemBox/MergedTen.m SystemBox/MergedTen2.m SystemBox/MergedMore.m SystemBox/MergedMore2.m SystemBox/MergedMore3.m SystemBox/MergedBatch1.m SystemBox/MergedBatch2.m SystemBox/MergedBatch3.m SystemBox/MergedBatch4.m SystemBox/MergedBatch5A.m SystemBox/MergedBatch5B.m SystemBox/MergedBatch5C.m SystemBox/MergedBatch5D.m SystemBox/MergedBatch5E.m SystemBox/MergedBatch5F.m SystemBox/MergedBatch5G.m SystemBox/MergedBatch5H.m SystemBox/MergedBatch5I.m SystemBox/RecordReplay.m \
   -framework UIKit -framework Foundation \
   -weak_framework QuartzCore -weak_framework CoreGraphics \
   -weak_framework CoreImage -weak_framework CoreMotion -weak_framework Photos \

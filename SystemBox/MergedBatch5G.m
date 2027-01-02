@@ -208,7 +208,21 @@ static void MM5GBoardHaptic(UIImpactFeedbackStyle style) {
 // UIKeyboardImpl,靠它收键盘/切输入法);找不到才走
 // UIKeyboardImpl + 全窗口 endEditing(下滑)/输入法控制器循环
 // (上滑)。performSelector 前一律 responds+签名校验,防崩。
+// 原版分流:键盘扩展进程(PlugIns/*.appex)才走 UIInputViewController
+// 的 dismiss/advance;App 进程里系统键盘 VC 的 advanceToNextInputMode
+// 无效(上滑不切换实锤),须走 UIKeyboardInputModeController 循环,
+// 下滑走 UIKeyboardImpl dismiss + endEditing。
+static BOOL MM5GBoardIsKeyboardExtension(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        NSString *path = [NSBundle mainBundle].executablePath ?: @"";
+        cached = ([path containsString:@".appex/"] ||
+                  [path containsString:@"/PlugIns/"]) ? 1 : 0;
+    }
+    return cached == 1;
+}
 static id MM5GBoardInputVC(UIView *view) {
+    if (!MM5GBoardIsKeyboardExtension()) return nil;
     Class vcCls = objc_getClass("UIInputViewController");
     UIResponder *responder = view;
     while (responder) {
@@ -231,14 +245,18 @@ static void MM5GBoardSwipeDown(id self, SEL _cmd, UISwipeGestureRecognizer *gest
     MM5GBoardHaptic(UIImpactFeedbackStyleMedium); // 下滑 Medium
     id inputVC = MM5GBoardInputVC(gesture.view);
     if (inputVC) {
-        // 原版:先 requestSupplementaryLexiconWithCompletion:nil,
+        // 原版:先 requestSupplementaryLexiconWithCompletion:,
         // 再 dismissKeyboard,没有则 advanceToNextInputMode。
+        // completion 绝不能传 nil:词库 XPC 回复在 lexicon 线程
+        // 调用该 block,nil 时崩 0x10(Preferences 下滑键盘 ips
+        // 实锤,故障线程 com.apple.TextInput.lexicon-request)。
         SEL lexSel = NSSelectorFromString(@"requestSupplementaryLexiconWithCompletion:");
         if ([inputVC respondsToSelector:lexSel]) {
             Method m = class_getInstanceMethod(object_getClass(inputVC), lexSel);
             const char *enc = m ? method_getTypeEncoding(m) : NULL;
             if (enc && enc[0] == 'v')
-                ((void (*)(id, SEL, id))objc_msgSend)(inputVC, lexSel, nil);
+                ((void (*)(id, SEL, id))objc_msgSend)(inputVC, lexSel,
+                    ^(__unused id lexicon) {});
         }
         if (!MM5GBoardCallVoid(inputVC, @selector(dismissKeyboard)))
             MM5GBoardCallVoid(inputVC, @selector(advanceToNextInputMode));

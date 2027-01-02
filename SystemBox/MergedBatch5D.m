@@ -1961,6 +1961,7 @@ static NSHashTable *b5dWXObservers;       // 弱引用,关时摘 proxy
 static NSHashTable *b5dWXCaptureSessions; // 弱引用,关时恢复标记
 static BOOL b5dWXInstalled;
 static volatile int b5dWXOnCached; // 热路径只读,不走 MMOn 锁/分配
+static volatile int b5dWXExternalActiveCached; // monitor 状态驱动更新
 static IMP b5dWXOrigSendEvent;
 static IMP b5dWXOrigPostNotification;
 static BOOL b5dWXSBInstalled;
@@ -2017,24 +2018,23 @@ static BOOL B5DWXExternalActive(void) {
     return NO;
 }
 static BOOL B5DWXBlocked(void) {
-    if (!B5DWXOn()) return NO;
-    // 音频钩高频调用:externalActive 要查 calls 集合+锁,
-    // 0.5s 缓存防拖微信主线程;通话状态变化最迟 0.5s 生效。
-    static volatile double cachedAt;
-    static volatile int cached;
-    double now = [NSDate timeIntervalSinceReferenceDate];
-    if (now - cachedAt < 0.5) return cached != 0;
-    BOOL blocked = B5DWXExternalActive();
-    cached = blocked ? 1 : 0;
-    cachedAt = now;
-    return blocked;
+    // 热路径(音频/C 钩高频,含非主线程):只读 volatile 状态,
+    // 绝不在此轮询 CXCallObserver.calls(CallKit XPC 同步查询
+    // 会卡微信主线程,此前每 0.5s 查一次即卡住主因之一),
+    // 也不走 MMOn 锁/字典。externalActive 由 monitor 在
+    // callChanged 时异步重算更新(状态驱动,同原版)。
+    return b5dWXOnCached && b5dWXExternalActiveCached;
+}
+static void B5DWXRefreshExternalActive(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        b5dWXExternalActiveCached = B5DWXExternalActive() ? 1 : 0;
+    });
 }
 static void B5DWXRegisterOwnUUID(id uuid) {
     if (!uuid) return;
     @synchronized (b5dWXOwnUUIDs) {
         [b5dWXOwnUUIDs addObject:uuid];
     }
-    NSLog(@"[WXNI] own call %@", uuid);
 }
 static void B5DWXRegisterOwnActions(id actions) {
     Class startClass = NSClassFromString(@"CXStartCallAction");
@@ -2052,6 +2052,7 @@ static id B5DWXAudioSession(void) {
     return nil;
 }
 static void B5DWXSetPreference(id session) {
+    if (b5dWXPreferenceSet) return; // 已设过不重复 XPC 同步调用
     SEL sel = @selector(setPrefersNoInterruptionsFromSystemAlerts:error:);
     if (!session || ![session respondsToSelector:sel] ||
         !B5DCheckMethod(object_getClass(session), sel, "B^", 'B'))
@@ -2146,7 +2147,7 @@ static void B5DWXStartRingtone(void) {
     }
     if (startRing) B5DWXStartRingtone();
     if (!B5DWXShouldRing()) B5DWXStopRingtone();
-    NSLog(@"[WXNI] call connected=%d ended=%d", hasConnected, hasEnded);
+    B5DWXRefreshExternalActive();
     if (wasRinging) {
         [[NSNotificationCenter defaultCenter]
             postNotificationName:@"AVAudioSessionInterruptionNotification"
@@ -2510,6 +2511,7 @@ static void B5DWXInstallCHooks(void) {
     }
 }
 static void B5DWXRestoreOff(void) {
+    b5dWXExternalActiveCached = 0;
     B5DWXStopRingtone();
     // 摘 proxy 恢复原 delegate/queue。
     NSArray *observers;
@@ -2588,6 +2590,23 @@ static void B5DInstallWXWeChat(void) {
     if (!B5DIsWeChat()) return;
     B5DWXEnsureState();
     b5dWXOnCached = B5DWXOn() ? 1 : 0;
+    // 保微信打开优先:首次安装延迟到启动后 2.5s,不在 ctor/
+    // 打开路径同步 dlopen 四框架+装 27 钩+5 C 钩。开关关时
+    // 本就不装,不延迟。已装后 prefschanged 直接走恢复/补装。
+    static BOOL wxDeferScheduled = NO;
+    static BOOL wxDeferDone = NO;
+    if (b5dWXOnCached && !b5dWXInstalled && !wxDeferDone) {
+        if (!wxDeferScheduled) {
+            wxDeferScheduled = YES;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                (int64_t)(2.5 * NSEC_PER_SEC)),
+                dispatch_get_main_queue(), ^{
+                    wxDeferDone = YES;
+                    B5DInstallWXWeChat();
+                });
+        }
+        return;
+    }
     // 开关关时不装任何 WX 钩子(原常驻 27 ObjC+5 C 钩含
     // sendEvent/postNotification 热路径,关着也拖微信主线程);
     // 之后开开关经 prefschanged 重装补齐。
@@ -2726,6 +2745,7 @@ static void B5DInstallWXWeChat(void) {
                 ((void (*)(id, SEL, id, id))objc_msgSend)(
                     b5dWXOwnObserver, sel, b5dWXMonitor, nil);
         }
+        B5DWXRefreshExternalActive();
     }
 }
 // SpringBoard 侧:先发静音通知再 orig,不吞按键。
