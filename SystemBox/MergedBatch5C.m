@@ -11,8 +11,7 @@
 // + SBVolumeHardwareButton volumeIncreasePress:,另电池通知与
 // Darwin lilliana.reverie.external)。
 // 开关 key(全部默认关,除注明外):
-//   craneSwitchEnabled / craneSwipeDirection(0下1上,缺键0) /
-//   craneAutoLaunchEnabled(默认开) / gitFariEnabled /
+//   craneSwitchEnabled(仅下滑) / gitFariEnabled /
 //   animationSpeedEnabled / animationSpeedCoefficient(缺键0.58) /
 //   ccRespringEnabled / menuSleepEnabled
 #import <Foundation/Foundation.h>
@@ -35,8 +34,6 @@
 void MMInstallBatch5C(void);
 
 static NSString *const kB5CCrane = @"craneSwitchEnabled";
-static NSString *const kB5CCraneDirection = @"craneSwipeDirection";
-static NSString *const kB5CCraneAutoLaunch = @"craneAutoLaunchEnabled";
 static NSString *const kB5CGitFari = @"gitFariEnabled";
 static NSString *const kB5CAnim = @"animationSpeedEnabled";
 static NSString *const kB5CAnimCoeff = @"animationSpeedCoefficient";
@@ -140,7 +137,7 @@ static BOOL B5CSpawn(NSString *p, NSArray<NSString *> *a) {
     return B5CSpawnWait(p, a, NO);
 }
 // 写 com.systembox 单键(域+偏好文件合并)并 post prefschanged,
-// 供 Crane 面板三开关与设置页同步。文件候选同门控扫描思路。
+// 供 Crane 面板下滑开关与设置页同步。文件候选同门控扫描思路。
 static void B5CWriteSystemBoxPref(NSString *key, id value) {
     CFPreferencesSetValue((__bridge CFStringRef)key,
         (__bridge CFPropertyListRef)value, CFSTR("com.systembox"),
@@ -177,29 +174,22 @@ static void B5CWriteSystemBoxPref(NSString *key, id value) {
 
 #pragma mark - 1. CraneSwitch(SpringBoard)
 // 原包:ctor 校验 processName==SpringBoard 后 MSHookMessageEx 钩
-// SBIconView didMoveToWindow(唯一钩子)。每图标同时挂上/下两个
-// CRDIconSwipeGestureRecognizer(direction 4/8,associated object
-// retain),激活方向靠 enabled 切换(偏好 SwipeDirection 缺键=下,
-// 恰 1=上),canPrevent/canBePrevented 与祖先 requireGestureRecognizer
+// SBIconView didMoveToWindow(唯一钩子)。每图标只挂下滑
+// CRDIconSwipeGestureRecognizer(direction 8,associated object
+// retain;上滑已按用户要求删除),canPrevent/canBePrevented 与祖先 requireGestureRecognizer
 // ToFail 防分页/滚动吃滑动。shouldBegin:window 非空、方向一致、
 // iconView isEditing/isInEditingMode 均否、bundleID 非空、
 // CraneManager supported 且在 non-default 列表且容器数>0。
 // 触发:轻震动+图标快照+自定义 blur card 面板(容器列表/当前容器
-// checkmark+detail/设置三开关),点选 dismiss 后
+// checkmark+detail/设置一开关(向下滑动图标)),点选 dismiss 后
 // setActiveContainerIdentifier:...usingBiometricsIfNeededWithSuccess
-// Handler:,成功且自动打开开才 reload+380ms 后 icon delegate
-// iconTapped:/SBSLaunch/LSApplicationWorkspace 打开;自动打开开时
-// 另有 650ms 兜底(活跃容器已是目标则视为成功)。合并差异:偏好
+// Handler:,成功后 reload+380ms 后 icon delegate
+// iconTapped:/SBSLaunch/LSApplicationWorkspace 打开;另有 650ms 兜底(活跃容器已是目标则视为成功)。合并差异:偏好
 // 映射 SystemBox 键,面板开关写回并 post prefschanged;默认关时
-// 不挂/摘除双手势(requireFail 关系随手势摘除失效)。
+// 不挂/摘除手势(requireFail 关系随手势摘除失效)。
 
-static NSString *const kB5CCraneDirectionChanged =
-    @"com.systembox.crane-swipe-direction-changed";
-
-static BOOL B5CCraneUp(void) { // 恰 1=上,余皆下(原版语义)
-    return MMNumber(kB5CCraneDirection) == 1.0;
-}
-static BOOL B5CCraneAutoLaunch(void) { return MMOn(kB5CCraneAutoLaunch); }
+// 切换后自动打开:开关已删,行为保持原版默认开。
+static BOOL B5CCraneAutoLaunch(void) { return YES; }
 static id B5CCraneManager(void) {
     Class cls = objc_getClass("CraneManager");
     if (!cls) { // 原版硬链 libcrane;合并版动态加载候选路径
@@ -258,29 +248,16 @@ static BOOL B5CGesturePredicate(UIGestureRecognizer *other,
 }
 
 @interface SBXCraneSwipeGesture : UISwipeGestureRecognizer
-- (void)updateEnabledForActiveDirection;
+- (void)updateEnabled;
 @end
 @implementation SBXCraneSwipeGesture
-- (instancetype)initWithTarget:(id)target action:(SEL)action {
-    self = [super initWithTarget:target action:action];
-    if (self)
-        [[NSNotificationCenter defaultCenter] addObserver:self
-            selector:@selector(updateEnabledForActiveDirection)
-            name:kB5CCraneDirectionChanged object:nil];
-    return self;
-}
-- (void)dealloc {
-    [[NSNotificationCenter defaultCenter] removeObserver:self];
-}
 - (void)setDirection:(UISwipeGestureRecognizerDirection)direction {
     [super setDirection:direction];
-    [self updateEnabledForActiveDirection];
+    [self updateEnabled];
 }
-- (void)updateEnabledForActiveDirection {
-    UISwipeGestureRecognizerDirection want = B5CCraneUp()
-        ? UISwipeGestureRecognizerDirectionUp
-        : UISwipeGestureRecognizerDirectionDown;
-    self.enabled = MMOnDefaultOff(kB5CCrane) && self.direction == want;
+- (void)updateEnabled {
+    self.enabled = MMOnDefaultOff(kB5CCrane) &&
+        self.direction == UISwipeGestureRecognizerDirectionDown;
 }
 - (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)other {
     if (B5CGesturePredicate(other, self)) return YES;
@@ -331,10 +308,8 @@ static __weak SBXCranePickerView *b5cCranePicker;
     if (!iconView.window) return NO;
     if (![recognizer isKindOfClass:[UISwipeGestureRecognizer class]])
         return NO;
-    UISwipeGestureRecognizerDirection want = B5CCraneUp()
-        ? UISwipeGestureRecognizerDirectionUp
-        : UISwipeGestureRecognizerDirectionDown;
-    if (((UISwipeGestureRecognizer *)recognizer).direction != want)
+    if (((UISwipeGestureRecognizer *)recognizer).direction !=
+        UISwipeGestureRecognizerDirectionDown)
         return NO;
     for (NSString *name in @[@"isEditing", @"isInEditingMode"])
         if (B5CMsgBool(iconView, NSSelectorFromString(name))) return NO;
@@ -430,8 +405,6 @@ static void B5CCraneLaunch(NSString *bid, UIView *iconView) {
 @property (nonatomic, strong) UIView *settingsView;
 @property (nonatomic, strong) UIButton *settingsButton;
 @property (nonatomic, strong) UILabel *titleLabel;
-@property (nonatomic, strong) UISwitch *autoLaunchSwitch;
-@property (nonatomic, strong) UISwitch *swipeUpSwitch;
 @property (nonatomic, strong) UISwitch *swipeDownSwitch;
 @property (nonatomic, strong) NSLayoutConstraint *contentHeightConstraint;
 @property (nonatomic, assign) double listHeight;
@@ -439,6 +412,7 @@ static void B5CCraneLaunch(NSString *bid, UIView *iconView) {
 @property (nonatomic, assign) BOOL isShowingSettings;
 @end
 
+static void B5CRefreshCraneGestures(void);
 @implementation SBXCranePickerView
 + (void)presentFromIconView:(UIView *)iconView bundleID:(NSString *)bid
                     appIcon:(UIImage *)appIcon {
@@ -576,13 +550,8 @@ static void B5CCraneLaunch(NSString *bid, UIView *iconView) {
     settingsView.hidden = YES;
     self.settingsView = settingsView;
     [content addSubview:settingsView];
-    self.swipeUpSwitch = [self addSettingsRowWithTitle:@"向上滑动图标"
-        index:0 action:@selector(swipeUpSwitchChanged:)];
     self.swipeDownSwitch = [self addSettingsRowWithTitle:@"向下滑动图标"
-        index:1 action:@selector(swipeDownSwitchChanged:)];
-    self.autoLaunchSwitch = [self
-        addSettingsRowWithTitle:@"切换后自动打开应用"
-        index:2 action:@selector(autoLaunchSwitchChanged:)];
+        index:0 action:@selector(swipeDownSwitchChanged:)];
     [self reloadSettingsSwitchesAnimated:NO];
     self.listHeight = fmin(self.containerIdentifiers.count *
                            table.rowHeight, 400);
@@ -639,10 +608,8 @@ static void B5CCraneLaunch(NSString *bid, UIView *iconView) {
     ]];
 }
 - (void)reloadSettingsSwitchesAnimated:(BOOL)animated {
-    BOOL up = B5CCraneUp();
-    [self.swipeUpSwitch setOn:up animated:animated];
-    [self.swipeDownSwitch setOn:!up animated:animated];
-    [self.autoLaunchSwitch setOn:B5CCraneAutoLaunch() animated:animated];
+    [self.swipeDownSwitch setOn:MMOnDefaultOff(kB5CCrane)
+                       animated:animated];
 }
 - (void)presentAnimated {
     [self layoutIfNeeded];
@@ -683,26 +650,15 @@ static void B5CCraneLaunch(NSString *bid, UIView *iconView) {
     self.settingsView.hidden = !self.isShowingSettings;
     [self reloadSettingsSwitchesAnimated:NO];
     self.contentHeightConstraint.constant =
-        self.isShowingSettings ? 172 : self.listHeight;
+        self.isShowingSettings ? 68 : self.listHeight;
     [UIView animateWithDuration:0.25 delay:0
         usingSpringWithDamping:0.9 initialSpringVelocity:0.3
         options:UIViewAnimationOptionCurveEaseOut
         animations:^{ [self layoutIfNeeded]; } completion:nil];
 }
-- (void)setDirectionUp:(BOOL)up {
-    B5CWriteSystemBoxPref(kB5CCraneDirection, @(up ? 1 : 0));
-    [[NSNotificationCenter defaultCenter]
-        postNotificationName:kB5CCraneDirectionChanged object:nil];
-    [self reloadSettingsSwitchesAnimated:YES];
-}
-- (void)swipeUpSwitchChanged:(UISwitch *)sender {
-    [self setDirectionUp:sender.isOn];
-}
 - (void)swipeDownSwitchChanged:(UISwitch *)sender {
-    [self setDirectionUp:!sender.isOn];
-}
-- (void)autoLaunchSwitchChanged:(UISwitch *)sender {
-    B5CWriteSystemBoxPref(kB5CCraneAutoLaunch, @(sender.isOn));
+    B5CWriteSystemBoxPref(kB5CCrane, @(sender.isOn));
+    B5CRefreshCraneGestures();
 }
 - (NSInteger)tableView:(UITableView *)tableView
     numberOfRowsInSection:(NSInteger)section {
@@ -804,7 +760,6 @@ static void B5CCraneLaunch(NSString *bid, UIView *iconView) {
 @end
 
 static IMP b5cOrigIconDidMoveToWindow;
-static char kB5CCraneUpKey;
 static char kB5CCraneDownKey;
 static NSHashTable<UIView *> *b5cIconViews;
 
@@ -831,8 +786,8 @@ static void B5CEnsureCraneGesture(UIView *iconView,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 static void B5CDetachCraneGestures(UIView *iconView) {
-    for (NSValue *keyValue in @[[NSValue valueWithPointer:&kB5CCraneUpKey],
-                                [NSValue valueWithPointer:&kB5CCraneDownKey]]) {
+    for (NSValue *keyValue in
+         @[[NSValue valueWithPointer:&kB5CCraneDownKey]]) {
         const void *key = keyValue.pointerValue;
         UIGestureRecognizer *gesture =
             objc_getAssociatedObject(iconView, key);
@@ -844,13 +799,10 @@ static void B5CDetachCraneGestures(UIView *iconView) {
 static void B5CAttachCraneGestures(UIView *iconView) {
     B5CEnsureCraneGesture(iconView,
         UISwipeGestureRecognizerDirectionDown, &kB5CCraneDownKey);
-    B5CEnsureCraneGesture(iconView,
-        UISwipeGestureRecognizerDirectionUp, &kB5CCraneUpKey);
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!MMOnDefaultOff(kB5CCrane)) return;
         for (NSValue *keyValue in
-             @[[NSValue valueWithPointer:&kB5CCraneUpKey],
-               [NSValue valueWithPointer:&kB5CCraneDownKey]]) {
+             @[[NSValue valueWithPointer:&kB5CCraneDownKey]]) {
             UIGestureRecognizer *gesture = objc_getAssociatedObject(
                 iconView, keyValue.pointerValue);
             if (gesture.view.window) B5CRequireFailAncestors(gesture);
@@ -862,20 +814,14 @@ static void B5CRefreshCraneGestures(void) {
     for (UIView *iconView in b5cIconViews.allObjects) {
         if (on) {
             if (iconView.window) B5CAttachCraneGestures(iconView);
-            for (NSValue *keyValue in
-                 @[[NSValue valueWithPointer:&kB5CCraneUpKey],
-                   [NSValue valueWithPointer:&kB5CCraneDownKey]]) {
-                SBXCraneSwipeGesture *gesture = objc_getAssociatedObject(
-                    iconView, keyValue.pointerValue);
-                [gesture updateEnabledForActiveDirection];
-            }
+            SBXCraneSwipeGesture *gesture = objc_getAssociatedObject(
+                iconView, &kB5CCraneDownKey);
+            [gesture updateEnabled];
         } else {
             B5CDetachCraneGestures(iconView);
         }
     }
     if (!on) [b5cCranePicker dismissAnimated:NO];
-    [[NSNotificationCenter defaultCenter]
-        postNotificationName:kB5CCraneDirectionChanged object:nil];
 }
 static void B5CIconDidMoveToWindow(UIView *self, SEL _cmd) {
     if (b5cOrigIconDidMoveToWindow)
