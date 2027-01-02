@@ -831,7 +831,7 @@ static void SBXSliderLayout(id self, SEL _cmd) {
         NSString *key = nil;
         @try { key = [[(PSTableCell *)cell specifier] propertyForKey:@"key"]; }
         @catch (NSException *e) {}
-        if (!key) { @try { key = [[(PSTableCell *)cell specifier] identifier]; } @catch (NSException *e) {} }
+        if (!key) { @try { key = ((id (*)(id, SEL))objc_msgSend)([(PSTableCell *)cell specifier], NSSelectorFromString(@"identifier")); } @catch (NSException *e) {} }
         double step = [key isEqualToString:@"animationSpeedCoefficient"]
             ? 0.01
             : MAX(0.0001, (slider.maximumValue - slider.minimumValue) / 20.0);
