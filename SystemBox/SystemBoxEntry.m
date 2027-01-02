@@ -140,6 +140,7 @@ __attribute__((constructor)) static void SBXEntryInit(void) {
 __attribute__((constructor)) static void SBXEntryInit(void) {
 #if defined(SBX_ROLE_APPS) || defined(SBX_ROLE_PREFS) || defined(SBX_ROLE_STORE) || defined(SBX_ROLE_SYSAPPS) || defined(SBX_ROLE_SERVICES)
     if (SBXIsGuardedFamily()) return;
+    if ([[NSProcessInfo processInfo].processName
             isEqualToString:@"replayd"]) return;
 #endif
     @autoreleasepool {
