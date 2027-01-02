@@ -729,8 +729,8 @@ static void MM5ESpringStep(MM5ESpring *s, float dt, float stiffness,
             NSSelectorFromString(@"setFragmentFunction:"), ffn);
         id attachments = MM5EMsg(desc,
             NSSelectorFromString(@"colorAttachments"));
-        id att0 = MM5EMsgObj(attachments,
-            @selector(objectAtIndexedSubscript:), @0);
+        id att0 = ((id (*)(id, SEL, NSUInteger))objc_msgSend)(
+            attachments, @selector(objectAtIndexedSubscript:), 0);
         if (!att0) return;
         // MTLPixelFormatBGRA8Unorm = 80
         ((void (*)(id, SEL, NSUInteger))objc_msgSend)(att0,
@@ -901,8 +901,8 @@ static void MM5ESpringStep(MM5ESpring *s, float dt, float stiffness,
             NSSelectorFromString(@"renderPassDescriptor"));
         id attachments = MM5EMsg(pass,
             NSSelectorFromString(@"colorAttachments"));
-        id att0 = MM5EMsgObj(attachments,
-            @selector(objectAtIndexedSubscript:), @0);
+        id att0 = ((id (*)(id, SEL, NSUInteger))objc_msgSend)(
+            attachments, @selector(objectAtIndexedSubscript:), 0);
         if (!att0) return;
         ((void (*)(id, SEL, id))objc_msgSend)(att0,
             NSSelectorFromString(@"setTexture:"), texture);
