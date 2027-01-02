@@ -649,7 +649,7 @@ static void FPopEnsureWindowBuild(BOOL allowBuild) {
                 gPopPrevKeyWindow = w;
                 break;
             }
-        [window makeKeyAndVisible];
+        window.hidden = NO; // 不抢 key:secure key window 会干扰锁屏唤醒,保唤醒优先
     }
     gPopWindow.hidden = NO;
     FPopLayoutLayers();
