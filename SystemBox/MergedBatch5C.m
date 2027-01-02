@@ -2906,8 +2906,10 @@ static void B5CSliderTick(UIView *slider, float value) {
     }
     // 只在手指拖动时:isTracking 或任一手势 Began/Changed。
     BOOL dragging = tracking;
-    if (!dragging)
-        for (UIGestureRecognizer *g in slider.gestureRecognizers)
+    // CC 滑条的 pan 手势挂在模块/祖先视图上,不在滑条本身:
+    // 只查 slider.gestureRecognizers 恒 notDragging 无声。
+    for (UIView *v = slider; !dragging && v; v = v.superview)
+        for (UIGestureRecognizer *g in v.gestureRecognizers)
             if (g.state == UIGestureRecognizerStateBegan ||
                 g.state == UIGestureRecognizerStateChanged)
                 dragging = YES;
@@ -3137,7 +3139,18 @@ static BOOL B5CSelectSpecifier(UIViewController *top, id spec,
         }
     }
     SEL selSel = @selector(tableView:didSelectRowAtIndexPath:);
-    if (![top respondsToSelector:selSel]) return NO;
+    if (![top respondsToSelector:selSel]) {
+        // 兜底:直接走 specifier 的 controller/action
+        id controller = B5CMsgId(top, @selector(controller));
+        SEL actionSel = NSSelectorFromString(@"performActionForSpecifier:");
+        if (controller && [controller respondsToSelector:actionSel]) {
+            @try {
+                ((void (*)(id, SEL, id))objc_msgSend)(controller, actionSel, spec);
+                return YES;
+            } @catch (__unused NSException *e) { return NO; }
+        }
+        return NO;
+    }
     @try {
         ((void (*)(id, SEL, id, id))objc_msgSend)(
             top, selSel, table, ip);

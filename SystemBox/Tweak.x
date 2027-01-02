@@ -1869,17 +1869,25 @@ static BOOL SBXTwoFingerTouchAllowed_9c68(UIGestureRecognizer *gesture, UITouch 
         ? [container folderView] : nil;
     if ([folderView respondsToSelector:@selector(isEditing)] && [folderView isEditing]) return NO;
     if ([folderView respondsToSelector:@selector(isScrolling)] && [folderView isScrolling]) return NO;
+    // 长按快捷菜单呈现时绝不抢关文件夹:菜单触点祖先无 SBIconView,
+    // 旧判定放行 tap 并在 Ended 关文件夹,菜单项动作被吞(全部点不动)。
+    if (touch.view.window && gesture.view.window &&
+        touch.view.window != gesture.view.window) return NO;
     // 优雅关闭=点文件夹内空白处关闭(设置说明),旧判定只收文件夹外触点,
     // 而手势装在容器上收不到外部触点,故恒无效。点在图标上不关,其余都关
-    for (UIView *v = touch.view; v && v != gesture.view; v = v.superview) {
+    for (UIView *v = touch.view; v; v = v.superview) {
         NSString *name = NSStringFromClass([v class]);
-        if ([name containsString:@"SBIconView"] ||
+        if ([name containsString:@"ContextMenu"] ||
+            [name containsString:@"Shortcut"] ||
+            [name containsString:@"Platter"] ||
+            [name containsString:@"SBIconView"] ||
             [name containsString:@"SBFolderIcon"] ||
             [name containsString:@"PageControl"] ||
             [name containsString:@"FolderTitle"] ||
             [name containsString:@"TitleView"] ||
             [name containsString:@"HeaderView"] ||
             [name isEqualToString:@"SBIconImageView"]) return NO; // 页码/标题不触发关闭
+        if (v == gesture.view) break;
     }
     return YES;
 }

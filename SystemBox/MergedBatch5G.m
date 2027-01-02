@@ -1040,9 +1040,13 @@ static void MM5GActivateShortcut(id self, SEL _cmd, id shortcut,
         MM5GAppLockToggle(resolved);
         return;
     }
+    // 文件夹内 bundleID 为空:原生/其它插件项也靠此参数拉起,
+    // 原样透传空值 orig 直接无动作(全部快捷方式点不动)。
+    // 传解析出的 resolved,桌面 bid 非空时与原参数一致。
     if (mm5gOrigActivateShortcut)
         ((void (*)(id, SEL, id, NSString *, id))mm5gOrigActivateShortcut)(
-              self, _cmd, shortcut, bundleID, iconView);
+              self, _cmd, shortcut, resolved.length ? resolved : bundleID,
+              iconView);
 }
 
 // 启动拦截:从 transaction 提取目标 bundle id(多路径容错)。

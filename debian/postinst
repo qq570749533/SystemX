@@ -1,6 +1,5 @@
 #!/bin/sh
-killall -9 replayd 2>/dev/null || true
-killall -9 mediaserverd 2>/dev/null || true
+# 不杀任何进程:安装中杀 mediaserverd/cfprefsd 会卡安装/注销打断 dpkg;装完注销统一重载。
 # 标识去 wkk:旧偏好迁移到新域(新文件不存在才复制,不覆盖新设置)
 for base in /var/jb /var/containers/Bundle/Application/.jbroot-* ""; do
   for name in com.systembox com.systembox.openprotection com.systembox.iconorder; do
@@ -56,11 +55,8 @@ else
     rm -f "$MUTE" 2>/dev/null || true
   fi
 fi
-killall -9 cfprefsd 2>/dev/null || true
 
 # StayPut:照原版安装后杀 appstored/AppStore 使钩子重装
-killall -9 appstored 2>/dev/null || true
-killall -9 AppStore 2>/dev/null || true
 # PassBy 模块显隐:照静音路径按开关预写 managed plist
 # (开=YES,关=删键/删文件),注销前就位。缺键默认关。
 PASSBY="$MUTE_DIR/com.systembox.passbycc.plist"
@@ -94,5 +90,4 @@ else
     rm -f "$PASSBY" 2>/dev/null || true
   fi
 fi
-killall -9 cfprefsd 2>/dev/null || true
 exit 0

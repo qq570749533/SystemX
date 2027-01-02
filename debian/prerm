@@ -1,5 +1,5 @@
 #!/bin/sh
-killall -9 replayd 2>/dev/null || true
+# 不杀任何进程:安装中杀 mediaserverd/cfprefsd 会卡安装/注销打断 dpkg;装完注销统一重载。
 # 只在真卸载/清除时清理静音模块托管键;覆盖重装/升级(upgrade)不清,
 # 否则重装后模块消失。postinst 会按开关状态重新预写。
 case "$1" in
@@ -16,7 +16,6 @@ case "$1" in
         rm -f "$MUTE" 2>/dev/null || true
       fi
     fi
-    killall -9 cfprefsd 2>/dev/null || true
     ;;
 esac
 exit 0

@@ -38,19 +38,25 @@ static void MT2ReloadGates(void) {
     }
     for (NSString *key in MT2Keys()) {
         id v = dict ? dict[key] : nil;
-        if ([key isEqualToString:@"rippleEnabled"] && !v) {
-            // 双指清角标默认关:缺键=关,仅 notify gate 显式开(state==2)才开。
-            // 注意设置页 seed/plist default 仍写 true,须宿主同步改(见报告)。
+        if ([key isEqualToString:@"rippleEnabled"]) {
+            // 双指清角标默认关。notify 单键 gate 显式值(state 1/2)
+            // 优先于文件:MT2 路径枚举可能读到残留 jbroot 旧 plist 的
+            // 显式 false,设置页/Tweak 发布端读的才是当前文件,
+            // 旧版文件 false 吞掉 notify 显式开致开关开着恒无效。
             static int rippleToken = -1;
             if (rippleToken == -1 &&
                 notify_register_check("com.systembox.gate.rippleEnabled",
                                       &rippleToken) != NOTIFY_STATUS_OK)
                 rippleToken = -1;
             uint64_t st = 0;
-            cache[key] = @(rippleToken != -1 &&
+            BOOL haveState = rippleToken != -1 &&
                 notify_get_state(rippleToken, &st) == NOTIFY_STATUS_OK &&
-                st == 2);
-            continue;
+                (st == 1 || st == 2);
+            if (haveState) {
+                cache[key] = @(st == 2);
+                continue;
+            }
+            if (!v) { cache[key] = @NO; continue; }
         }
         if ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]]) {
             cache[key] = @([v boolValue]); continue;
@@ -673,6 +679,19 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
             MT2ClearBadges();
         });
 }
+static void MT2SnapPaging(UIView *view) {
+    if (![view isKindOfClass:[UIScrollView class]]) return;
+    UIScrollView *scroll = (UIScrollView *)view;
+    if (!scroll.pagingEnabled || scroll.bounds.size.width <= 0) return;
+    CGFloat width = scroll.bounds.size.width;
+    CGFloat maxX = MAX(0, scroll.contentSize.width - width);
+    CGFloat target = MIN(maxX, MAX(0, round(scroll.contentOffset.x / width) * width));
+    if (fabs(target - scroll.contentOffset.x) > 0.5) {
+        MT2LOG(@"snapPaging %.1f -> %.1f", scroll.contentOffset.x, target);
+        [scroll setContentOffset:CGPointMake(target, scroll.contentOffset.y)
+                        animated:YES];
+    }
+}
 @implementation SBXRippleObserver
 + (instancetype)shared {
     static SBXRippleObserver *observer;
@@ -691,9 +710,14 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
     return ok;
 }
 - (void)handlePinch:(SBXRipplePinch *)recognizer {
+    MT2LOG(@"state=%ld base=%.1f last=%.1f scale=%.3f on=%d editing=%d",
+           (long)recognizer.state, recognizer.baseSpan,
+           recognizer.lastSpan, recognizer.scale,
+           MT2On(@"rippleEnabled"), MT2IsEditing());
     if (!MT2On(@"rippleEnabled") || MT2IsEditing()) {
         MT2StopFollow(YES); // 中途关开关/进编辑:停跟随并还原图标
         MT2RestorePans();
+        MT2SnapPaging(recognizer.view);
         return;
     }
     UIView *scrollView = recognizer.view;
@@ -703,7 +727,8 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
             recognizer.baseSpan = recognizer.lastSpan;
         }
         MT2LimitAncestorPans(scrollView);
-        MT2DisableAncestorPans(scrollView);
+        // 不再禁用 ancestor pan:禁用正在进行的翻页会把 offset
+        // 冻在两页之间(截图分页错位),且恢复后不吸附。
         MT2StartFollow(scrollView);
         UIImpactFeedbackGenerator *warm = [[UIImpactFeedbackGenerator alloc]
             initWithStyle:UIImpactFeedbackStyleSoft];
@@ -724,8 +749,11 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
         CGFloat delta = recognizer.lastSpan - recognizer.baseSpan;
         // 原版 FIZZSpreadFinish:span 有效时 delta>=40 才触发;
         // span 无效(<=0)才退回 scale>1.02。
-        BOOL trigger = recognizer.lastSpan > 0 ? delta >= 40
-                                               : recognizer.scale > 1.02;
+        // 双指起始间距大时再展开 40pt 很难,阈值放宽:
+        // delta>=24 或 scale>=1.15 且 delta>=14。
+        BOOL trigger = recognizer.lastSpan > 0
+            ? (delta >= 24 || (recognizer.scale >= 1.15 && delta >= 14))
+            : recognizer.scale > 1.02;
         MT2LOG(@"ended delta=%.1f scale=%.3f trigger=%d", delta,
                recognizer.scale, trigger);
         CGFloat carried = mt2FollowShare;
@@ -737,10 +765,12 @@ static void MT2TriggerRipple(UIView *scrollView, CGFloat carriedShare) {
             MT2StopFollow(YES);
         }
         MT2RestorePans();
+        MT2SnapPaging(scrollView);
     } else if (recognizer.state == UIGestureRecognizerStateCancelled ||
                recognizer.state == UIGestureRecognizerStateFailed) {
         MT2StopFollow(YES);
         MT2RestorePans();
+        MT2SnapPaging(scrollView);
     }
 }
 @end
@@ -765,7 +795,13 @@ static void MT2AttachRipple(UIView *scrollView) {
     }
     if (!mt2AttachedScrollViews)
         mt2AttachedScrollViews = [NSHashTable weakObjectsHashTable];
-    if ([mt2AttachedScrollViews containsObject:scrollView]) return;
+    if ([mt2AttachedScrollViews containsObject:scrollView]) {
+        // 校验 pinch 还在,被系统摘掉则补挂
+        for (UIGestureRecognizer *g in scrollView.gestureRecognizers)
+            if ([g isKindOfClass:[SBXRipplePinch class]]) return;
+        [mt2AttachedScrollViews removeObject:scrollView];
+        MT2LOG(@"attach re-add missing pinch");
+    }
     [mt2AttachedScrollViews addObject:scrollView];
     SBXRipplePinch *pinch = [[SBXRipplePinch alloc]
         initWithTarget:[SBXRippleObserver shared] action:@selector(handlePinch:)];
@@ -779,10 +815,27 @@ static void MT2AttachRipple(UIView *scrollView) {
     // pinch 开始时临时限制、结束还原(MT2LimitAncestorPans)
 }
 static void MT2ScanScrollViews(UIView *view, int depth) {
-    if (!view || depth > 10) return;
+    if (!view || depth > 24) return;
     if ([NSStringFromClass([view class]) containsString:@"SBIconScrollView"])
         MT2AttachRipple(view);
     for (UIView *sub in view.subviews) MT2ScanScrollViews(sub, depth + 1);
+}
+static NSArray<UIWindow *> *MT2AllWindows(void) {
+    NSMutableArray<UIWindow *> *windows = [NSMutableArray array];
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if ([scene isKindOfClass:[UIWindowScene class]])
+            [windows addObjectsFromArray:((UIWindowScene *)scene).windows];
+    }
+    for (UIWindow *window in [UIApplication sharedApplication].windows)
+        if (![windows containsObject:window]) [windows addObject:window];
+    return windows;
+}
+static void MT2ScanAllWindows(void) {
+    NSArray<UIWindow *> *windows = MT2AllWindows();
+    MT2LOG(@"scan windows=%lu attached=%lu",
+           (unsigned long)windows.count,
+           (unsigned long)mt2AttachedScrollViews.count);
+    for (UIWindow *window in windows) MT2ScanScrollViews(window, 0);
 }
 static IMP mt2OrigScrollInit, mt2OrigScrollLayout, mt2OrigRootWillAppear;
 static id MT2ScrollInit(id self, SEL _cmd, CGRect frame) {
@@ -801,28 +854,22 @@ static void MT2ScrollLayout(id self, SEL _cmd) {
 }
 static void MT2RootWillAppear(id self, SEL _cmd, id controller) {
     ((void (*)(id, SEL, id))mt2OrigRootWillAppear)(self, _cmd, controller);
-    dispatch_async(dispatch_get_main_queue(), ^{
-        for (UIWindow *window in [UIApplication sharedApplication].windows)
-            MT2ScanScrollViews(window, 0);
-    });
+    dispatch_async(dispatch_get_main_queue(), ^{ MT2ScanAllWindows(); });
 }
 static BOOL mt2RippleInstalled;
 static void MT2InstallRipple(void) {
     if (mt2RippleInstalled) {
         // 每次调用都重扫桌面 scrollView 补挂手势(注销后新窗口/开关后开)
-        dispatch_async(dispatch_get_main_queue(), ^{
-            for (UIWindow *window in [UIApplication sharedApplication].windows)
-                MT2ScanScrollViews(window, 0);
-        });
+        dispatch_async(dispatch_get_main_queue(), ^{ MT2ScanAllWindows(); });
         return;
     }
     Class badgeCls = objc_getClass("SBIconBadgeView");
     Class appCls = objc_getClass("SBApplication");
     Class iconCls = objc_getClass("SBIcon");
     if (!badgeCls && !appCls) return;
-    mt2RippleInstalled = YES;
-    MT2LOG(@"install on=%d badgeCls=%d appCls=%d iconCls=%d",
-           MT2On(@"rippleEnabled"), !!badgeCls, !!appCls, !!iconCls);
+    MT2LOG(@"install on=%d badgeCls=%d appCls=%d iconCls=%d scrollCls=%d",
+           MT2On(@"rippleEnabled"), !!badgeCls, !!appCls, !!iconCls,
+           !!objc_getClass("SBIconScrollView"));
     if (!MT2On(@"rippleEnabled")) {
         // 启动时关状态:抑制表是注销前残留,新进程角标为真实值,直接清表
         // 防日后开开关误压同数值角标(不还原,底层值本就真实)。
@@ -864,18 +911,20 @@ static void MT2InstallRipple(void) {
                    (IMP)MT2RootWillAppear, &mt2OrigRootWillAppear);
     Class scrollCls = objc_getClass("SBIconScrollView");
     if (scrollCls) {
-        if (MT2OwnsMethod(scrollCls, @selector(initWithFrame:)))
-            MT2Install(scrollCls, @selector(initWithFrame:),
+        // 不再要求本类自有方法:继承方法 class_addMethod 在子类
+        // 加覆盖、orig 为父类 IMP,同样安全;旧 OwnsMethod 门控
+        // 在不自有 layoutSubviews 时挂载只剩浅扫描,手势永不挂。
+        BOOL okInit = MT2Install(scrollCls, @selector(initWithFrame:),
                        (IMP)MT2ScrollInit, &mt2OrigScrollInit);
-        if (MT2OwnsMethod(scrollCls, @selector(layoutSubviews)))
-            MT2Install(scrollCls, @selector(layoutSubviews),
+        BOOL okLayout = MT2Install(scrollCls, @selector(layoutSubviews),
                        (IMP)MT2ScrollLayout, &mt2OrigScrollLayout);
+        MT2LOG(@"scroll hooks init=%d layout=%d", okInit, okLayout);
+        mt2RippleInstalled = YES;
+    } else {
+        MT2LOG(@"scrollCls missing, will retry install");
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        for (UIWindow *window in [UIApplication sharedApplication].windows)
-            MT2ScanScrollViews(window, 0);
-    });
+                   dispatch_get_main_queue(), ^{ MT2ScanAllWindows(); });
 }
 
 #pragma mark - 相机镜头锁定(仅 com.apple.camera)
