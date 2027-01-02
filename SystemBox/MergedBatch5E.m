@@ -2208,6 +2208,13 @@ static void MM5EDXTickDownload(void) {
         MM5EDXHide(MM5EDXDownload);
         return;
     }
+    // allApplications 全量枚举 LS 代理极重,0.25s tick 连打会崩
+    // (CI #210 ips:legacyApplicationProxiesList 内 objc_storeWeak);
+    // 节流到 2 秒一次,进度展示足够。
+    static NSTimeInterval lastScan = 0;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - lastScan < 2.0) return;
+    lastScan = now;
     Class wsCls = objc_getClass("LSApplicationWorkspace");
     id workspace = MM5EMsg(wsCls, @selector(defaultWorkspace));
     NSArray *apps = MM5EMsg(workspace, @selector(allApplications));

@@ -316,7 +316,7 @@
 			<key>label</key>
 			<string>物理按键弹出效果</string>
 			<key>systemImage</key>
-			<string>button.horizontal.top.press.fill</string>
+			<string>speaker.wave.3.fill</string>
 		</dict>
 		<dict>
 			<key>cell</key>

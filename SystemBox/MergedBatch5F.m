@@ -512,15 +512,16 @@ static void FPopSetHUDShift(BOOL out) {
     id hudWindow = FMsg(controller, NSSelectorFromString(@"HUDWindow"));
     if (!hudWindow)
         hudWindow = FMsg(controller, NSSelectorFromString(@"hudWindow"));
-    // 原版:anyHUDsVisible 现移;不可见 0.05s 后再查再移
-    // (orig 随后才建 HUD)。
-    if (out && !FMsgBool(controller,
-            NSSelectorFromString(@"anyHUDsVisible"))) {
+    // 原版:anyHUDsVisible 现移;不可见 0.05s 后再查,仍可见才移
+    // (orig 随后才建 HUD),down 值捕获不变。
+    if (!FMsgBool(controller, NSSelectorFromString(@"anyHUDsVisible"))) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                      (int64_t)(0.05 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            if (gPopShowing[0] || gPopShowing[1])
-                FPopSetHUDShift(YES);
+            if (FOn(kFPopOut) &&
+                FMsgBool(controller,
+                         NSSelectorFromString(@"anyHUDsVisible")))
+                FPopSetHUDShift(out);
         });
         return;
     }
@@ -561,6 +562,7 @@ static void FPopEnsureWindowBuild(BOOL allowBuild) {
         }
         return;
     }
+    if (gPopWindow && !allowBuild) return; // 按键路径不重排/不碰窗(原版只更新 layer)
     if (!gPopWindow) {
         if (!allowBuild) return; // 按键路径不建窗不抢 key(原版只启动建一次)
         // ctor/启动早期无 scene 建窗会断言或建无 scene 死窗:
@@ -609,7 +611,7 @@ static void FPopEnsureWindowBuild(BOOL allowBuild) {
         }
         if (!window) return;
         window.rootViewController = rootVC;
-        window.backgroundColor = [UIColor clearColor];
+        window.backgroundColor = nil; // 原版 nil
         window.userInteractionEnabled = NO;
         window.windowLevel = UIWindowLevelAlert + 1;
         if ([window respondsToSelector:
@@ -707,9 +709,9 @@ static BOOL FPopHandlePhysicalButtonEvent(id self, SEL _cmd, id event) {
         FPopVibrate();
     }
     FPopEnsureWindowBuild(NO);
-    if (gPopWindow) {
-        NSInteger idx = (type == 104 || type == (reverse ? 103 : 102))
-            ? 0 : 1;
+    // 原版:type 104 只走 HUD 横移,不更新音量 layer(旧版误映射音量+)
+    if (gPopWindow && (type == 102 || type == 103)) {
+        NSInteger idx = (type == (reverse ? 103 : 102)) ? 0 : 1;
         gPopHideGen[idx]++;
         FPopSetShowing(idx, down, YES);
     }

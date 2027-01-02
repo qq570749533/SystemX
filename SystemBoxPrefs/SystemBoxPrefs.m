@@ -767,6 +767,43 @@ static const NSInteger kSBXLoopRepeat = 8;
 // 动态子类化 PSSliderCell 改 layout:去图标,滑杆左 16 右让出
 // 数值区 64(数值宽 48+右边距 16),数值右对齐完整显示。
 static IMP sbxSliderOrigLayout = NULL;
+// 滑条刻度:值跨过一格(动画系数 0.01,其余全程 20 格)播原生
+// 滚轮 tick 声 1157 + selection 触感,同闹钟滚轮。
+static const void *kSBXSliderTickKey = &kSBXSliderTickKey;
+static const void *kSBXSliderLastKey = &kSBXSliderLastKey;
+@interface SBXSliderTickTarget : NSObject
++ (instancetype)shared;
+- (void)sliderChanged:(UISlider *)slider;
+@end
+@implementation SBXSliderTickTarget
++ (instancetype)shared {
+    static SBXSliderTickTarget *inst;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ inst = [SBXSliderTickTarget new]; });
+    return inst;
+}
+- (void)sliderChanged:(UISlider *)slider {
+    double step = [objc_getAssociatedObject(slider, kSBXSliderTickKey) doubleValue];
+    if (step <= 0) return;
+    NSInteger tick = (NSInteger)llround(slider.value / step);
+    NSNumber *last = objc_getAssociatedObject(slider, kSBXSliderLastKey);
+    if (last && last.integerValue == tick) return;
+    objc_setAssociatedObject(slider, kSBXSliderLastKey, @(tick),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!last) return; // 首次只记位不发声
+    static void (*playSound)(unsigned int) = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dlopen("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox", RTLD_LAZY);
+        playSound = (void (*)(unsigned int))dlsym(RTLD_DEFAULT, "AudioServicesPlaySystemSound");
+    });
+    if (playSound) playSound(1157);
+    static UISelectionFeedbackGenerator *feedback;
+    if (!feedback) feedback = [UISelectionFeedbackGenerator new];
+    [feedback selectionChanged];
+    [feedback prepare];
+}
+@end
 static void SBXSliderCollect(UIView *view, NSMutableArray *sliders,
                              NSMutableArray *labels) {
     for (UIView *sub in view.subviews) {
@@ -787,8 +824,24 @@ static void SBXSliderLayout(id self, SEL _cmd) {
     SBXSliderCollect(cell.contentView, sliders, labels);
     UISlider *slider = sliders.firstObject;
     if (!slider) return;
+    // 去滑杆两端图标(与轨道重叠),数值区加宽+右边距加大防被卡片切
+    slider.minimumValueImage = nil;
+    slider.maximumValueImage = nil;
+    if (!objc_getAssociatedObject(slider, kSBXSliderTickKey)) {
+        NSString *key = nil;
+        @try { key = [[(PSTableCell *)cell specifier] propertyForKey:@"key"]; }
+        @catch (NSException *e) {}
+        double step = [key isEqualToString:@"animationSpeedCoefficient"]
+            ? 0.01
+            : MAX(0.0001, (slider.maximumValue - slider.minimumValue) / 20.0);
+        objc_setAssociatedObject(slider, kSBXSliderTickKey, @(step),
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [slider addTarget:[SBXSliderTickTarget shared]
+                   action:@selector(sliderChanged:)
+         forControlEvents:UIControlEventValueChanged];
+    }
     CGRect bounds = cell.contentView.bounds;
-    CGFloat valueWidth = 52.0, rightMargin = 16.0, leftMargin = 16.0;
+    CGFloat valueWidth = 56.0, rightMargin = 24.0, leftMargin = 16.0;
     CGRect f = slider.frame;
     f.origin.x = leftMargin;
     f.size.width = MAX(50.0, bounds.size.width - leftMargin -
