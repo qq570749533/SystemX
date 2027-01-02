@@ -875,10 +875,11 @@ static void SBXSliderLayout(id self, SEL _cmd) {
         valueLabel.clipsToBounds = NO;
     }
 }
-@interface SBXSliderCellRegistrar : NSObject
-@end
-@implementation SBXSliderCellRegistrar
-+ (void)load {
+// 触发链验证:+load 时 PSSliderCell 可能尚未注册,旧版直接
+// return 且永不重试,SBXSliderCell 不存在 -> 设置回退原生
+// PSSliderCell,layout/tick 挂载永不发生(无声无触感+数值切)。
+// 改为可重入注册,控制器建 specifiers 前再补一次。
+static void SBXRegisterSliderCell(void) {
     if (objc_getClass("SBXSliderCell")) return;
     Class superCls = objc_getClass("PSSliderCell");
     if (!superCls) return;
@@ -890,6 +891,10 @@ static void SBXSliderLayout(id self, SEL _cmd) {
                     (IMP)SBXSliderLayout, "v16@0:8");
     objc_registerClassPair(cls);
 }
+@interface SBXSliderCellRegistrar : NSObject
+@end
+@implementation SBXSliderCellRegistrar
++ (void)load { SBXRegisterSliderCell(); }
 @end
 
 // 合并行 cell:左标签,右固定列宽「07:00 · 永不」+ 箭头,两行严格对齐
@@ -992,6 +997,7 @@ static void SBXSliderLayout(id self, SEL _cmd) {
 // 0x400c — lazy-load specifiers from <sb_specifierPlistName>.plist, target=self.
 // NOTE: read/write of prefs is NOT via PS defaults domain; see read/setPreferenceValue below.
 - (NSMutableArray *)specifiers {
+    SBXRegisterSliderCell(); // 建行前确保滑条 cell 类已注册
     if (!_specifiers) {
         _specifiers = [self loadSpecifiersFromPlistName:[self sb_specifierPlistName] target:self];
     }

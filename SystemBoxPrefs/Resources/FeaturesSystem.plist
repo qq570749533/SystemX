@@ -242,7 +242,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>计时器响铃与铃声试听平滑渐强。</string>
+			<string>计时器响铃、铃声试听与设置里电话铃声平滑渐强。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

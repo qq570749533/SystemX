@@ -519,9 +519,14 @@ static void B5DGradientInitiate(id self, SEL cmd, id descriptor,
     id alert = B5DCallObj(descriptor, @"playingAlert");
     id config = B5DCallObj(alert, @"configuration");
     NSInteger type = B5DCallInt(config, @"type");
+    BOOL preview = B5DCallBool(config, @"isForPreview");
+    BOOL inPreferences = [MMBundleID()
+        isEqualToString:@"com.apple.Preferences"];
+    // 设置里电话铃声试听:Preferences 进程内 preview 一律渐强
+    // (type 与计时器/闹钟不同,不按 13/14 限定)。
     BOOL eligible = player && config &&
-        (type == 14 ||
-         (type == 13 && B5DCallBool(config, @"isForPreview")));
+        (type == 14 || (type == 13 && preview) ||
+         (inPreferences && preview));
     if (!eligible) {
         if (old) { [old restoreVolume]; B5DGradientClearRamp(self); }
         ((Fn)orig)(self, cmd, descriptor, rampDuration);
@@ -569,7 +574,11 @@ static void B5DGradientDestroy(id self, SEL cmd, id descriptor) {
     if (orig) ((void (*)(id, SEL, id))orig)(self, cmd, descriptor);
 }
 static void B5DInstallGradient(void) {
-    if (!B5DIsSpringBoard() && !B5DIsMobileTimer()) return;
+    if (!B5DIsSpringBoard() && !B5DIsMobileTimer() &&
+        ![MMBundleID() isEqualToString:@"com.apple.Preferences"]) return;
+    // 设置进程 TLAlert 类在 ToneLibrary,先加载再取类。
+    dlopen("/System/Library/PrivateFrameworks/ToneLibrary.framework/ToneLibrary",
+           RTLD_LAZY);
     if (!B5DGradientOn()) B5DGradientRestoreAll();
     if (b5dGradientInstalled) return;
     Class cls = NSClassFromString(@"TLAlertQueuePlayerController");
