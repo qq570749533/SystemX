@@ -537,7 +537,10 @@ static void B5CRefreshCraneGestures(void);
         initWithFrame:CGRectZero style:UITableViewStylePlain];
     table.translatesAutoresizingMaskIntoConstraints = NO;
     table.backgroundColor = [UIColor clearColor];
-    table.separatorStyle = UITableViewCellSeparatorStyleNone;
+    // 容器间分隔线
+    table.separatorStyle = UITableViewCellSeparatorStyleSingleLine;
+    table.separatorInset = UIEdgeInsetsMake(0, 76, 0, 16);
+    table.separatorColor = [UIColor separatorColor];
     table.rowHeight = 62;
     table.dataSource = self;
     table.delegate = self;
@@ -715,6 +718,81 @@ static void B5CRefreshCraneGestures(void);
     cell.userInteractionEnabled = !self.isSwitching;
     cell.textLabel.enabled = !self.isSwitching;
     return cell;
+}
+// 左滑删除容器(libcrane deleteContainerWithIdentifier:
+// forApplicationWithIdentifier:),当前容器不删。
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView
+    trailingSwipeActionsConfigurationForRowAtIndexPath:
+        (NSIndexPath *)indexPath {
+    if (self.isSwitching) return nil;
+    NSString *containerID = self.containerIdentifiers[indexPath.row];
+    if ([containerID isEqualToString:self.activeContainerIdentifier])
+        return nil;
+    __weak __typeof(self) weakSelf = self;
+    UIContextualAction *del = [UIContextualAction
+        contextualActionWithStyle:UIContextualActionStyleDestructive
+        title:@"删除"
+        handler:^(__unused UIContextualAction *action,
+                  __unused UIView *source,
+                  void (^completion)(BOOL)) {
+            __strong __typeof(weakSelf) self = weakSelf;
+            if (!self) { completion(NO); return; }
+            id mgr = B5CCraneManager();
+            SEL sel = NSSelectorFromString(
+                @"deleteContainerWithIdentifier:"
+                 "forApplicationWithIdentifier:");
+            if (!mgr || ![mgr respondsToSelector:sel]) {
+                completion(NO);
+                return;
+            }
+            @try {
+                ((void (*)(id, SEL, id, id))objc_msgSend)(
+                    mgr, sel, containerID, self.bundleID);
+            } @catch (__unused NSException *e) {
+                completion(NO);
+                return;
+            }
+            NSMutableArray *ids =
+                [self.containerIdentifiers mutableCopy];
+            [ids removeObject:containerID];
+            self.containerIdentifiers = ids;
+            self.listHeight = fmin(ids.count * tableView.rowHeight, 400);
+            if (!self.isShowingSettings)
+                self.contentHeightConstraint.constant = self.listHeight;
+            [tableView deleteRowsAtIndexPaths:@[indexPath]
+                             withRowAnimation:
+                                 UITableViewRowAnimationAutomatic];
+            completion(YES);
+        }];
+    UISwipeActionsConfiguration *config =
+        [UISwipeActionsConfiguration configurationWithActions:@[del]];
+    config.performsFirstActionWithFullSwipe = NO;
+    return config;
+}
+// 右滑进插件设置(面板设置两开关保留:向下滑动图标/切换后
+// 自动打开应用)。
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView
+    leadingSwipeActionsConfigurationForRowAtIndexPath:
+        (NSIndexPath *)indexPath {
+    if (self.isSwitching) return nil;
+    __weak __typeof(self) weakSelf = self;
+    UIContextualAction *settings = [UIContextualAction
+        contextualActionWithStyle:UIContextualActionStyleNormal
+        title:@"设置"
+        handler:^(__unused UIContextualAction *action,
+                  __unused UIView *source,
+                  void (^completion)(BOOL)) {
+            __strong __typeof(weakSelf) self = weakSelf;
+            if (self && !self.isShowingSettings)
+                [self settingsButtonTapped:nil];
+            completion(YES);
+        }];
+    settings.backgroundColor = [UIColor systemBlueColor];
+    UISwipeActionsConfiguration *config =
+        [UISwipeActionsConfiguration
+            configurationWithActions:@[settings]];
+    config.performsFirstActionWithFullSwipe = YES;
+    return config;
 }
 - (void)tableView:(UITableView *)tableView
     didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
